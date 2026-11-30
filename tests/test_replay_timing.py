@@ -9,7 +9,8 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from PySide6.QtWidgets import QApplication
 
-from flow_controller.core.sequence import HOLD, LINEAR, Keyframe, Sequence, Track
+from flow_controller.core.sequence import (
+    HOLD, LINEAR, SMOOTH, Keyframe, Sequence, Track)
 from flow_controller.core.session import FlowSession
 
 
@@ -18,7 +19,7 @@ class ReplayTimingTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def replay_player(self, key, prefs, *, saved_rate=0.1):
+    def replay_player(self, key, prefs, *, saved_rate=0.1, keyframes=None):
         session = FlowSession(worker=SimpleNamespace(shutdown=lambda: None))
         self.addCleanup(session.shutdown)
         session.controllers_connected = True
@@ -27,7 +28,7 @@ class ReplayTimingTests(unittest.TestCase):
         session.unit_prefs = {'A': dict(prefs)}
         session._settle_enabled = False
         sequence = Sequence(tracks=[Track(
-            key=key, label=key, ramp_rate=saved_rate, keyframes=[
+            key=key, label=key, ramp_rate=saved_rate, keyframes=keyframes or [
                 Keyframe(0.0, 0.0, HOLD), Keyframe(1.0, 10.0, HOLD)])])
         self.assertTrue(session.start_replay(sequence, repeats=2))
         session._replay_timer.stop()
@@ -44,6 +45,24 @@ class ReplayTimingTests(unittest.TestCase):
                     player.tick(0.0, 1.0)
                     self.assertEqual(player.commanded[key], 0.0)
                     self.assertFalse(player.returning)
+
+    def test_ramp_off_still_follows_ramps_drawn_in_the_sequence(self):
+        drawn = ((LINEAR, [2.5, 5.0, 7.5, 10.0]),
+                 (SMOOTH, [1.5625, 5.0, 8.4375, 10.0]))
+        for key in ('nh3_rich', 'rich_air'):
+            for prefs in ({'ramp_off': True}, {}):
+                for interp, expected in drawn:
+                    with self.subTest(key=key, prefs=prefs, interp=interp):
+                        _session, player = self.replay_player(
+                            key, prefs, keyframes=[
+                                Keyframe(0.0, 0.0, interp),
+                                Keyframe(10.0, 10.0, HOLD)])
+                        commanded = []
+                        for position in (2.5, 5.0, 7.5, 10.0):
+                            player.tick(position, 2.5)
+                            commanded.append(player.commanded[key])
+                        for value, wanted in zip(commanded, expected):
+                            self.assertAlmostEqual(value, wanted)
 
     def test_enabled_ramping_keeps_saved_rate_and_protected_default(self):
         _session, player = self.replay_player(

@@ -883,8 +883,10 @@ class SequencePlayer:
     def rate_for(self, track):
         """Largest change per second allowed on ``track``, ``None`` if free.
 
-        An explicitly disabled controller ramp overrides both a saved track
-        rate and the minimum rate for a protected line. Otherwise:
+        A disabled controller ramp overrides both a saved track rate and the
+        minimum rate for a protected line.  That removes the limiter only: a
+        linear or smooth transition drawn in the sequence comes from
+        ``Track.value_at`` and is followed either way.  Otherwise:
 
         * A line that must never step (``rate_limited``) always has a limit.
           Unset, it is the span spread over ``min_ramp_s``; set, it is the

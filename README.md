@@ -362,6 +362,10 @@ setpoints; the operator must resolve or explicitly override any mismatch.
 
 During replay:
 
+- Linear and smooth transitions drawn in the sequence are always followed,
+  including on controllers with ramping **OFF**. OFF removes only the
+  controller's own rate limit and the built-in minimum move time, so a step
+  transition is written as a step.
 - **Hold if flows lag** pauses every track until lagging measurements catch up.
   The maximum hold is 30 seconds.
 - Repeats return to the opening values using each controller's current ramp
