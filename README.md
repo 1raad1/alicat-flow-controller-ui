@@ -525,9 +525,16 @@ values on that basis.
 
 The power per SLPM follows from the density and the heating value:
 
+<table>
+<tr>
+<td>
+
 ```math
 k_i=\frac{\rho_i\,LHV_i}{60}
 ```
+
+</td>
+<td>
 
 Code: [`combustion.py:65`](flow_controller/domain/combustion.py#L65).
 
@@ -536,6 +543,10 @@ Code: [`combustion.py:65`](flow_controller/domain/combustion.py#L65).
 KW_PER_SLPM = {fuel: LHV_MJ_PER_KG[fuel] * DENSITY_KG_PER_M3[fuel] / 60.0
                for fuel in FUELS}
 ```
+
+</td>
+</tr>
+</table>
 
 A density or heating value quoted per Nm<sup>3</sup> at 0 °C must not be mixed with these. A
 controller's calibration sheet overrides Alicat's default. If it states a different basis,
@@ -732,10 +743,6 @@ $x_i$ and $y_i$ are the volume and mass fractions of fuel $i$.
 
 **Fuel flows.**
 
-<table>
-<tr>
-<td>
-
 ```math
 \begin{aligned}
 \dot m &= \frac{P}{1000\,LHV_{mix}}
@@ -744,9 +751,6 @@ $x_i$ and $y_i$ are the volume and mass fractions of fuel $i$.
 \\ \dot V_{NH3,j} &= x_{NH3}\dot V_{fuel,j},\qquad \dot V_{H2,j}=x_{H2}\dot V_{fuel,j}
 \end{aligned}
 ```
-
-</td>
-<td>
 
 Code: [`rql.py:114`](flow_controller/domain/rql.py#L114) to [`rql.py:122`](flow_controller/domain/rql.py#L122).
 
@@ -761,10 +765,6 @@ h2_rich = v_rich * h2_frac
 nh3_lean = v_lean * nh3_frac
 h2_lean = v_lean * h2_frac
 ```
-
-</td>
-</tr>
-</table>
 
 | Symbol | Meaning |
 | --- | --- |
@@ -925,16 +925,9 @@ Code: finite non-negative targets [`bayesian.py:201`](flow_controller/domain/bay
 $U_1$ is the bulk velocity of [Section 3.4](#34-bulk-velocity) at the Stage 1 inlet with the pilot
 off. A campaign can search it in place of thermal input.
 
-<table>
-<tr>
-<td>
-
 ```math
 U_1=\frac{\dot V_{NH3,1}+\dot V_{H2,1}+\dot V_{air,1}}{60\,000\times A_1\times10^{-6}}
 ```
-
-</td>
-<td>
 
 Code: bulk velocity [`rql.py:64`](flow_controller/domain/rql.py#L64).
 
@@ -942,10 +935,6 @@ Code: bulk velocity [`rql.py:64`](flow_controller/domain/rql.py#L64).
 ```python
 return total / 60000.0 / (float(area_mm2) * 1e-6)       # (m^3/s) / m^2
 ```
-
-</td>
-</tr>
-</table>
 
 $A_1$ is the Stage 1 inlet area in mm<sup>2</sup>, and the flows are in SLPM.
 
@@ -1046,19 +1035,12 @@ and clipped to the bounds ([`optimisation.py:528`](flow_controller/core/optimisa
 
 The objective is the dry NO concentration corrected to a reference oxygen level.
 
-<table>
-<tr>
-<td>
-
 ```math
 \begin{aligned}
 F &= \frac{20.9-O_{2,ref}}{20.9-O_{2,meas}}
 \\ NO_{corr} &= NO_{raw}\,F,\qquad \sigma_{corr}=\sigma_{NO}\,F
 \end{aligned}
 ```
-
-</td>
-<td>
 
 Code: correction factor [`bayesian.py:222`](flow_controller/domain/bayesian.py#L222), applied to NO and SEM [`bayesian.py:226`](flow_controller/domain/bayesian.py#L226).
 
@@ -1068,10 +1050,6 @@ factor = (AIR_O2 - reference) / (AIR_O2 - oxygen)
 ...
 return no * factor, None if sem is None else sem * factor
 ```
-
-</td>
-</tr>
-</table>
 
 | Symbol | Meaning |
 | --- | --- |
@@ -1242,16 +1220,9 @@ stable = abs(metrics.slope_ppm_per_s) * metrics.span_s <= drift_band
 beyond $\bar y_A+D_A$ or below $\bar y_A-D_A$. The change time $t_c$ is the first of three
 consecutive departing samples on the same side.
 
-<table>
-<tr>
-<td>
-
 ```math
 D_A=\max\bigl(2,\ 4s_A,\ 0.02\max(|\bar y_A|,10)\bigr)\ \mathrm{ppm}
 ```
-
-</td>
-<td>
 
 Code: threshold [`analyser_response.py:231`](flow_controller/domain/analyser_response.py#L231), change time [`analyser_response.py:356`](flow_controller/domain/analyser_response.py#L356).
 
@@ -1266,10 +1237,6 @@ return max(
 ...
 self._change_at = self._departure_streak[0].timestamp_s
 ```
-
-</td>
-</tr>
-</table>
 
 **4. Final plateau B and crossing times.** Window B holds the samples of the last 20 s, with
 $n_B\ge6$ and $T_B\ge20$ s. It is tested only after all B flows and set points have stayed within
@@ -1614,9 +1581,16 @@ the response change quickly along variable $j$.
 Each test's supplied standard error adds a known noise variance. The white-noise term absorbs the
 scatter that these known variances do not explain.
 
+<table>
+<tr>
+<td>
+
 ```math
 \alpha_i=\left(\frac{s_i}{s_y}\right)^2+10^{-8}
 ```
+
+</td>
+<td>
 
 Code: standard errors [`bayesian.py:362`](flow_controller/domain/bayesian.py#L362), known variance [`bayesian.py:258`](flow_controller/domain/bayesian.py#L258).
 
@@ -1627,6 +1601,10 @@ gp = GaussianProcessRegressor(kernel=kernel, alpha=(sem / scale) ** 2 + 1e-8,
 ...
 errors = np.array([t["result"].get("corrected_sem") or 0 for t in completed])
 ```
+
+</td>
+</tr>
+</table>
 
 - $s_i$: standard error of $y_i$ in ppm, 0 when absent.
 
@@ -1783,12 +1761,19 @@ z = improvement / sigma[None, :]
 *(e) Score and choice.* The score of a candidate is its expected improvement averaged over all
 fantasies. The next test is the candidate with the highest score.
 
+<table>
+<tr>
+<td>
+
 ```math
 \begin{aligned}
 \mathrm{NEI}(c) &= \max\left(\frac1M\sum_{m=1}^{M}\mathrm{EI}^{(m)}(c),\;0\right)
 \\ u_{next} &= \arg\max_{c\in\mathcal F}\mathrm{NEI}(c)
 \end{aligned}
 ```
+
+</td>
+<td>
 
 Code: average over fantasies [`bayesian.py:286`](flow_controller/domain/bayesian.py#L286), choice [`bayesian.py:370`](flow_controller/domain/bayesian.py#L370).
 
@@ -1798,6 +1783,10 @@ return np.maximum(ei.mean(axis=0), 0), mu_c, np.sqrt(var_c)
 ...
 index = int(np.argmax(acquisition))
 ```
+
+</td>
+</tr>
+</table>
 
 The suggestion stores three values for the chosen candidate, in ppm:
 
