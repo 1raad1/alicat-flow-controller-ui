@@ -45,7 +45,7 @@ refer back to it.
 | [2. Operation](#2-operation) | modes, the interface, set points, zero commands and ramps, sequences, logging, the LabVIEW trigger, the analyser link |
 | [3. Combustion calculations](#3-combustion-calculations) | gas properties, stoichiometric air, equivalence ratio, thermal input, bulk velocity, flow targets |
 | [4. Bayesian optimiser: theory](#4-bayesian-optimiser-theory) | the search for low corrected NO: variables, measured point, pressure responses, timing, model, convergence, maps |
-| [5. Bayesian optimiser: running a campaign](#5-bayesian-optimiser-running-a-campaign) | set-up, pressure recording, one test step by step, saved records, rehearsal on a dummy rig |
+| [5. Bayesian optimiser: running a campaign](#5-bayesian-optimiser-running-a-campaign) | set-up, pressure recording, one test step by step, saved records |
 | [6. Files, development and troubleshooting](#6-files-development-and-troubleshooting) | data files, project layout, tests, common faults |
 | [7. References](#7-references) | sources of the methods |
 
@@ -2559,37 +2559,6 @@ follows.
 Text that begins with `=`, `+`, `-` or `@` is prefixed with an apostrophe
 ([`optimisation.py:792`](flow_controller/core/optimisation.py#L792)) so a spreadsheet does not run it as a formula.
 
-### 5.9 Dummy-rig rehearsal
-
-Double-click `rehearsal.bat`, or run:
-
-```powershell
-& "$env:USERPROFILE\.flow-controller-v3\venv\Scripts\python.exe" demos\rehearsal.py
-```
-
-This starts the normal application with the hardware replaced, so every screen, check, message and
-calculation is the application's own.
-
-| Part | In a rehearsal |
-| --- | --- |
-| Flow controllers | Seven simulated units, already assigned, connected and monitored: NH3, H2 and air in each stage and a CH4 pilot. They follow their set points with a short lag. No serial port is opened. |
-| MEXA feed | Simulated and already connected, with receiver logging on. NO and O2 come from the simulated flows through an invented burner surface and settle about 20 s after a flow change. The readings are marked validated, which on the rig the operator must establish. |
-| Connection tab | Not simulated. Scanning and connecting are skipped. |
-| LabVIEW pressure | The **Dummy rig** window can send `log` and `stop`, but no TDMS file is produced. |
-| Ignition | Not simulated. The dummy burner is lit whenever Stage 1 has fuel and air. |
-
-**Reveal hidden minimum** in the **Dummy rig** window searches the invented surface inside the open
-campaign's limits. The optimiser never sees that value. Compare it with **Lowest observed** to
-judge the search.
-
-Rehearsal data is kept apart from real data. Everything is saved under
-`Documents\Flow Controller rehearsal (dummy data)`, including its own controller and combustion
-settings. The rehearsal script prefixes the campaign schema with the tag set at
-[`rehearsal.py:42`](demos/rehearsal.py#L42) through [`rehearsal.py:411`](demos/rehearsal.py#L411),
-so the normal application refuses to open or import a rehearsal campaign, and a rehearsal refuses a
-real one. The dummy burner says nothing about the real one. Its limits, flows and NO values are
-invented.
-
 ## 6. Files, development and troubleshooting
 
 ### 6.1 Configuration and data files
@@ -2620,7 +2589,6 @@ flow_controller/
 mexa_bridge/        standalone analyser reader, records, transports and relay
 scripts/            manual checks and figures, camera runtime build, Windows packaging
 third_party/        camera engine provenance, licenses and dependency lock
-demos/              dummy-rig rehearsal of the real application
 tests/              hardware-free unit and Qt tests
 run.py              source-tree launcher
 ```
@@ -2668,7 +2636,6 @@ Sections 3 to 5 are checked by these files:
 | Condition log and audit records | `tests/test_optimiser_audit_log.py` |
 | Importing earlier tests | `tests/test_import_trials.py` |
 | Optimiser window and controller | `tests/test_qt_optimiser.py` |
-| Dummy-rig rehearsal | `tests/test_rehearsal.py` |
 
 Two scripts keep this manual in step with the code:
 
