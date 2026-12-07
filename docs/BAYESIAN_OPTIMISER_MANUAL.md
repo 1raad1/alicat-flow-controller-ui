@@ -278,13 +278,13 @@ $x_{O2,air}$ is the O2 mole fraction of dry air.
 **Air targets.** An **equivalence ratio** is $\phi=\dot V_{air,st}/\dot V_{air}$, so $\phi>1$ is
 fuel-rich. Applying $\phi_1$ to Stage 1 and $\phi_g$ to the whole burner gives the air targets.
 
-$$
+```math
 \begin{aligned}
 \dot V_{air,1} &= \frac{\dot V_{air,st}(\dot V_{NH3,1},\dot V_{H2,1})}{\phi_1}\\
 \dot V_{air,tot} &= \frac{\dot V_{air,st}(\dot V_{NH3},\dot V_{H2})}{\phi_g}\\
 \dot V_{air,2} &= \dot V_{air,tot}-\dot V_{air,1}
 \end{aligned}
-$$
+```
 
 Code: [`rql.py:124`](../flow_controller/domain/rql.py#L124) to [`rql.py:128`](../flow_controller/domain/rql.py#L128).
 
@@ -372,14 +372,14 @@ chamber pressure, so it is not a hot-gas velocity.
 A requested $U_1$ is converted to the thermal input that produces it. That $P$ then goes through
 the unchanged equations of [Section 1.3](#13-flow-targets).
 
-$$
+```math
 \begin{aligned}
 a_1 &= \frac{0.75\,x_{NH3}+0.50\,x_{H2}}{x_{O2,air}\,\phi_1}\\
 \dot V_{fuel,1} &= \frac{60\,000\,U_1A_1\times10^{-6}}{1+a_1}\\
 \dot V_{fuel} &= \frac{\dot V_{fuel,1}}{s}\\
 P &= \dot V_{fuel}\left(x_{NH3}k_{NH3}+x_{H2}k_{H2}\right)
 \end{aligned}
-$$
+```
 
 Code: [`rql.py:82`](../flow_controller/domain/rql.py#L82) to [`rql.py:86`](../flow_controller/domain/rql.py#L86), called by `SearchConfig.values` [`bayesian.py:167`](../flow_controller/domain/bayesian.py#L167).
 
@@ -408,9 +408,9 @@ The model is trained on the operating point reconstructed from the measured flow
 requested point. In every fresh pass of a window, each flow $q$ and its reported set point must
 stay within this tolerance of the target, or the window is discarded:
 
-$$
+```math
 |q-q_{target}|\le\max(0.05\ \mathrm{SLPM},\ 0.03\,q_{target})
-$$
+```
 
 Code: `FLOW_ABS_TOL` and `FLOW_REL_TOL` applied [`optimisation.py:1395`](../flow_controller/core/optimisation.py#L1395).
 
@@ -424,7 +424,7 @@ Each flow is averaged arithmetically over at least three passes
 coordinates follow from the means $\bar V$, with $\dot V_{air,st}$ from
 [Section 1.3](#13-flow-targets).
 
-$$
+```math
 \begin{aligned}
 x_{H2,obs} &= \frac{\bar V_{H2}}{\bar V_{NH3}+\bar V_{H2}}\\
 \phi_{1,obs} &= \frac{\dot V_{air,st}(\bar V_{NH3,1},\bar V_{H2,1})}{\bar V_{air,1}}\\
@@ -432,7 +432,7 @@ x_{H2,obs} &= \frac{\bar V_{H2}}{\bar V_{NH3}+\bar V_{H2}}\\
 P_{obs} &= \sum_ik_i\bar V_i\\
 s_{obs} &= \frac{\bar V_{NH3,1}+\bar V_{H2,1}}{\bar V_{NH3}+\bar V_{H2}}
 \end{aligned}
-$$
+```
 
 Code: [`optimisation.py:1123`](../flow_controller/core/optimisation.py#L1123) to [`optimisation.py:1126`](../flow_controller/core/optimisation.py#L1126), split [`optimisation.py:1136`](../flow_controller/core/optimisation.py#L1136).
 
@@ -553,13 +553,13 @@ pressure -= pressure.mean()
 
 Three responses are saved for each transducer:
 
-$$
+```math
 \begin{aligned}
 p_{rms} &= \sqrt{\frac1N\sum_{i=1}^{N}\left(p'_i\right)^2}\\
 p_{peak} &= \max_i|p'_i|\\
-A_{dom} &= \sqrt{S_{k^*}},\qquad k^*=\arg\max_{f_{lo}\le f_k\le f_{hi}}S_k
+A_{dom} &= \sqrt{S_{k^{\ast}}},\qquad k^{\ast}=\arg\max_{f_{lo}\le f_k\le f_{hi}}S_k
 \end{aligned}
-$$
+```
 
 <!-- code: flow_controller/domain/pressure.py:412,414-415 -->
 ```python
@@ -572,7 +572,7 @@ rms = peak * float(np.sqrt(np.mean((pressure / peak) ** 2))) if peak else 0.0
 | --- | --- | --- | --- |
 | $p_{rms}$ | `rms_pa` | RMS of $p'$, computed as peak × RMS($p'$/peak) to avoid overflow | [`pressure.py:415`](../flow_controller/domain/pressure.py#L415) |
 | $p_{peak}$ | `peak_abs_pa` | largest excursion from the mean, not peak-to-peak | [`pressure.py:414`](../flow_controller/domain/pressure.py#L414) |
-| $A_{dom}$, $f_{k^*}$ | `dominant_amplitude_pa`, `dominant_frequency_hz` | strongest in-band spectrum bin, Pa RMS, and its frequency | [`pressure.py:412`](../flow_controller/domain/pressure.py#L412) |
+| $A_{dom}$, $f_{k^{\ast}}$ | `dominant_amplitude_pa`, `dominant_frequency_hz` | strongest in-band spectrum bin, Pa RMS, and its frequency | [`pressure.py:412`](../flow_controller/domain/pressure.py#L412) |
 
 $S_k$ is the Welch power spectrum in Pa$^2$ at frequency $f_k$. It averages the one-sided
 periodograms of segments of $L$ samples overlapping by $L_o$. Each segment has its mean removed,
@@ -640,13 +640,13 @@ The slope $m$ is in ppm s$^{-1}$. $T$ denotes the time span of a window.
 **2. Baseline A is ready.** Baseline A holds the samples of the last 30 s. It is ready when all
 three conditions hold:
 
-$$
+```math
 \begin{aligned}
 n_A &\ge 6\\
 T_A &\ge 15\ \mathrm{s}\\
 |m_A|\,T_A &\le \max\bigl(1,\ 0.02\max(|\bar y_A|,10)\bigr)\ \mathrm{ppm}
 \end{aligned}
-$$
+```
 
 Code: drift test [`analyser_response.py:333`](../flow_controller/domain/analyser_response.py#L333).
 
@@ -692,7 +692,7 @@ self._change_at = self._departure_streak[0].timestamp_s
 $n_B\ge6$ and $T_B\ge20$ s. It is tested only after all B flows and set points have stayed within
 the tolerance of [Section 1.5](#15-measured-operating-point) for 3 s.
 
-$$
+```math
 \begin{aligned}
 \Delta &= \bar y_B-\bar y_A,\qquad |\Delta|\ge D_A\\
 |m_B|\,T_B &\le \max(1.5,\ 0.05|\Delta|)\ \mathrm{ppm}\\
@@ -700,7 +700,7 @@ s_B &\le \max(1,\ 0.05|\Delta|)\ \mathrm{ppm}\\
 y_p &= \bar y_A+p\Delta,\qquad p\in\{0.1,0.5,0.9\}\\
 t_{10\text{-}90} &= t_{90}-t_{10}
 \end{aligned}
-$$
+```
 
 Code: amplitude [`analyser_response.py:369`](../flow_controller/domain/analyser_response.py#L369), drift test [`analyser_response.py:382`](../flow_controller/domain/analyser_response.py#L382), SD test [`analyser_response.py:384`](../flow_controller/domain/analyser_response.py#L384), crossing level [`analyser_response.py:432`](../flow_controller/domain/analyser_response.py#L432), rise time [`analyser_response.py:400`](../flow_controller/domain/analyser_response.py#L400).
 
@@ -728,9 +728,9 @@ the burner, so it is not an ISO 8178-1 test.
 
 **5. Recommended delay.** With $\lceil z\rceil_5$ meaning $z$ rounded up to a multiple of 5 s:
 
-$$
+```math
 d=\min\Bigl(3600,\ \max\bigl(5,\ \bigl\lceil1.25\max\bigl(\max(0,t_s-t_f),\ \delta t\bigr)\bigr\rceil_5\bigr)\Bigr)\ \mathrm{s}
-$$
+```
 
 Code: settled-flow time [`analyser_response_controller.py:319`](../flow_controller/core/analyser_response_controller.py#L319), sample interval [`analyser_response.py:395`](../flow_controller/domain/analyser_response.py#L395), delay [`analyser_response.py:130`](../flow_controller/domain/analyser_response.py#L130) to [`analyser_response.py:136`](../flow_controller/domain/analyser_response.py#L136).
 
@@ -866,12 +866,12 @@ The pool starts as a scrambled Sobol sequence, a set of points spread evenly ove
 [[R4](#ref-r4)], [[R5](#ref-r5)]. Once any test is complete, 128 local points are added around the
 completed test with the lowest corrected NO.
 
-$$
+```math
 \begin{aligned}
 N_S &= 2^{\lceil\log_2 n_{pool}\rceil}\\
 u_k^{loc} &= \mathrm{clip}_{[0,1]}\left(u_{best}+0.08\,\xi_k\right),\qquad k=1,\ldots,128
 \end{aligned}
-$$
+```
 
 - $N_S$: number of Sobol points; $n_{pool}$: configured pool size.
 - $u_{best}$: normalised requested point of the completed test with the lowest corrected NO.
@@ -897,12 +897,12 @@ A candidate is then dropped if it repeats a tried point or if any of its flow ta
 the ceiling of the controller that delivers it. Tried points include invalid tests, so an invalid
 location is not offered again, but an invalid test never enters the model.
 
-$$
+```math
 \begin{aligned}
 \min_{v\in T}\lVert u-v\rVert_2 &> 10^{-4}\\
 Q_r\big(x(u)\big) &\le Q_r^{max}\quad\text{for every role } r \text{ with a ceiling}
 \end{aligned}
-$$
+```
 
 - $T$: normalised requested points of all trials, of any status.
 - $Q_r$: flow target of role $r$ ([Section 1.3](#13-flow-targets)); $Q_r^{max}$: its ceiling.
@@ -923,12 +923,12 @@ The first point of a campaign is the feasible candidate nearest the centre of th
 initial point is the candidate farthest from its nearest tried point, the maximin rule. Figure 3
 shows the picks in order.
 
-$$
+```math
 \begin{aligned}
-u^* &= \arg\min_{u\in\mathcal F}\left\lVert u-\tfrac12\mathbf 1\right\rVert_2 && (T=\varnothing)\\
-u^* &= \arg\max_{u\in\mathcal F}\,\min_{v\in T}\lVert u-v\rVert_2 && (T\ne\varnothing)
+u^{\ast} &= \arg\min_{u\in\mathcal F}\left\lVert u-\tfrac12\mathbf 1\right\rVert_2 && (T=\varnothing)\\
+u^{\ast} &= \arg\max_{u\in\mathcal F}\,\min_{v\in T}\lVert u-v\rVert_2 && (T\ne\varnothing)
 \end{aligned}
-$$
+```
 
 Code: centre rule [`bayesian.py:355`](../flow_controller/domain/bayesian.py#L355), maximin distances [`bayesian.py:352`](../flow_controller/domain/bayesian.py#L352), largest distance [`bayesian.py:353`](../flow_controller/domain/bayesian.py#L353).
 
@@ -1000,13 +1000,13 @@ scale = max(float(y.std()), 1.0)
 The kernel sets how strongly the model links the NO at two conditions. It is a constant times a
 Matérn-5/2 correlation, which falls with scaled distance, plus white noise.
 
-$$
+```math
 \begin{aligned}
 k(u,u') &= C\,m(r)+\sigma_w^2\,\delta_{uu'}\\
 m(r) &= \left(1+\sqrt5\,r+\tfrac53r^2\right)e^{-\sqrt5\,r}\\
 r^2 &= \sum_{j=1}^{d}\frac{(u_j-u'_j)^2}{\ell_j^2}
 \end{aligned}
-$$
+```
 
 - $C$: signal variance.
 - $\ell_j$: length scale of variable $j$, one per variable.
@@ -1065,16 +1065,16 @@ their bounds, from the starting values and one random restart
 The **latent** posterior describes the noise-free response. The noise terms enter only through
 $\Sigma$, the covariance of the noisy data.
 
-$$
+```math
 \begin{aligned}
 \Sigma &= K+\sigma_w^2 I+\mathrm{diag}(\alpha)\\
 \mu(u) &= k(u)^{\mathsf T}\Sigma^{-1}\tilde y\\
 \sigma^2(u) &= \max\left(C-k(u)^{\mathsf T}\Sigma^{-1}k(u),\;0\right)
 \end{aligned}
-$$
+```
 
-- $K$: matrix of $C\,m(r)$ between each pair of completed tests.
-- $k(u)$: vector of $C\,m(r)$ between $u$ and each completed test.
+- $K$: matrix of $C m(r)$ between each pair of completed tests.
+- $k(u)$: vector of $C m(r)$ between $u$ and each completed test.
 - $\mu(u)$, $\sigma(u)$: latent mean and SD in standardised units; in ppm, $\bar y+s_y\mu(u)$ and $s_y\sigma(u)$.
 
 Code: signal part [`bayesian.py:232`](../flow_controller/domain/bayesian.py#L232), Cholesky solve [`bayesian.py:235`](../flow_controller/domain/bayesian.py#L235), mean [`bayesian.py:236`](../flow_controller/domain/bayesian.py#L236), variance [`bayesian.py:240`](../flow_controller/domain/bayesian.py#L240), wrapper [`bayesian.py:266`](../flow_controller/domain/bayesian.py#L266).
@@ -1110,12 +1110,12 @@ of [Section 1.10](#110-gaussian-process-model).
 exactly. The expected improvement of a candidate is the average amount by which its NO would fall
 below $b$, counting zero when it would not.
 
-$$
+```math
 \begin{aligned}
 \mathrm{EI} &= (b-\mu)\,\Phi(z)+\sigma\,\varphi(z)\\
 z &= \frac{b-\mu}{\sigma}
 \end{aligned}
-$$
+```
 
 - $\mu$, $\sigma$: the model's mean and SD for the candidate's noise-free NO.
 - $\Phi$, $\varphi$: standard normal distribution and density functions.
@@ -1169,13 +1169,13 @@ tested = np.unique(x, axis=0)
 *(c) Fantasies.* The program draws $M=128$ plausible sets of true values at the tested conditions,
 called **fantasies**. Each fantasy has its own best value.
 
-$$
+```math
 \begin{aligned}
 \epsilon &= \max\left(10^{-10},\;10^{-8}\max_i(K_{BB})_{ii}\right)\\
 LL^{\mathsf T} &= K_{BB}+\epsilon I\\
 f_B^{(m)} &= \mu_B+L\,\xi^{(m)},\qquad \xi^{(m)}\sim\mathcal N(0,I)
 \end{aligned}
-$$
+```
 
 - $L$: Cholesky factor; $\epsilon$: jitter that keeps the factorisation stable.
 - $m=1,\ldots,M$ indexes the fantasies.
@@ -1193,7 +1193,7 @@ fantasies = mu_b[:, None] + chol @ rng.standard_normal((len(baseline), draws))
 shift towards it and become slightly less uncertain. Expected improvement is then computed against
 that fantasy's best value.
 
-$$
+```math
 \begin{aligned}
 W &= \left(K_{BB}+\epsilon I\right)^{-1}K_{Bc}\\
 \mu_c^{(m)} &= \mu_c+\left(f_B^{(m)}-\mu_B\right)^{\mathsf T}W\\
@@ -1202,7 +1202,7 @@ W &= \left(K_{BB}+\epsilon I\right)^{-1}K_{Bc}\\
 z^{(m)} &= \Delta^{(m)}/\sigma_c\\
 \mathrm{EI}^{(m)}(c) &= \Delta^{(m)}\,\Phi\big(z^{(m)}\big)+\sigma_c\,\varphi\big(z^{(m)}\big)
 \end{aligned}
-$$
+```
 
 - $c$: a candidate in the feasible pool $\mathcal F$; $\mu_c$, $\sigma^2(c)$: its latent mean and variance.
 - $K_{Bc}=K_{cB}^{\mathsf T}$: latent posterior covariance between $B$ and $c$.
@@ -1253,7 +1253,7 @@ The suggestion stores three values for the chosen candidate, in ppm:
 
 | Key | Value | Code |
 | --- | --- | --- |
-| `expected_improvement` | $s_y\,\mathrm{NEI}(u_{next})$ | [`bayesian.py:396`](../flow_controller/domain/bayesian.py#L396) |
+| `expected_improvement` | $s_y \mathrm{NEI}(u_{next})$ | [`bayesian.py:396`](../flow_controller/domain/bayesian.py#L396) |
 | `predicted_no` | $\bar y+s_y\mu_c$ | [`bayesian.py:394`](../flow_controller/domain/bayesian.py#L394) |
 | `latent_sd` | $s_y\sigma(c)$, the unconditional SD, not $\sigma_c$ | [`bayesian.py:395`](../flow_controller/domain/bayesian.py#L395) |
 
@@ -1282,9 +1282,9 @@ $\sigma$ and $\mathcal F$ are as in [Section 1.11](#111-noisy-expected-improveme
 | Key | Equation | Code |
 | --- | --- | --- |
 | `best_model_point` | $x_b=l+u_b\odot(h-l)$, with $u_b=\arg\min_{u\in B}\mu(u)$ | [`bayesian.py:371`](../flow_controller/domain/bayesian.py#L371) |
-| `best_model_no` | $\hat y_b=\bar y+s_y\,\mu(u_b)$ | [`bayesian.py:376`](../flow_controller/domain/bayesian.py#L376) |
-| `lowest_lcb_elsewhere` | $L=\min\left[\bar y+s_y\big(\mu(u)-\kappa\,\sigma(u)\big)\right]$ over $u\in\mathcal F$ with $\max_j\lvert u_j-u_{b,j}\rvert>\rho$; null if there is none | [`bayesian.py:373`](../flow_controller/domain/bayesian.py#L373), [`bayesian.py:374`](../flow_controller/domain/bayesian.py#L374) |
-| `noise_sd_ppm` | $\hat\sigma_{fit}=s_y\,\sigma_w$ | [`bayesian.py:381`](../flow_controller/domain/bayesian.py#L381) |
+| `best_model_no` | $\hat y_b=\bar y+s_y \mu(u_b)$ | [`bayesian.py:376`](../flow_controller/domain/bayesian.py#L376) |
+| `lowest_lcb_elsewhere` | $L=\min\left[\bar y+s_y\big(\mu(u)-\kappa \sigma(u)\big)\right]$ over $u\in\mathcal F$ with $\max_j\lvert u_j-u_{b,j}\rvert>\rho$; null if there is none | [`bayesian.py:373`](../flow_controller/domain/bayesian.py#L373), [`bayesian.py:374`](../flow_controller/domain/bayesian.py#L374) |
+| `noise_sd_ppm` | $\hat\sigma_{fit}=s_y \sigma_w$ | [`bayesian.py:381`](../flow_controller/domain/bayesian.py#L381) |
 | `matern_length_scales` | $\ell_1,\ldots,\ell_d$ | [`bayesian.py:385`](../flow_controller/domain/bayesian.py#L385) |
 
 The best point is always a tested condition. The lower-bound multiplier is $\kappa=2$ and the
@@ -1298,14 +1298,14 @@ Repeated tests give a direct measure of the noise. Without enough repeats, the m
 is used instead. The threshold is the larger of that noise and the smallest improvement that
 matters, because a gain smaller than the noise could not be confirmed by another test.
 
-$$
+```math
 \begin{aligned}
 \hat\sigma_{rep} &= \sqrt{\frac{1}{\nu}\sum_r\sum_{i=1}^{n_r}\left(y_{r,i}-\bar y_r\right)^2}\\
 \nu &= \sum_r(n_r-1)\\
 \hat\sigma &= \begin{cases}\hat\sigma_{rep}, & \nu\ge2\\ \hat\sigma_{fit}\ \text{of the latest considered suggestion}, & \text{otherwise}\end{cases}\\
 T &= \max\left(\Delta_{min},\,\hat\sigma\right)
 \end{aligned}
-$$
+```
 
 - $r$: a replicate group, an original completed test with its completed repeats. A repeat of a
   repeat joins the original's group.
@@ -1363,7 +1363,7 @@ set in the plan (default 3).*
 | 3. Stable best point | $D=\max_i\max_j\lvert x_{b,i,j}-x_{b,m,j}\rvert/(h_j-l_j)\le0.05$ | 0.05 ([`convergence.py:34`](../flow_controller/domain/convergence.py#L34)) | [`convergence.py:230`](../flow_controller/domain/convergence.py#L230), [`convergence.py:234`](../flow_controller/domain/convergence.py#L234) |
 | 4. Enough tests | $n_a\ge n_{min}$ | $n_{min}=\max(5d,n_{init})$ by default ([`convergence.py:32`](../flow_controller/domain/convergence.py#L32)) | [`convergence.py:240`](../flow_controller/domain/convergence.py#L240) |
 
-- Check 1 uses the stored `expected_improvement`, $\mathrm{EI}_i=s_y\,\mathrm{NEI}$, of suggestion $i$.
+- Check 1 uses the stored `expected_improvement`, $\mathrm{EI}_i=s_y \mathrm{NEI}$, of suggestion $i$.
 - Check 2 fails when the model allows a region away from its best point to beat the best estimate by more than $T$.
 - Check 3 asks that the model's best point has stopped moving, by at most 5 % of any variable's range.
 - Check 4 counts all completed tests $n_a$, imported ones included.
@@ -1396,7 +1396,7 @@ The plan and the readout settings are fixed when the campaign is created and che
 | Key | Symbol | Default | Allowed |
 | --- | --- | --- | --- |
 | `planned_tests` | $N$ | $10d$ in the dialog ([`qt_optimiser.py:487`](../flow_controller/ui/qt_optimiser.py#L487)); null (open-ended) in `default_plan` | null, or $n_{init}$ to 500 and at least $n_{min}$ |
-| `min_tests` | $n_{min}$ | $\max(5d,\,n_{init})$ ([`convergence.py:42`](../flow_controller/domain/convergence.py#L42)) | $n_{init}$ to 500 |
+| `min_tests` | $n_{min}$ | $\max(5d,n_{init})$ ([`convergence.py:42`](../flow_controller/domain/convergence.py#L42)) | $n_{init}$ to 500 |
 | `min_improvement_ppm` | $\Delta_{min}$ | 1 ppm | above 0, at most 5000 ppm |
 | `consecutive` | $m$ | 3 ([`convergence.py:28`](../flow_controller/domain/convergence.py#L28)) | 1 to 20 |
 
@@ -1404,13 +1404,13 @@ Tests imported from earlier campaigns ([Section 2.6](#26-importing-earlier-tests
 towards the plan, so $N$ planned tests means $N$ new tests on the rig. When the plan is reached, a
 new suggestion is refused until the plan is extended. Repeats and invalidation still work.
 
-$$
+```math
 \begin{aligned}
 \text{plan reached} &\iff N\ne\text{null}\ \text{and}\ n_c\ge N\\
 N' &= \max(N,\,n_c)+k\\
 N' &\le 500
 \end{aligned}
-$$
+```
 
 - $n_c$: completed tests run by this campaign, imported tests excluded.
 - $k\ge1$: tests added by **Extend plan**; $N=0$ for an open-ended plan.
