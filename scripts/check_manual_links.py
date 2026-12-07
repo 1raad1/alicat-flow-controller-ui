@@ -1,9 +1,12 @@
-"""Check the code references and code boxes in docs/BAYESIAN_OPTIMISER_MANUAL.md.
+"""Check the code references, links and code boxes in README.md, the manual.
 
-Every reference of the form [`file.py:N`](../path/file.py#LN) must name the
+Every reference of the form [`file.py:N`](path/file.py#LN) must name the
 same line in its text and its anchor, and that line must exist and not be
 blank. Use --list to print each reference with the code line it points at,
 for reviewing that it is the statement the manual describes.
+
+Every link to a section (#anchor) must match a heading or an <a id>, and
+every link to a file in the repository must name a file that exists.
 
 A code box is a python fence that follows a marker naming the source lines it
 quotes:
@@ -28,8 +31,10 @@ import textwrap
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MANUAL = ROOT / "docs" / "BAYESIAN_OPTIMISER_MANUAL.md"
-REFERENCE = re.compile(r"\[`([\w/.]+\.py):(\d+)`\]\(\.\./([\w/.]+\.py)#L(\d+)\)")
+MANUAL = ROOT / "README.md"
+REFERENCE = re.compile(r"\[`([\w/.]+\.py):(\d+)`\]\(([\w/.]+\.py)#L(\d+)\)")
+LINK = re.compile(r"\]\(([^)\s]+)\)|href=\"([^\"]+)\"")
+HEADING = re.compile(r"(?:#{1,6} +(.+?)|<h[1-6][^>]*>(.+?)</h[1-6]>)\s*$")
 MARKER = re.compile(r"<!-- code: (.+?) -->$")
 SEGMENT = re.compile(r"([\w/.]+\.py):(\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)$")
 FENCE = "```"
@@ -159,8 +164,40 @@ def check_math(manual):
     return problems
 
 
+def check_links(manual):
+    """Return the section links with no matching heading and the file links with no file.
+
+    A heading's anchor is its text in lower case, without punctuation, with
+    spaces as hyphens, as GitHub forms it. A repeated heading gains -1, -2.
+    """
+    anchors = {name for line in manual for name in re.findall(r'<a id="([^"]+)"', line)}
+    seen, targets, fence = {}, [], False
+    for number, line in enumerate(manual, 1):
+        if line.startswith(FENCE):
+            fence = not fence
+            continue
+        if fence:
+            continue
+        heading = HEADING.match(line)
+        if heading:
+            title = (heading.group(1) or heading.group(2)).lower()
+            slug = re.sub(r"\s", "-", re.sub(r"[^\w\s-]", "", title).strip())
+            anchors.add(slug if slug not in seen else f"{slug}-{seen[slug]}")
+            seen[slug] = seen.get(slug, 0) + 1
+        targets += [(number, a or b) for a, b in LINK.findall(re.sub(r"`[^`]*`", "", line))]
+    problems = []
+    for number, target in targets:
+        if target.startswith("#"):
+            if target[1:] not in anchors:
+                problems.append(f"manual:{number}: no section has the anchor {target}")
+        elif not re.match(r"[a-z]+:", target) and not (ROOT / target.split("#")[0]).exists():
+            problems.append(f"manual:{number}: {target}: file not found")
+    return problems
+
+
 def main(argv):
     listing, refresh = "--list" in argv, "--refresh" in argv
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     manual = MANUAL.read_text(encoding="utf-8").splitlines()
     total, bad = 0, 0
     for number, line in enumerate(manual, 1):
@@ -186,7 +223,7 @@ def main(argv):
             elif listing:
                 print(f"manual:{number}: {name}:{anchor}: {code[anchor - 1].strip()[:100]}")
     rewritten, boxes, problems = check_boxes(manual, refresh)
-    problems += check_math(manual)
+    problems += check_math(manual) + check_links(manual)
     for problem in problems:
         print(problem)
     if refresh and rewritten != manual:

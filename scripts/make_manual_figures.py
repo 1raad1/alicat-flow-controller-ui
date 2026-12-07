@@ -1,4 +1,4 @@
-"""Draw the figures used by docs/BAYESIAN_OPTIMISER_MANUAL.md.
+"""Draw the figures used by README.md, the manual.
 
 The model figures call the application's own functions (fit_gp,
 noisy_expected_improvement), so they show what the code computes rather than
