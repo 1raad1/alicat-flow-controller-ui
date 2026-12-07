@@ -1,37 +1,138 @@
-"""Check the code references in docs/BAYESIAN_OPTIMISER_MANUAL.md.
+"""Check the code references and code boxes in docs/BAYESIAN_OPTIMISER_MANUAL.md.
 
 Every reference of the form [`file.py:N`](../path/file.py#LN) must name the
 same line in its text and its anchor, and that line must exist and not be
 blank. Use --list to print each reference with the code line it points at,
 for reviewing that it is the statement the manual describes.
 
-    python scripts/check_manual_links.py [--list]
+A code box is a python fence that follows a marker naming the source lines it
+quotes:
+
+    <!-- code: flow_controller/domain/rql.py:104,109-112 -->
+
+Several files are separated by "; ". The fence must hold exactly those lines,
+so a box fails this check as soon as the source moves or changes. After
+checking that the marker still names the right lines, --refresh rewrites
+every box from its marker.
+
+    python scripts/check_manual_links.py [--list] [--refresh]
 """
 
 from __future__ import annotations
 
 import re
 import sys
+import textwrap
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MANUAL = ROOT / "docs" / "BAYESIAN_OPTIMISER_MANUAL.md"
 REFERENCE = re.compile(r"\[`([\w/.]+\.py):(\d+)`\]\(\.\./([\w/.]+\.py)#L(\d+)\)")
+MARKER = re.compile(r"<!-- code: (.+?) -->$")
+SEGMENT = re.compile(r"([\w/.]+\.py):(\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)$")
+FENCE = "```"
+
+_sources: dict[str, list[str] | None] = {}
+
+
+def source_lines(path):
+    """Return the lines of a repository file, or None when it does not exist."""
+    if path not in _sources:
+        file = ROOT / path
+        _sources[path] = file.read_text(encoding="utf-8").splitlines() if file.is_file() else None
+    return _sources[path]
+
+
+def _is_code(line):
+    return bool(line.strip()) and not line.lstrip().startswith("#")
+
+
+def quoted_code(spec):
+    """Return the lines a code box must hold for a marker such as "a.py:104,109-112; b.py:5".
+
+    Lines keep their order in the marker. A line holding "..." marks a jump over
+    other code in the same file, and each fragment between jumps loses its common
+    indentation. A "# file.py" comment heads each part when there are several files.
+    """
+    parts = [part.strip() for part in spec.split(";")]
+    box = []
+    for part in parts:
+        match = SEGMENT.match(part)
+        if not match:
+            raise ValueError(f"cannot read {part!r}")
+        path, code = match.group(1), source_lines(match.group(1))
+        if code is None:
+            raise ValueError(f"{path}: file not found")
+        runs = []
+        for item in match.group(2).split(","):
+            first, _, last = item.partition("-")
+            first, last = int(first), int(last or first)
+            if not 1 <= first <= last <= len(code):
+                raise ValueError(f"{path}:{item}: line out of range")
+            runs.append((first, last))
+        if box:
+            box.append("")
+        if len(parts) > 1:
+            box.append(f"# {path.rsplit('/', 1)[-1]}")
+        fragments, previous = [], None
+        for first, last in runs:
+            jump = previous is not None and (first <= previous
+                                             or any(map(_is_code, code[previous:first - 1])))
+            if jump or previous is None:
+                fragments.append([])
+            fragments[-1].extend(code[first - 1:last])
+            previous = last
+        for number, fragment in enumerate(fragments):
+            if number:
+                box.append("...")
+            box.extend(line.rstrip() for line in textwrap.dedent("\n".join(fragment)).splitlines())
+    return box
+
+
+def check_boxes(manual, refresh):
+    """Compare every code box with its source. Return (lines, boxes, problems)."""
+    out, problems, boxes, index = [], [], 0, 0
+    while index < len(manual):
+        line = manual[index]
+        out.append(line)
+        index += 1
+        marker = MARKER.match(line)
+        if not marker:
+            continue
+        boxes += 1
+        where = f"manual:{index}: code box {marker.group(1)}"
+        if index >= len(manual) or manual[index] != FENCE + "python":
+            problems.append(f"{where}: no python fence on the next line")
+            continue
+        close = next((n for n in range(index + 1, len(manual)) if manual[n] == FENCE), None)
+        if close is None:
+            problems.append(f"{where}: fence is not closed")
+            continue
+        try:
+            expected = quoted_code(marker.group(1))
+        except ValueError as error:
+            problems.append(f"{where}: {error}")
+            continue
+        shown = manual[index + 1:close]
+        if shown != expected and not refresh:
+            row = next((n for n, pair in enumerate(zip(shown, expected)) if pair[0] != pair[1]),
+                       min(len(shown), len(expected)))
+            problems.append(f"{where}: differs from the source at box line {row + 1}")
+        out.extend([manual[index], *(expected if refresh else shown), FENCE])
+        index = close + 1
+    return out, boxes, problems
 
 
 def main(argv):
-    listing = "--list" in argv
-    sources, total, bad = {}, 0, 0
-    for number, line in enumerate(MANUAL.read_text(encoding="utf-8").splitlines(), 1):
+    listing, refresh = "--list" in argv, "--refresh" in argv
+    manual = MANUAL.read_text(encoding="utf-8").splitlines()
+    total, bad = 0, 0
+    for number, line in enumerate(manual, 1):
         for match in REFERENCE.finditer(line):
             total += 1
             name, shown, path, anchor = (match.group(1), int(match.group(2)),
                                          match.group(3), int(match.group(4)))
-            source = ROOT / path
-            if path not in sources:
-                sources[path] = (source.read_text(encoding="utf-8").splitlines()
-                                 if source.is_file() else None)
-            code = sources[path]
+            code = source_lines(path)
             problem = None
             if code is None:
                 problem = "file not found"
@@ -48,8 +149,14 @@ def main(argv):
                 print(f"manual:{number}: {path}:{anchor}: {problem}")
             elif listing:
                 print(f"manual:{number}: {name}:{anchor}: {code[anchor - 1].strip()[:100]}")
-    print(f"{total} references, {bad} invalid")
-    return 1 if bad else 0
+    rewritten, boxes, problems = check_boxes(manual, refresh)
+    for problem in problems:
+        print(problem)
+    if refresh and rewritten != manual:
+        MANUAL.write_text("\n".join(rewritten) + "\n", encoding="utf-8", newline="\n")
+        print("code boxes rewritten from their markers")
+    print(f"{total} references, {boxes} code boxes, {bad + len(problems)} invalid")
+    return 1 if bad or problems else 0
 
 
 if __name__ == "__main__":
