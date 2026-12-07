@@ -117,9 +117,9 @@ Every model calculation uses coordinates normalised to the unit interval:
 <tr>
 <td>
 
-$$
+```math
 u_j=\frac{x_j-l_j}{h_j-l_j}
-$$
+```
 
 </td>
 <td>
@@ -166,14 +166,14 @@ heating values are per unit mass.
 <tr>
 <td>
 
-$$
+```math
 \begin{aligned}
 x_{NH3} &= 1-x_{H2}\\
 \rho_{mix} &= x_{NH3}\rho_{NH3}+x_{H2}\rho_{H2}\\
 y_i &= \frac{x_i\rho_i}{\rho_{mix}}\\
 LHV_{mix} &= y_{NH3}LHV_{NH3}+y_{H2}LHV_{H2}
 \end{aligned}
-$$
+```
 
 </td>
 <td>
@@ -207,14 +207,14 @@ lhv_mix = m_nh3 * LHV_NH3 + m_h2 * LHV_H2
 <tr>
 <td>
 
-$$
+```math
 \begin{aligned}
 \dot m &= \frac{P}{1000\,LHV_{mix}}\\
 \dot V_{fuel} &= 60\,000\,\frac{\dot m}{\rho_{mix}}\\
 \dot V_{fuel,1} &= s\dot V_{fuel},\qquad \dot V_{fuel,2}=(1-s)\dot V_{fuel}\\
 \dot V_{NH3,j} &= x_{NH3}\dot V_{fuel,j},\qquad \dot V_{H2,j}=x_{H2}\dot V_{fuel,j}
 \end{aligned}
-$$
+```
 
 </td>
 <td>
@@ -253,9 +253,9 @@ share one standard-volume basis, so volume ratios equal mole ratios.
 <tr>
 <td>
 
-$$
+```math
 \dot V_{air,st}(\dot V_{NH3},\dot V_{H2})=\frac{0.75\,\dot V_{NH3}+0.50\,\dot V_{H2}}{x_{O2,air}}
-$$
+```
 
 </td>
 <td>
@@ -316,9 +316,9 @@ A negative $\dot V_{air,2}$, which occurs when $\phi_1<s\phi_g$, is rejected
 <tr>
 <td>
 
-$$
+```math
 P=\sum_ik_i\dot V_i
-$$
+```
 
 </td>
 <td>
@@ -348,9 +348,9 @@ off, at standard conditions. A campaign can search it in place of thermal input.
 <tr>
 <td>
 
-$$
+```math
 U_1=\frac{\dot V_{NH3,1}+\dot V_{H2,1}+\dot V_{air,1}}{60\,000\times A_1\times10^{-6}}
-$$
+```
 
 </td>
 <td>
@@ -469,12 +469,12 @@ The objective is the dry NO concentration corrected to a reference oxygen level.
 <tr>
 <td>
 
-$$
+```math
 \begin{aligned}
 F &= \frac{20.9-O_{2,ref}}{20.9-O_{2,meas}}\\
 NO_{corr} &= NO_{raw}\,F,\qquad \sigma_{corr}=\sigma_{NO}\,F
 \end{aligned}
-$$
+```
 
 </td>
 <td>
@@ -523,12 +523,12 @@ Raw samples are calibrated, and the mean of the whole record is removed:
 <tr>
 <td>
 
-$$
+```math
 \begin{aligned}
 p_i &= a\,r_i+b\\
 p'_i &= p_i-\bar p
 \end{aligned}
-$$
+```
 
 </td>
 <td>
@@ -555,7 +555,7 @@ Three responses are saved for each transducer:
 
 $$
 \begin{aligned}
-p_{rms} &= \sqrt{\frac1N\sum_{i=1}^{N}p_i'^2}\\
+p_{rms} &= \sqrt{\frac1N\sum_{i=1}^{N}\left(p'_i\right)^2}\\
 p_{peak} &= \max_i|p'_i|\\
 A_{dom} &= \sqrt{S_{k^*}},\qquad k^*=\arg\max_{f_{lo}\le f_k\le f_{hi}}S_k
 \end{aligned}
@@ -608,13 +608,13 @@ detector computes the mean, the sample standard deviation and the least-squares 
 <tr>
 <td>
 
-$$
+```math
 \begin{aligned}
 \bar y &= \frac1n\sum_iy_i\\
 s &= \sqrt{\frac{1}{n-1}\sum_i(y_i-\bar y)^2}\\
 m &= \frac{\sum_i(t_i-\bar t)(y_i-\bar y)}{\sum_i(t_i-\bar t)^2}
 \end{aligned}
-$$
+```
 
 </td>
 <td>
@@ -663,9 +663,9 @@ consecutive departing samples on the same side.
 <tr>
 <td>
 
-$$
+```math
 D_A=\max\bigl(2,\ 4s_A,\ 0.02\max(|\bar y_A|,10)\bigr)\ \mathrm{ppm}
-$$
+```
 
 </td>
 <td>
@@ -839,9 +839,9 @@ Every candidate is held in normalised coordinates and converted to physical unit
 <tr>
 <td>
 
-$$
+```math
 x_j=l_j+u_j\,(h_j-l_j)
-$$
+```
 
 </td>
 <td>
@@ -869,7 +869,7 @@ completed test with the lowest corrected NO.
 $$
 \begin{aligned}
 N_S &= 2^{\lceil\log_2 n_{pool}\rceil}\\
-u_k^{loc} &= \operatorname{clip}_{[0,1]}\left(u_{best}+0.08\,\xi_k\right),\qquad k=1,\ldots,128
+u_k^{loc} &= \mathrm{clip}_{[0,1]}\left(u_{best}+0.08\,\xi_k\right),\qquad k=1,\ldots,128
 \end{aligned}
 $$
 
@@ -965,13 +965,13 @@ The inputs are the measured operating points of the completed tests
 <tr>
 <td>
 
-$$
+```math
 \begin{aligned}
 u_{ij} &= \frac{x_{ij}-l_j}{h_j-l_j}\\
 \tilde y_i &= \frac{y_i-\bar y}{s_y}\\
-s_y &= \max\big(\operatorname{std}(y),\,1\ \mathrm{ppm}\big)
+s_y &= \max\big(\mathrm{std}(y),\,1\ \mathrm{ppm}\big)
 \end{aligned}
-$$
+```
 
 </td>
 <td>
@@ -995,7 +995,7 @@ scale = max(float(y.std()), 1.0)
 
 - $x_{ij}$: measured value of variable $j$ in completed test $i$.
 - $y_i$: corrected NO of completed test $i$, in ppm; $\bar y$: its mean.
-- $\operatorname{std}$: population standard deviation over the completed tests.
+- $\mathrm{std}$: population standard deviation over the completed tests.
 
 The kernel sets how strongly the model links the NO at two conditions. It is a constant times a
 Matérn-5/2 correlation, which falls with scaled distance, plus white noise.
@@ -1035,9 +1035,9 @@ scatter that these known variances do not explain.
 <tr>
 <td>
 
-$$
+```math
 \alpha_i=\left(\frac{s_i}{s_y}\right)^2+10^{-8}
-$$
+```
 
 </td>
 <td>
@@ -1067,7 +1067,7 @@ $\Sigma$, the covariance of the noisy data.
 
 $$
 \begin{aligned}
-\Sigma &= K+\sigma_w^2 I+\operatorname{diag}(\alpha)\\
+\Sigma &= K+\sigma_w^2 I+\mathrm{diag}(\alpha)\\
 \mu(u) &= k(u)^{\mathsf T}\Sigma^{-1}\tilde y\\
 \sigma^2(u) &= \max\left(C-k(u)^{\mathsf T}\Sigma^{-1}k(u),\;0\right)
 \end{aligned}
@@ -1143,9 +1143,9 @@ treats the true NO at the tested conditions as uncertain.
 <tr>
 <td>
 
-$$
+```math
 f_B\sim\mathcal N\left(\mu_B,\,K_{BB}\right)
-$$
+```
 
 </td>
 <td>
@@ -1226,12 +1226,12 @@ fantasies. The next test is the candidate with the highest score.
 <tr>
 <td>
 
-$$
+```math
 \begin{aligned}
 \mathrm{NEI}(c) &= \max\left(\frac1M\sum_{m=1}^{M}\mathrm{EI}^{(m)}(c),\;0\right)\\
 u_{next} &= \arg\max_{c\in\mathcal F}\mathrm{NEI}(c)
 \end{aligned}
-$$
+```
 
 </td>
 <td>
@@ -1457,10 +1457,10 @@ Code: fit [`response_maps.py:106`](../flow_controller/domain/response_maps.py#L1
 <tr>
 <td>
 
-$$
-s_P=\begin{cases}\operatorname{std}(P), & \operatorname{std}(P)>0\\
-\max\left(\lvert\bar P\rvert,\,1\ \mathrm{Pa}\right), & \operatorname{std}(P)=0\end{cases}
-$$
+```math
+s_P=\begin{cases}\mathrm{std}(P), & \mathrm{std}(P)>0\\
+\max\left(\lvert\bar P\rvert,\,1\ \mathrm{Pa}\right), & \mathrm{std}(P)=0\end{cases}
+```
 
 </td>
 <td>
@@ -1486,9 +1486,9 @@ reading at each test.
 <tr>
 <td>
 
-$$
+```math
 P_{max,i}=\max\left(P_{1,i},\,P_{2,i}\right)
-$$
+```
 
 </td>
 <td>
