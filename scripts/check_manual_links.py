@@ -15,6 +15,8 @@ so a box fails this check as soon as the source moves or changes. After
 checking that the marker still names the right lines, --refresh rewrites
 every box from its marker.
 
+Equations are checked for the forms GitHub shows wrongly (see check_math).
+
     python scripts/check_manual_links.py [--list] [--refresh]
 """
 
@@ -31,6 +33,7 @@ REFERENCE = re.compile(r"\[`([\w/.]+\.py):(\d+)`\]\(\.\./([\w/.]+\.py)#L(\d+)\)"
 MARKER = re.compile(r"<!-- code: (.+?) -->$")
 SEGMENT = re.compile(r"([\w/.]+\.py):(\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)$")
 FENCE = "```"
+INLINE_MATH = re.compile(r"(?<![\w$])\$(?![\s$])([^$\n]+?)(?<!\s)\$(?!\d)")
 
 _sources: dict[str, list[str] | None] = {}
 
@@ -123,6 +126,39 @@ def check_boxes(manual, refresh):
     return out, boxes, problems
 
 
+def check_math(manual):
+    """Return the equations GitHub would show wrongly, found on its rendered page.
+
+    GitHub applies Markdown to "$$" blocks and inline maths before the LaTeX
+    is read: a backslash before punctuation is dropped, so a thin space
+    becomes a comma, and paired asterisks are taken as emphasis. Math fences
+    are passed through, except that a row break at the end of a line gains a
+    stray space. A "$" straight after a letter does not open maths at all.
+    """
+    problems, fence = [], None
+    for number, line in enumerate(manual, 1):
+        if line.startswith(FENCE):
+            fence = None if fence is not None else line[len(FENCE):]
+            continue
+        problem = None
+        if "\\operatorname" in line:
+            problem = "GitHub rejects \\operatorname; use \\mathrm"
+        elif fence == "math":
+            if line.endswith("\\\\"):
+                problem = "start the next row with \\\\ instead of ending this one with it"
+        elif fence is None:
+            if line.startswith("$$"):
+                problem = "write display equations in a math fence, not $$"
+            elif re.search(r"\w\$\^", line):
+                problem = "a $ after a letter does not open maths; use <sup> for the exponent"
+            elif any(re.search(r"\\[^\w\s]|\*", span) for span in INLINE_MATH.findall(
+                    re.sub(r"`[^`]*`", "", line))):
+                problem = "inline maths holds a backslash before punctuation, or an asterisk"
+        if problem:
+            problems.append(f"manual:{number}: {problem}")
+    return problems
+
+
 def main(argv):
     listing, refresh = "--list" in argv, "--refresh" in argv
     manual = MANUAL.read_text(encoding="utf-8").splitlines()
@@ -150,6 +186,7 @@ def main(argv):
             elif listing:
                 print(f"manual:{number}: {name}:{anchor}: {code[anchor - 1].strip()[:100]}")
     rewritten, boxes, problems = check_boxes(manual, refresh)
+    problems += check_math(manual)
     for problem in problems:
         print(problem)
     if refresh and rewritten != manual:

@@ -102,7 +102,7 @@ An **operating point** is one set of search-variable values for a single steady 
 | $x_{H2}$ | `h2_fraction` | H2 volume fraction of the NH3/H2 fuel | none | $0<l<h<1$ | always |
 | $\phi_1$ | `phi_stage1` | Stage 1 equivalence ratio | none | $1\le l<h$ | always |
 | $\phi_g$ | `phi_overall` | overall equivalence ratio | none | $0<l<h<1$ | always |
-| $U_1$ | `bulk_velocity` | Stage 1 inlet bulk velocity ([Section 1.4](#14-bulk-velocity-as-the-throughput-variable)) | m s$^{-1}$ | $0<l<h$ | `throughput = "bulk_velocity"` |
+| $U_1$ | `bulk_velocity` | Stage 1 inlet bulk velocity ([Section 1.4](#14-bulk-velocity-as-the-throughput-variable)) | m s<sup>−1</sup> | $0<l<h$ | `throughput = "bulk_velocity"` |
 | $P$ | `power_kw` | thermal input on lower heating value | kW | $0<l\le P_{nom}\le h$ | `optimise_power`, never with $U_1$ |
 | $s$ | `split_rich` | fraction of fuel volume sent to Stage 1 | none | $0<l\le s_{nom}\le h\le1$ | `optimise_split` |
 
@@ -146,7 +146,7 @@ Code: finite non-negative targets [`bayesian.py:201`](../flow_controller/domain/
 | Name in code | Value | Meaning |
 | --- | --- | --- |
 | `initial_points` | $d+1$ to 100, default $d+1$ | completed tests before the first model fit ([`bayesian.py:110`](../flow_controller/domain/bayesian.py#L110)) |
-| `inlet_area_mm2` | $0<A_1\le$ 3,141,592.6536 mm$^2$ (2 m bore) | Stage 1 inlet area, required for $U_1$ ([`bayesian.py:32`](../flow_controller/domain/bayesian.py#L32)) |
+| `inlet_area_mm2` | $0<A_1\le$ 3,141,592.6536 mm<sup>2</sup> (2 m bore) | Stage 1 inlet area, required for $U_1$ ([`bayesian.py:32`](../flow_controller/domain/bayesian.py#L32)) |
 | `split_rich` | default 1.0 | nominal Stage 1 fuel split |
 | `reference_o2` | default 15.0 %, $0\le O_{2,ref}<20.9$ | reference O2 for corrected NO ([Section 1.6](#16-corrected-no)) |
 | `window_seconds` | default 30 s, 5 to 3600 s | minimum averaging duration $W$ ([`bayesian.py:97`](../flow_controller/domain/bayesian.py#L97)) |
@@ -168,10 +168,10 @@ heating values are per unit mass.
 
 ```math
 \begin{aligned}
-x_{NH3} &= 1-x_{H2}\\
-\rho_{mix} &= x_{NH3}\rho_{NH3}+x_{H2}\rho_{H2}\\
-y_i &= \frac{x_i\rho_i}{\rho_{mix}}\\
-LHV_{mix} &= y_{NH3}LHV_{NH3}+y_{H2}LHV_{H2}
+x_{NH3} &= 1-x_{H2}
+\\ \rho_{mix} &= x_{NH3}\rho_{NH3}+x_{H2}\rho_{H2}
+\\ y_i &= \frac{x_i\rho_i}{\rho_{mix}}
+\\ LHV_{mix} &= y_{NH3}LHV_{NH3}+y_{H2}LHV_{H2}
 \end{aligned}
 ```
 
@@ -197,9 +197,9 @@ lhv_mix = m_nh3 * LHV_NH3 + m_h2 * LHV_H2
 | Symbol | Meaning |
 | --- | --- |
 | $x_i$ | volume fraction of fuel $i$ |
-| $\rho_i$ | density of gas $i$, kg m$^{-3}$ |
+| $\rho_i$ | density of gas $i$, kg m<sup>−3</sup> |
 | $y_i$ | mass fraction of fuel $i$ |
-| $LHV_i$ | lower heating value of fuel $i$, MJ kg$^{-1}$ |
+| $LHV_i$ | lower heating value of fuel $i$, MJ kg<sup>−1</sup> |
 
 **Fuel flows.**
 
@@ -209,10 +209,10 @@ lhv_mix = m_nh3 * LHV_NH3 + m_h2 * LHV_H2
 
 ```math
 \begin{aligned}
-\dot m &= \frac{P}{1000\,LHV_{mix}}\\
-\dot V_{fuel} &= 60\,000\,\frac{\dot m}{\rho_{mix}}\\
-\dot V_{fuel,1} &= s\dot V_{fuel},\qquad \dot V_{fuel,2}=(1-s)\dot V_{fuel}\\
-\dot V_{NH3,j} &= x_{NH3}\dot V_{fuel,j},\qquad \dot V_{H2,j}=x_{H2}\dot V_{fuel,j}
+\dot m &= \frac{P}{1000\,LHV_{mix}}
+\\ \dot V_{fuel} &= 60\,000\,\frac{\dot m}{\rho_{mix}}
+\\ \dot V_{fuel,1} &= s\dot V_{fuel},\qquad \dot V_{fuel,2}=(1-s)\dot V_{fuel}
+\\ \dot V_{NH3,j} &= x_{NH3}\dot V_{fuel,j},\qquad \dot V_{H2,j}=x_{H2}\dot V_{fuel,j}
 \end{aligned}
 ```
 
@@ -240,10 +240,10 @@ h2_lean = v_lean * h2_frac
 | Symbol | Meaning |
 | --- | --- |
 | $P$ | thermal input, kW |
-| $\dot m$ | fuel mass flow, kg s$^{-1}$ |
+| $\dot m$ | fuel mass flow, kg s<sup>−1</sup> |
 | $\dot V$ | standard volumetric flow, SLPM |
 | $j$ | stage, 1 or 2 |
-| 1000, 60 000 | convert MJ to kJ, and m$^3$ s$^{-1}$ to L min$^{-1}$ |
+| 1000, 60 000 | convert MJ to kJ, and m<sup>3</sup> s<sup>−1</sup> to L min<sup>−1</sup> |
 
 **Stoichiometric air.** Stoichiometric air burns the fuel with no fuel or oxygen left over. The
 reaction model is $4NH_3+3O_2\rightarrow2N_2+6H_2O$ and $2H_2+O_2\rightarrow2H_2O$. All flows
@@ -280,9 +280,9 @@ fuel-rich. Applying $\phi_1$ to Stage 1 and $\phi_g$ to the whole burner gives t
 
 ```math
 \begin{aligned}
-\dot V_{air,1} &= \frac{\dot V_{air,st}(\dot V_{NH3,1},\dot V_{H2,1})}{\phi_1}\\
-\dot V_{air,tot} &= \frac{\dot V_{air,st}(\dot V_{NH3},\dot V_{H2})}{\phi_g}\\
-\dot V_{air,2} &= \dot V_{air,tot}-\dot V_{air,1}
+\dot V_{air,1} &= \frac{\dot V_{air,st}(\dot V_{NH3,1},\dot V_{H2,1})}{\phi_1}
+\\ \dot V_{air,tot} &= \frac{\dot V_{air,st}(\dot V_{NH3},\dot V_{H2})}{\phi_g}
+\\ \dot V_{air,2} &= \dot V_{air,tot}-\dot V_{air,1}
 \end{aligned}
 ```
 
@@ -304,8 +304,8 @@ A negative $\dot V_{air,2}$, which occurs when $\phi_1<s\phi_g$, is rejected
 | Name in code | Value | Meaning |
 | --- | --- | --- |
 | `STANDARD_TEMPERATURE_C`, `STANDARD_PRESSURE_PSIA` | 25 °C, 14.696 psia | Alicat standard conditions for every SLPM ([`gas_properties.py:12`](../flow_controller/domain/gas_properties.py#L12)) |
-| `DENSITY_KG_PER_M3` | NH3 0.70352, H2 0.08235, CH4 0.65688, air 1.18402 kg m$^{-3}$ | [Alicat Gas Select 5.0](https://documents.alicat.com/specifications/Alicat_Preloaded-Gases-and-Properties_Rev0.pdf) densities at 25 °C, 14.696 psia ([`gas_properties.py:31`](../flow_controller/domain/gas_properties.py#L31)) |
-| `LHV_MJ_PER_KG` | NH3 18.6, H2 120, CH4 50 MJ kg$^{-1}$ | lower heating values ([`gas_properties.py:24`](../flow_controller/domain/gas_properties.py#L24)) |
+| `DENSITY_KG_PER_M3` | NH3 0.70352, H2 0.08235, CH4 0.65688, air 1.18402 kg m<sup>−3</sup> | [Alicat Gas Select 5.0](https://documents.alicat.com/specifications/Alicat_Preloaded-Gases-and-Properties_Rev0.pdf) densities at 25 °C, 14.696 psia ([`gas_properties.py:31`](../flow_controller/domain/gas_properties.py#L31)) |
+| `LHV_MJ_PER_KG` | NH3 18.6, H2 120, CH4 50 MJ kg<sup>−1</sup> | lower heating values ([`gas_properties.py:24`](../flow_controller/domain/gas_properties.py#L24)) |
 | `O2_PER_FUEL` | NH3 0.75, H2 0.50, CH4 2.00 | mol O2 per mol fuel ([`combustion.py:46`](../flow_controller/domain/combustion.py#L46)) |
 | `AIR_O2_FRACTION` | 0.209390 | O2 mole fraction of [NIST dry air](https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=921756) ([`gas_properties.py:17`](../flow_controller/domain/gas_properties.py#L17)) |
 | `KW_PER_SLPM` | NH3 0.218091, H2 0.164700, CH4 0.547400 kW per SLPM | $k_i=\rho_iLHV_i/60$, thermal power per SLPM of fuel $i$ ([`combustion.py:65`](../flow_controller/domain/combustion.py#L65)) |
@@ -336,7 +336,7 @@ return sum(KW_PER_SLPM[fuel] * flow
 </table>
 
 This uses the same densities as the targets, so the power recovered from a set of targets equals
-the power requested. Values quoted per Nm$^3$ at 0 °C must not be mixed with these. If a
+the power requested. Values quoted per Nm<sup>3</sup> at 0 °C must not be mixed with these. If a
 controller's calibration sheet uses a different STP, `gas_properties.py` must be changed to match.
 
 ### 1.4 Bulk velocity as the throughput variable
@@ -366,7 +366,7 @@ return total / 60000.0 / (float(area_mm2) * 1e-6)       # (m^3/s) / m^2
 </tr>
 </table>
 
-$A_1$ is the Stage 1 inlet area in mm$^2$, and the flows are in SLPM. $U_1$ ignores preheat and
+$A_1$ is the Stage 1 inlet area in mm<sup>2</sup>, and the flows are in SLPM. $U_1$ ignores preheat and
 chamber pressure, so it is not a hot-gas velocity.
 
 A requested $U_1$ is converted to the thermal input that produces it. That $P$ then goes through
@@ -374,10 +374,10 @@ the unchanged equations of [Section 1.3](#13-flow-targets).
 
 ```math
 \begin{aligned}
-a_1 &= \frac{0.75\,x_{NH3}+0.50\,x_{H2}}{x_{O2,air}\,\phi_1}\\
-\dot V_{fuel,1} &= \frac{60\,000\,U_1A_1\times10^{-6}}{1+a_1}\\
-\dot V_{fuel} &= \frac{\dot V_{fuel,1}}{s}\\
-P &= \dot V_{fuel}\left(x_{NH3}k_{NH3}+x_{H2}k_{H2}\right)
+a_1 &= \frac{0.75\,x_{NH3}+0.50\,x_{H2}}{x_{O2,air}\,\phi_1}
+\\ \dot V_{fuel,1} &= \frac{60\,000\,U_1A_1\times10^{-6}}{1+a_1}
+\\ \dot V_{fuel} &= \frac{\dot V_{fuel,1}}{s}
+\\ P &= \dot V_{fuel}\left(x_{NH3}k_{NH3}+x_{H2}k_{H2}\right)
 \end{aligned}
 ```
 
@@ -426,11 +426,11 @@ coordinates follow from the means $\bar V$, with $\dot V_{air,st}$ from
 
 ```math
 \begin{aligned}
-x_{H2,obs} &= \frac{\bar V_{H2}}{\bar V_{NH3}+\bar V_{H2}}\\
-\phi_{1,obs} &= \frac{\dot V_{air,st}(\bar V_{NH3,1},\bar V_{H2,1})}{\bar V_{air,1}}\\
-\phi_{g,obs} &= \frac{\dot V_{air,st}(\bar V_{NH3},\bar V_{H2})}{\bar V_{air,1}+\bar V_{air,2}}\\
-P_{obs} &= \sum_ik_i\bar V_i\\
-s_{obs} &= \frac{\bar V_{NH3,1}+\bar V_{H2,1}}{\bar V_{NH3}+\bar V_{H2}}
+x_{H2,obs} &= \frac{\bar V_{H2}}{\bar V_{NH3}+\bar V_{H2}}
+\\ \phi_{1,obs} &= \frac{\dot V_{air,st}(\bar V_{NH3,1},\bar V_{H2,1})}{\bar V_{air,1}}
+\\ \phi_{g,obs} &= \frac{\dot V_{air,st}(\bar V_{NH3},\bar V_{H2})}{\bar V_{air,1}+\bar V_{air,2}}
+\\ P_{obs} &= \sum_ik_i\bar V_i
+\\ s_{obs} &= \frac{\bar V_{NH3,1}+\bar V_{H2,1}}{\bar V_{NH3}+\bar V_{H2}}
 \end{aligned}
 ```
 
@@ -471,8 +471,8 @@ The objective is the dry NO concentration corrected to a reference oxygen level.
 
 ```math
 \begin{aligned}
-F &= \frac{20.9-O_{2,ref}}{20.9-O_{2,meas}}\\
-NO_{corr} &= NO_{raw}\,F,\qquad \sigma_{corr}=\sigma_{NO}\,F
+F &= \frac{20.9-O_{2,ref}}{20.9-O_{2,meas}}
+\\ NO_{corr} &= NO_{raw}\,F,\qquad \sigma_{corr}=\sigma_{NO}\,F
 \end{aligned}
 ```
 
@@ -525,8 +525,8 @@ Raw samples are calibrated, and the mean of the whole record is removed:
 
 ```math
 \begin{aligned}
-p_i &= a\,r_i+b\\
-p'_i &= p_i-\bar p
+p_i &= a\,r_i+b
+\\ p'_i &= p_i-\bar p
 \end{aligned}
 ```
 
@@ -555,9 +555,9 @@ Three responses are saved for each transducer:
 
 ```math
 \begin{aligned}
-p_{rms} &= \sqrt{\frac1N\sum_{i=1}^{N}\left(p'_i\right)^2}\\
-p_{peak} &= \max_i|p'_i|\\
-A_{dom} &= \sqrt{S_{k^{\ast}}},\qquad k^{\ast}=\arg\max_{f_{lo}\le f_k\le f_{hi}}S_k
+p_{rms} &= \sqrt{\frac1N\sum_{i=1}^{N}\left(p'_i\right)^2}
+\\ p_{peak} &= \max_i|p'_i|
+\\ A_{dom} &= \sqrt{S_{k^{\ast}}},\qquad k^{\ast}=\arg\max_{f_{lo}\le f_k\le f_{hi}}S_k
 \end{aligned}
 ```
 
@@ -574,7 +574,7 @@ rms = peak * float(np.sqrt(np.mean((pressure / peak) ** 2))) if peak else 0.0
 | $p_{peak}$ | `peak_abs_pa` | largest excursion from the mean, not peak-to-peak | [`pressure.py:414`](../flow_controller/domain/pressure.py#L414) |
 | $A_{dom}$, $f_{k^{\ast}}$ | `dominant_amplitude_pa`, `dominant_frequency_hz` | strongest in-band spectrum bin, Pa RMS, and its frequency | [`pressure.py:412`](../flow_controller/domain/pressure.py#L412) |
 
-$S_k$ is the Welch power spectrum in Pa$^2$ at frequency $f_k$. It averages the one-sided
+$S_k$ is the Welch power spectrum in Pa<sup>2</sup> at frequency $f_k$. It averages the one-sided
 periodograms of segments of $L$ samples overlapping by $L_o$. Each segment has its mean removed,
 is multiplied by a periodic flattop window $w_n$ and is scaled by $(\sum_nw_n)^{-2}$
 ([`pressure.py:386`](../flow_controller/domain/pressure.py#L386)).
@@ -610,9 +610,9 @@ detector computes the mean, the sample standard deviation and the least-squares 
 
 ```math
 \begin{aligned}
-\bar y &= \frac1n\sum_iy_i\\
-s &= \sqrt{\frac{1}{n-1}\sum_i(y_i-\bar y)^2}\\
-m &= \frac{\sum_i(t_i-\bar t)(y_i-\bar y)}{\sum_i(t_i-\bar t)^2}
+\bar y &= \frac1n\sum_iy_i
+\\ s &= \sqrt{\frac{1}{n-1}\sum_i(y_i-\bar y)^2}
+\\ m &= \frac{\sum_i(t_i-\bar t)(y_i-\bar y)}{\sum_i(t_i-\bar t)^2}
 \end{aligned}
 ```
 
@@ -635,16 +635,16 @@ slope = (sum((time - time_mean) * (value - mean)
 </tr>
 </table>
 
-The slope $m$ is in ppm s$^{-1}$. $T$ denotes the time span of a window.
+The slope $m$ is in ppm s<sup>−1</sup>. $T$ denotes the time span of a window.
 
 **2. Baseline A is ready.** Baseline A holds the samples of the last 30 s. It is ready when all
 three conditions hold:
 
 ```math
 \begin{aligned}
-n_A &\ge 6\\
-T_A &\ge 15\ \mathrm{s}\\
-|m_A|\,T_A &\le \max\bigl(1,\ 0.02\max(|\bar y_A|,10)\bigr)\ \mathrm{ppm}
+n_A &\ge 6
+\\ T_A &\ge 15\ \mathrm{s}
+\\ |m_A|\,T_A &\le \max\bigl(1,\ 0.02\max(|\bar y_A|,10)\bigr)\ \mathrm{ppm}
 \end{aligned}
 ```
 
@@ -694,11 +694,11 @@ the tolerance of [Section 1.5](#15-measured-operating-point) for 3 s.
 
 ```math
 \begin{aligned}
-\Delta &= \bar y_B-\bar y_A,\qquad |\Delta|\ge D_A\\
-|m_B|\,T_B &\le \max(1.5,\ 0.05|\Delta|)\ \mathrm{ppm}\\
-s_B &\le \max(1,\ 0.05|\Delta|)\ \mathrm{ppm}\\
-y_p &= \bar y_A+p\Delta,\qquad p\in\{0.1,0.5,0.9\}\\
-t_{10\text{-}90} &= t_{90}-t_{10}
+\Delta &= \bar y_B-\bar y_A,\qquad |\Delta|\ge D_A
+\\ |m_B|\,T_B &\le \max(1.5,\ 0.05|\Delta|)\ \mathrm{ppm}
+\\ s_B &\le \max(1,\ 0.05|\Delta|)\ \mathrm{ppm}
+\\ y_p &= \bar y_A+p\Delta,\qquad p\in\{0.1,0.5,0.9\}
+\\ t_{10\text{-}90} &= t_{90}-t_{10}
 \end{aligned}
 ```
 
@@ -868,8 +868,8 @@ completed test with the lowest corrected NO.
 
 ```math
 \begin{aligned}
-N_S &= 2^{\lceil\log_2 n_{pool}\rceil}\\
-u_k^{loc} &= \mathrm{clip}_{[0,1]}\left(u_{best}+0.08\,\xi_k\right),\qquad k=1,\ldots,128
+N_S &= 2^{\lceil\log_2 n_{pool}\rceil}
+\\ u_k^{loc} &= \mathrm{clip}_{[0,1]}\left(u_{best}+0.08\,\xi_k\right),\qquad k=1,\ldots,128
 \end{aligned}
 ```
 
@@ -899,8 +899,8 @@ location is not offered again, but an invalid test never enters the model.
 
 ```math
 \begin{aligned}
-\min_{v\in T}\lVert u-v\rVert_2 &> 10^{-4}\\
-Q_r\big(x(u)\big) &\le Q_r^{max}\quad\text{for every role } r \text{ with a ceiling}
+\min_{v\in T}\lVert u-v\rVert_2 &> 10^{-4}
+\\ Q_r\big(x(u)\big) &\le Q_r^{max}\quad\text{for every role } r \text{ with a ceiling}
 \end{aligned}
 ```
 
@@ -925,8 +925,8 @@ shows the picks in order.
 
 ```math
 \begin{aligned}
-u^{\ast} &= \arg\min_{u\in\mathcal F}\left\lVert u-\tfrac12\mathbf 1\right\rVert_2 && (T=\varnothing)\\
-u^{\ast} &= \arg\max_{u\in\mathcal F}\,\min_{v\in T}\lVert u-v\rVert_2 && (T\ne\varnothing)
+u^{\ast} &= \arg\min_{u\in\mathcal F}\left\lVert u-\tfrac12\mathbf 1\right\rVert_2 && (T=\varnothing)
+\\ u^{\ast} &= \arg\max_{u\in\mathcal F}\,\min_{v\in T}\lVert u-v\rVert_2 && (T\ne\varnothing)
 \end{aligned}
 ```
 
@@ -967,9 +967,9 @@ The inputs are the measured operating points of the completed tests
 
 ```math
 \begin{aligned}
-u_{ij} &= \frac{x_{ij}-l_j}{h_j-l_j}\\
-\tilde y_i &= \frac{y_i-\bar y}{s_y}\\
-s_y &= \max\big(\mathrm{std}(y),\,1\ \mathrm{ppm}\big)
+u_{ij} &= \frac{x_{ij}-l_j}{h_j-l_j}
+\\ \tilde y_i &= \frac{y_i-\bar y}{s_y}
+\\ s_y &= \max\big(\mathrm{std}(y),\,1\ \mathrm{ppm}\big)
 \end{aligned}
 ```
 
@@ -1002,9 +1002,9 @@ Matérn-5/2 correlation, which falls with scaled distance, plus white noise.
 
 ```math
 \begin{aligned}
-k(u,u') &= C\,m(r)+\sigma_w^2\,\delta_{uu'}\\
-m(r) &= \left(1+\sqrt5\,r+\tfrac53r^2\right)e^{-\sqrt5\,r}\\
-r^2 &= \sum_{j=1}^{d}\frac{(u_j-u'_j)^2}{\ell_j^2}
+k(u,u') &= C\,m(r)+\sigma_w^2\,\delta_{uu'}
+\\ m(r) &= \left(1+\sqrt5\,r+\tfrac53r^2\right)e^{-\sqrt5\,r}
+\\ r^2 &= \sum_{j=1}^{d}\frac{(u_j-u'_j)^2}{\ell_j^2}
 \end{aligned}
 ```
 
@@ -1067,9 +1067,9 @@ $\Sigma$, the covariance of the noisy data.
 
 ```math
 \begin{aligned}
-\Sigma &= K+\sigma_w^2 I+\mathrm{diag}(\alpha)\\
-\mu(u) &= k(u)^{\mathsf T}\Sigma^{-1}\tilde y\\
-\sigma^2(u) &= \max\left(C-k(u)^{\mathsf T}\Sigma^{-1}k(u),\;0\right)
+\Sigma &= K+\sigma_w^2 I+\mathrm{diag}(\alpha)
+\\ \mu(u) &= k(u)^{\mathsf T}\Sigma^{-1}\tilde y
+\\ \sigma^2(u) &= \max\left(C-k(u)^{\mathsf T}\Sigma^{-1}k(u),\;0\right)
 \end{aligned}
 ```
 
@@ -1112,8 +1112,8 @@ below $b$, counting zero when it would not.
 
 ```math
 \begin{aligned}
-\mathrm{EI} &= (b-\mu)\,\Phi(z)+\sigma\,\varphi(z)\\
-z &= \frac{b-\mu}{\sigma}
+\mathrm{EI} &= (b-\mu)\,\Phi(z)+\sigma\,\varphi(z)
+\\ z &= \frac{b-\mu}{\sigma}
 \end{aligned}
 ```
 
@@ -1171,9 +1171,9 @@ called **fantasies**. Each fantasy has its own best value.
 
 ```math
 \begin{aligned}
-\epsilon &= \max\left(10^{-10},\;10^{-8}\max_i(K_{BB})_{ii}\right)\\
-LL^{\mathsf T} &= K_{BB}+\epsilon I\\
-f_B^{(m)} &= \mu_B+L\,\xi^{(m)},\qquad \xi^{(m)}\sim\mathcal N(0,I)
+\epsilon &= \max\left(10^{-10},\;10^{-8}\max_i(K_{BB})_{ii}\right)
+\\ LL^{\mathsf T} &= K_{BB}+\epsilon I
+\\ f_B^{(m)} &= \mu_B+L\,\xi^{(m)},\qquad \xi^{(m)}\sim\mathcal N(0,I)
 \end{aligned}
 ```
 
@@ -1195,12 +1195,12 @@ that fantasy's best value.
 
 ```math
 \begin{aligned}
-W &= \left(K_{BB}+\epsilon I\right)^{-1}K_{Bc}\\
-\mu_c^{(m)} &= \mu_c+\left(f_B^{(m)}-\mu_B\right)^{\mathsf T}W\\
-\sigma_c^2 &= \max\left(\sigma^2(c)-K_{cB}W,\;10^{-12}\right)\\
-\Delta^{(m)} &= \min_i f_{B,i}^{(m)}-\mu_c^{(m)}\\
-z^{(m)} &= \Delta^{(m)}/\sigma_c\\
-\mathrm{EI}^{(m)}(c) &= \Delta^{(m)}\,\Phi\big(z^{(m)}\big)+\sigma_c\,\varphi\big(z^{(m)}\big)
+W &= \left(K_{BB}+\epsilon I\right)^{-1}K_{Bc}
+\\ \mu_c^{(m)} &= \mu_c+\left(f_B^{(m)}-\mu_B\right)^{\mathsf T}W
+\\ \sigma_c^2 &= \max\left(\sigma^2(c)-K_{cB}W,\;10^{-12}\right)
+\\ \Delta^{(m)} &= \min_i f_{B,i}^{(m)}-\mu_c^{(m)}
+\\ z^{(m)} &= \Delta^{(m)}/\sigma_c
+\\ \mathrm{EI}^{(m)}(c) &= \Delta^{(m)}\,\Phi\big(z^{(m)}\big)+\sigma_c\,\varphi\big(z^{(m)}\big)
 \end{aligned}
 ```
 
@@ -1228,8 +1228,8 @@ fantasies. The next test is the candidate with the highest score.
 
 ```math
 \begin{aligned}
-\mathrm{NEI}(c) &= \max\left(\frac1M\sum_{m=1}^{M}\mathrm{EI}^{(m)}(c),\;0\right)\\
-u_{next} &= \arg\max_{c\in\mathcal F}\mathrm{NEI}(c)
+\mathrm{NEI}(c) &= \max\left(\frac1M\sum_{m=1}^{M}\mathrm{EI}^{(m)}(c),\;0\right)
+\\ u_{next} &= \arg\max_{c\in\mathcal F}\mathrm{NEI}(c)
 \end{aligned}
 ```
 
@@ -1300,10 +1300,10 @@ matters, because a gain smaller than the noise could not be confirmed by another
 
 ```math
 \begin{aligned}
-\hat\sigma_{rep} &= \sqrt{\frac{1}{\nu}\sum_r\sum_{i=1}^{n_r}\left(y_{r,i}-\bar y_r\right)^2}\\
-\nu &= \sum_r(n_r-1)\\
-\hat\sigma &= \begin{cases}\hat\sigma_{rep}, & \nu\ge2\\ \hat\sigma_{fit}\ \text{of the latest considered suggestion}, & \text{otherwise}\end{cases}\\
-T &= \max\left(\Delta_{min},\,\hat\sigma\right)
+\hat\sigma_{rep} &= \sqrt{\frac{1}{\nu}\sum_r\sum_{i=1}^{n_r}\left(y_{r,i}-\bar y_r\right)^2}
+\\ \nu &= \sum_r(n_r-1)
+\\ \hat\sigma &= \begin{cases}\hat\sigma_{rep}, & \nu\ge2\\ \hat\sigma_{fit}\ \text{of the latest considered suggestion}, & \text{otherwise}\end{cases}
+\\ T &= \max\left(\Delta_{min},\,\hat\sigma\right)
 \end{aligned}
 ```
 
@@ -1406,9 +1406,9 @@ new suggestion is refused until the plan is extended. Repeats and invalidation s
 
 ```math
 \begin{aligned}
-\text{plan reached} &\iff N\ne\text{null}\ \text{and}\ n_c\ge N\\
-N' &= \max(N,\,n_c)+k\\
-N' &\le 500
+\text{plan reached} &\iff N\ne\text{null}\ \text{and}\ n_c\ge N
+\\ N' &= \max(N,\,n_c)+k
+\\ N' &\le 500
 \end{aligned}
 ```
 
@@ -1458,8 +1458,8 @@ Code: fit [`response_maps.py:106`](../flow_controller/domain/response_maps.py#L1
 <td>
 
 ```math
-s_P=\begin{cases}\mathrm{std}(P), & \mathrm{std}(P)>0\\
-\max\left(\lvert\bar P\rvert,\,1\ \mathrm{Pa}\right), & \mathrm{std}(P)=0\end{cases}
+s_P=\begin{cases}\mathrm{std}(P), & \mathrm{std}(P)>0
+\\ \max\left(\lvert\bar P\rvert,\,1\ \mathrm{Pa}\right), & \mathrm{std}(P)=0\end{cases}
 ```
 
 </td>
