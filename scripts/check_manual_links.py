@@ -138,7 +138,8 @@ def check_math(manual):
     is read: a backslash before punctuation is dropped, so a thin space
     becomes a comma, and paired asterisks are taken as emphasis. Math fences
     are passed through, except that a row break at the end of a line gains a
-    stray space. A "$" straight after a letter does not open maths at all.
+    stray space, and "<a ... >" on one line is removed as an HTML tag. A "$"
+    straight after a letter does not open maths at all.
     """
     problems, fence = [], None
     for number, line in enumerate(manual, 1):
@@ -151,6 +152,8 @@ def check_math(manual):
         elif fence == "math":
             if line.endswith("\\\\"):
                 problem = "start the next row with \\\\ instead of ending this one with it"
+            elif re.search(r"<[A-Za-z][^<]*>", line):
+                problem = "a < before a letter with a later > is removed as an HTML tag; turn the inequality round"
         elif fence is None:
             if line.startswith("$$"):
                 problem = "write display equations in a math fence, not $$"

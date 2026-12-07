@@ -214,7 +214,7 @@ trace does not rescale on every frame:
 
 ```math
 \begin{aligned}
-&d_{lo}<a_{lo}\quad\text{or}\quad d_{hi}>a_{hi}
+&a_{lo}>d_{lo}\quad\text{or}\quad d_{hi}>a_{hi}
 \\ &\text{or}\quad \frac{d_{hi}-d_{lo}}{a_{hi}-a_{lo}}<0.5
 \end{aligned}
 ```
@@ -525,16 +525,9 @@ values on that basis.
 
 The power per SLPM follows from the density and the heating value:
 
-<table>
-<tr>
-<td>
-
 ```math
 k_i=\frac{\rho_i\,LHV_i}{60}
 ```
-
-</td>
-<td>
 
 Code: [`combustion.py:65`](flow_controller/domain/combustion.py#L65).
 
@@ -543,10 +536,6 @@ Code: [`combustion.py:65`](flow_controller/domain/combustion.py#L65).
 KW_PER_SLPM = {fuel: LHV_MJ_PER_KG[fuel] * DENSITY_KG_PER_M3[fuel] / 60.0
                for fuel in FUELS}
 ```
-
-</td>
-</tr>
-</table>
 
 A density or heating value quoted per Nm<sup>3</sup> at 0 °C must not be mixed with these. A
 controller's calibration sheet overrides Alicat's default. If it states a different basis,
@@ -718,10 +707,6 @@ use it. A request is rejected unless $0<x_{H2}<1$, $0<s\le1$, $\phi_1,\phi_g>0$ 
 **Fuel composition and heating value.** Volume fractions become mass fractions because the
 heating values are per unit mass.
 
-<table>
-<tr>
-<td>
-
 ```math
 \begin{aligned}
 x_{NH3} &= 1-x_{H2}
@@ -730,9 +715,6 @@ x_{NH3} &= 1-x_{H2}
 \\ LHV_{mix} &= y_{NH3}LHV_{NH3}+y_{H2}LHV_{H2}
 \end{aligned}
 ```
-
-</td>
-<td>
 
 Code: [`rql.py:103`](flow_controller/domain/rql.py#L103) to [`rql.py:112`](flow_controller/domain/rql.py#L112).
 
@@ -745,10 +727,6 @@ m_nh3 = nh3_frac * DENSITY['NH3'] / rho_mix
 m_h2 = h2_frac * DENSITY['H2'] / rho_mix
 lhv_mix = m_nh3 * LHV_NH3 + m_h2 * LHV_H2
 ```
-
-</td>
-</tr>
-</table>
 
 $x_i$ and $y_i$ are the volume and mass fractions of fuel $i$.
 
@@ -1636,16 +1614,9 @@ the response change quickly along variable $j$.
 Each test's supplied standard error adds a known noise variance. The white-noise term absorbs the
 scatter that these known variances do not explain.
 
-<table>
-<tr>
-<td>
-
 ```math
 \alpha_i=\left(\frac{s_i}{s_y}\right)^2+10^{-8}
 ```
-
-</td>
-<td>
 
 Code: standard errors [`bayesian.py:362`](flow_controller/domain/bayesian.py#L362), known variance [`bayesian.py:258`](flow_controller/domain/bayesian.py#L258).
 
@@ -1656,10 +1627,6 @@ gp = GaussianProcessRegressor(kernel=kernel, alpha=(sem / scale) ** 2 + 1e-8,
 ...
 errors = np.array([t["result"].get("corrected_sem") or 0 for t in completed])
 ```
-
-</td>
-</tr>
-</table>
 
 - $s_i$: standard error of $y_i$ in ppm, 0 when absent.
 
@@ -1744,16 +1711,9 @@ the expected improvement for one variable.
 low partly by chance. Using it as $b$ would send the search back to a lucky point, so the program
 treats the true NO at the tested conditions as uncertain.
 
-<table>
-<tr>
-<td>
-
 ```math
 f_B\sim\mathcal N\left(\mu_B,\,K_{BB}\right)
 ```
-
-</td>
-<td>
 
 Code: tested conditions [`bayesian.py:363`](flow_controller/domain/bayesian.py#L363), posterior blocks [`bayesian.py:276`](flow_controller/domain/bayesian.py#L276).
 
@@ -1763,10 +1723,6 @@ mu_b, mu_c, cov_b, cov_bc, var_c = _latent_posterior(gp, baseline, candidates)
 ...
 tested = np.unique(x, axis=0)
 ```
-
-</td>
-</tr>
-</table>
 
 - $B$: the distinct tested conditions; $f_B$: the noise-free NO at them.
 - $\mu_B$, $K_{BB}$: their latent posterior mean vector and covariance matrix.
@@ -1827,19 +1783,12 @@ z = improvement / sigma[None, :]
 *(e) Score and choice.* The score of a candidate is its expected improvement averaged over all
 fantasies. The next test is the candidate with the highest score.
 
-<table>
-<tr>
-<td>
-
 ```math
 \begin{aligned}
 \mathrm{NEI}(c) &= \max\left(\frac1M\sum_{m=1}^{M}\mathrm{EI}^{(m)}(c),\;0\right)
 \\ u_{next} &= \arg\max_{c\in\mathcal F}\mathrm{NEI}(c)
 \end{aligned}
 ```
-
-</td>
-<td>
 
 Code: average over fantasies [`bayesian.py:286`](flow_controller/domain/bayesian.py#L286), choice [`bayesian.py:370`](flow_controller/domain/bayesian.py#L370).
 
@@ -1849,10 +1798,6 @@ return np.maximum(ei.mean(axis=0), 0), mu_c, np.sqrt(var_c)
 ...
 index = int(np.argmax(acquisition))
 ```
-
-</td>
-</tr>
-</table>
 
 The suggestion stores three values for the chosen candidate, in ppm:
 
@@ -2058,17 +2003,10 @@ Code: fit [`response_maps.py:106`](flow_controller/domain/response_maps.py#L106)
 | NO | every completed test, imported ones included; at least $n_{init}$ needed | $s_y$ and standard errors as in Section 4.9 | [`response_maps.py:71`](flow_controller/domain/response_maps.py#L71), [`response_maps.py:88`](flow_controller/domain/response_maps.py#L88) |
 | Pressure | completed tests with a pressure result ([Section 4.6](#46-pressure-responses)); drawn only with at least $n_{init}$ of them | $s_P$ below; no standard error, so all noise is fitted | [`response_maps.py:90`](flow_controller/domain/response_maps.py#L90), [`response_maps.py:99`](flow_controller/domain/response_maps.py#L99) |
 
-<table>
-<tr>
-<td>
-
 ```math
 s_P=\begin{cases}\mathrm{std}(P), & \mathrm{std}(P)>0
 \\ \max\left(\lvert\bar P\rvert,\,1\ \mathrm{Pa}\right), & \mathrm{std}(P)=0\end{cases}
 ```
-
-</td>
-<td>
 
 Code: pressure scale [`response_maps.py:98`](flow_controller/domain/response_maps.py#L98).
 
@@ -2077,26 +2015,15 @@ Code: pressure scale [`response_maps.py:98`](flow_controller/domain/response_map
 scale = float(column.std()) or max(abs(float(column.mean())), 1.0)
 ```
 
-</td>
-</tr>
-</table>
-
 - $P$: the chosen pressure response, in Pa, over the tests used; $\bar P$: its mean.
 
 With no floor on a positive spread, rescaling the same pressure data does not change the map. One
 transducer gives one pressure model. Two give three: one per transducer and one for the larger
 reading at each test.
 
-<table>
-<tr>
-<td>
-
 ```math
 P_{max,i}=\max\left(P_{1,i},\,P_{2,i}\right)
 ```
-
-</td>
-<td>
 
 Code: larger of two [`response_maps.py:94`](flow_controller/domain/response_maps.py#L94).
 
@@ -2106,10 +2033,6 @@ columns = ([("pressure", pressure)] if pressure.ndim == 1 else
            [("pressure_1", pressure[:, 0]), ("pressure_2", pressure[:, 1]),
             ("pressure_larger", pressure.max(axis=1))])
 ```
-
-</td>
-</tr>
-</table>
 
 The larger-of-two map is a fit to $P_{max,i}$, so it need not equal the larger of the two transducer
 maps. A campaign that mixes one- and two-transducer summaries is rejected
