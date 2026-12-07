@@ -15,6 +15,7 @@ from PySide6.QtCore import QObject, QThread, QTimer, Signal
 from .analyser_response_controller import AnalyserResponseController
 from .optimisation import Experiment, MeasurementWindow, FLOW_ABS_TOL, FLOW_REL_TOL, atomic_save
 from ..domain.bayesian import finite, suggest
+from ..domain.convergence import DEFAULT_CONSECUTIVE, DEFAULT_MIN_IMPROVEMENT_PPM
 from ..domain.pressure import load_pressure_result, process_pressure_file
 from ..domain.tdms_capture import validate_tdms_source, folder_snapshot, find_tdms_capture, process_tdms_capture
 from ..domain.roles import ROLE_MAP
@@ -96,7 +97,7 @@ class OptimiserController(QObject):
         self._labview_options = {}
         self._labview_started = False
         self._labview_log_owned = None
-        self._legacy_run = None
+        self._trigger_run = None
         self._tdms_baseline = {}
         self._armed_tdms_source = None
         self._pressure_error = None
@@ -116,8 +117,9 @@ class OptimiserController(QObject):
         session.samples_updated.connect(self._sample)
         session.mexa.sample_received.connect(self._mexa_sample)
         session.mexa.interrupted.connect(self._mexa_interrupted)
-        session.labview_command.connect(self._legacy_labview_command)
+        session.labview_command.connect(self._labview_trigger)
         session.labview_packet.connect(self._labview_packet)
+        session.logging_changed.connect(self._logging_changed)
         self._freshness_timer = QTimer(self)
         self._freshness_timer.setInterval(500)
         self._freshness_timer.timeout.connect(self._check_live_freshness)
@@ -139,13 +141,27 @@ class OptimiserController(QObject):
         self.last_message = str(text)
         self.message.emit(self.last_message)
 
-    def create(self, path, config):
+    def create(self, path, config, *, planned_tests=None, min_tests=None,
+               min_improvement_ppm=DEFAULT_MIN_IMPROVEMENT_PPM,
+               consecutive=DEFAULT_CONSECUTIVE):
         self._require_idle()
         self.disarm_labview()
-        self.experiment = Experiment.create(path, config)
+        self.experiment = Experiment.create(path, config, planned_tests=planned_tests,
+                                            min_tests=min_tests,
+                                            min_improvement_ppm=min_improvement_ppm,
+                                            consecutive=consecutive)
         self.draft.clear()
         self._say("Experiment saved. Bounds and reporting basis are fixed for this campaign.")
         self.changed.emit()
+
+    def extend_plan(self, additional):
+        experiment = self._require_experiment()
+        if self.busy:
+            raise ValueError("Wait for the background calculation to finish before changing the plan.")
+        total = experiment.extend_plan(additional)
+        self._say(f"Plan extended to {total} completed tests. No flows changed.")
+        self.changed.emit()
+        return total
 
     def load(self, path):
         self._require_idle()
@@ -156,6 +172,31 @@ class OptimiserController(QObject):
         self.draft.clear()
         self._say("Experiment opened. A pending test remains pending; no flows were loaded or sent.")
         self.changed.emit()
+
+    def import_trials(self, paths):
+        """Add the completed tests of earlier campaign files as training data."""
+        self._require_idle()
+        experiment = self._require_experiment()
+        if experiment.pending:
+            raise ValueError("Complete or mark the pending test invalid before importing earlier tests.")
+        added, reasons, failures = 0, Counter(), []
+        for path in paths:
+            try:
+                imported, skipped = experiment.import_trials(path)
+            except (ValueError, OSError) as exc:
+                failures.append(f"{Path(path).name}: {exc}")
+                continue
+            added += len(imported)
+            reasons.update(reason for _number, reason in skipped)
+        text = f"Imported {added} earlier test{'' if added == 1 else 's'}. No flows changed."
+        if reasons:
+            text += f" Skipped {sum(reasons.values())}: " + " ".join(
+                f"{count} × {reason}" for reason, count in reasons.most_common())
+        if failures:
+            text += " Not read: " + " ".join(failures)
+        self._say(text)
+        self.changed.emit()
+        return added
 
     def _require_idle(self):
         response = getattr(self, "response", None)
@@ -176,6 +217,10 @@ class OptimiserController(QObject):
         experiment = self._require_experiment()
         if experiment.pending:
             raise ValueError("Complete or mark the current test invalid first.")
+        if experiment.plan_reached:
+            headline = experiment.convergence()["headline"]
+            raise ValueError(f"The planned {experiment.planned_tests} tests are complete "
+                             f"({headline.lower()}). Extend the plan to continue.")
         self.worker = SuggestionWorker(experiment.config, experiment.trials, self.limits(), self)
         self.worker.succeeded.connect(self._suggestion)
         self.worker.failed.connect(self._say)
@@ -356,12 +401,12 @@ class OptimiserController(QObject):
         return deepcopy(self.experiment.data.get("tdms_source")) if self.experiment else None
 
     @property
-    def legacy_capture_active(self):
-        return self._legacy_run is not None
+    def trigger_capture_active(self):
+        return self._trigger_run is not None
 
     @property
-    def legacy_collecting_after_stop(self):
-        return bool(self._legacy_run and self._legacy_run.get("stop") is not None)
+    def trigger_collecting_after_stop(self):
+        return bool(self._trigger_run and self._trigger_run.get("stop") is not None)
 
     @property
     def tdms_auto_pending(self):
@@ -369,7 +414,7 @@ class OptimiserController(QObject):
 
     @property
     def labview_tail_remaining_s(self):
-        run = self._legacy_run
+        run = self._trigger_run
         if not run or run.get("stop") is None:
             return 0.0
         return max(0.0, run["deadline"] - self._clock())
@@ -384,7 +429,7 @@ class OptimiserController(QObject):
         self._say(f"TDMS source saved with {channel_text}. Existing LabVIEW log/stop triggers can be used unchanged.")
         self.changed.emit()
 
-    def _legacy_labview_command(self, command):
+    def _labview_trigger(self, command):
         """Record now; after stop retain the same condition for the delayed NO tail."""
         try:
             if command == "log" and self.labview_armed and not self._labview_started:
@@ -398,7 +443,7 @@ class OptimiserController(QObject):
                 delay = self.experiment.response_delay_seconds if live else 0.0
                 start = datetime.now().astimezone(timezone.utc)
                 run = self.experiment.selected_response_run or {}
-                self._legacy_run = {"start": start, "stop": None, "started": self._clock(),
+                self._trigger_run = {"start": start, "stop": None, "started": self._clock(),
                                     "delay_s": delay, "no_start": start + timedelta(seconds=delay),
                                     "response_run_id": run.get("id") if delay else None,
                                     "source": deepcopy(self._armed_tdms_source),
@@ -408,23 +453,23 @@ class OptimiserController(QObject):
                 self.session.labview_stop_deferred = True
                 self._labview_log_owned = self.session.log_path if self.session.logging_active else None
                 self.changed.emit()
-            elif command == "stop" and self._legacy_run:
-                run = self._legacy_run
+            elif command == "stop" and self._trigger_run:
+                run = self._trigger_run
                 if run["stop"] is None:
                     run["stop"] = datetime.now().astimezone(timezone.utc)
                     run["deadline"] = max(self._clock() + run["delay_s"],
                                           run["started"] + run["delay_s"] + self.experiment.config.window_seconds)
                     self._say("LabVIEW recording stopped. Keep the condition steady while delayed NO recording finishes.")
                     self.changed.emit()
-                self._maybe_finish_legacy()
+                self._maybe_finish_trigger()
         except (ValueError, OSError) as exc:
-            if self._legacy_run:
+            if self._trigger_run:
                 self.cancel_window(f"LabVIEW window discarded: {exc}")
             else:
                 self._say(f"LabVIEW trigger: {exc}")
 
-    def _legacy_ready(self):
-        run = self._legacy_run
+    def _trigger_ready(self):
+        run = self._trigger_run
         if not run or run["stop"] is None or self.labview_tail_remaining_s > 0 or not self.capture:
             return False
         first, last = self.capture.stamps[0], self.capture.stamps[-1]
@@ -441,13 +486,13 @@ class OptimiserController(QObject):
                 return False
         return True
 
-    def _maybe_finish_legacy(self):
-        if self._legacy_ready():
+    def _maybe_finish_trigger(self):
+        if self._trigger_ready():
             try:
                 self.finish_window()
             except OSError as exc:
                 self._say(f"Could not save the NO window: {exc}. Recording continues; check the save location.")
-        elif self.legacy_collecting_after_stop:
+        elif self.trigger_collecting_after_stop:
             self.progress.emit(f"Keep condition steady: {self.labview_tail_remaining_s:.0f} s NO tail remaining; "
                                "waiting for full fresh NO/flow coverage.")
             self.changed.emit()
@@ -719,32 +764,32 @@ class OptimiserController(QObject):
             self.progress.emit(f"Capturing: {elapsed:.0f} / {self.experiment.config.window_seconds:g} s minimum; "
                                f"{len(self.capture.rows)} fresh passes"
                                + (f"; {len(self.mexa_capture.samples)} MEXA samples" if self.mexa_capture else ""))
-            self._maybe_finish_legacy()
+            self._maybe_finish_trigger()
         except ValueError as exc:
             self.cancel_window(f"Window discarded: {exc}")
 
     def finish_window(self):
         if self.capture is None:
             raise ValueError("Start a measurement window first.")
-        legacy = self._legacy_run
-        if legacy and not self._legacy_ready():
+        trigger = self._trigger_run
+        if trigger and not self._trigger_ready():
             raise ValueError("Wait for LabVIEW stop and the complete delayed NO window; keep the condition steady.")
         self._checked_readings(self.capture.targets)
         window = self.capture.finish(end_context=self._measurement_context())
         if self.mexa_capture:
             self.session.mexa.checked_sample()
-            no_window = dict(window, start=legacy["no_start"].isoformat()) if legacy else window
+            no_window = dict(window, start=trigger["no_start"].isoformat()) if trigger else window
             window["mexa"] = self.mexa_capture.finish(no_window, self.experiment.config.window_seconds)
-        if legacy:
-            source = legacy["source"]
+        if trigger:
+            source = trigger["source"]
             window["labview_capture"] = {
-                "start": legacy["start"].isoformat(), "stop": legacy["stop"].isoformat(),
-                "no_start": legacy["no_start"].isoformat(), "no_end": window["end"],
-                "delay_s": legacy["delay_s"], "pressure_min_seconds": source["min_recording_s"] if source else 1.0,
+                "start": trigger["start"].isoformat(), "stop": trigger["stop"].isoformat(),
+                "no_start": trigger["no_start"].isoformat(), "no_end": window["end"],
+                "delay_s": trigger["delay_s"], "pressure_min_seconds": source["min_recording_s"] if source else 1.0,
                 "tdms_source": deepcopy(source),
             }
-            if legacy["response_run_id"]:
-                window["response_run_id"] = legacy["response_run_id"]
+            if trigger["response_run_id"]:
+                window["response_run_id"] = trigger["response_run_id"]
             window["total_observation_s"] = window["duration_s"]
         if self._capture_delay:
             window["pre_window_delay_s"] = self._capture_delay
@@ -755,7 +800,7 @@ class OptimiserController(QObject):
         self.mexa_capture = None
         self._capture_delay = 0.0
         self._response_run_id = None
-        self._legacy_run = None
+        self._trigger_run = None
         self.session.labview_stop_deferred = False
         self.labview_armed = False
         if self._labview_log_owned is not None and self.session.log_path == self._labview_log_owned:
@@ -764,14 +809,13 @@ class OptimiserController(QObject):
         self._say("Window saved with MEXA means. Review the result and confirm the reporting basis."
                   if window.get("mexa") else "Window saved. Enter its matching uncorrected dry NO and O2 averages.")
         self.changed.emit()
-        if legacy and self.experiment.config.objective_mode == "map_no_pressure":
-            if legacy["source"]:
-                try:
-                    self._start_tdms_import(baseline=legacy["baseline"])
-                except (ValueError, OSError) as exc:
-                    self._pressure_failed(f"NO window saved; TDMS import needs attention: {exc}")
-            else:
-                self._say("NO window saved. Choose a TDMS source and the matching file to add pressure.")
+        if trigger and trigger["source"]:
+            # A configured TDMS source means this test's pressure is wanted; the
+            # result can still be saved without it.
+            try:
+                self._start_tdms_import(baseline=trigger["baseline"])
+            except (ValueError, OSError) as exc:
+                self._pressure_failed(f"NO window saved; TDMS import needs attention: {exc}")
         return window
 
     def cancel_window(self, reason="Window discarded. Re-settle before starting another window."):
@@ -781,7 +825,7 @@ class OptimiserController(QObject):
         self.settle_wait = None
         self._capture_delay = 0.0
         self._response_run_id = None
-        self._legacy_run = None
+        self._trigger_run = None
         self.session.labview_stop_deferred = False
         self.labview_armed = False
         self._labview_started = False
@@ -792,6 +836,19 @@ class OptimiserController(QObject):
             self.session._udp_stop_logging()
         self._labview_log_owned = None
         self._say(reason)
+        self.changed.emit()
+
+    def _logging_changed(self, active, path):
+        """Drop the audit-log reference once that log no longer covers the window."""
+        capture = self.capture
+        if capture is None or capture.flow_audit_log is None:
+            return
+        if active and str(path) == capture.flow_audit_log:
+            return
+        stopped = capture.flow_audit_log
+        capture.flow_audit_log = None
+        self._say(f"Flow logging stopped during the measurement window, so the saved window "
+                  f"will not reference the partial log {stopped}. The window continues.")
         self.changed.emit()
 
     def _configuration_changed(self, *_args):
@@ -805,7 +862,7 @@ class OptimiserController(QObject):
         if self.mexa_capture:
             try:
                 self.mexa_capture.add(sample)
-                self._maybe_finish_legacy()
+                self._maybe_finish_trigger()
             except ValueError as exc:
                 self.cancel_window(f"Window discarded: {exc}")
 
@@ -840,10 +897,10 @@ class OptimiserController(QObject):
                 self._checked_readings(self.capture.targets)
             except ValueError as exc:
                 self.cancel_window(f"Window discarded: {exc}")
-        if self._legacy_run:
+        if self._trigger_run:
             try:
                 self._checked_readings(self.capture.targets)
-                self._maybe_finish_legacy()
+                self._maybe_finish_trigger()
             except ValueError as exc:
                 self.cancel_window(f"Window discarded: {exc}")
 
@@ -897,7 +954,7 @@ class OptimiserController(QObject):
         self.capture = None
         self.mexa_capture = None
         self.settle_wait = None
-        self._legacy_run = None
+        self._trigger_run = None
         self.session.labview_stop_deferred = False
         self.response.shutdown()
         self._freshness_timer.stop()

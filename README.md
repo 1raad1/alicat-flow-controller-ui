@@ -41,9 +41,9 @@ https://github.com/user-attachments/assets/5711b1a9-1fce-4921-918c-9869ef5d3f1e
   apply to every source of setpoints.
 - **Record, edit and replay sequences.** Capture setpoints as keyframes, edit
   them on a timeline, and replay them against any controller with the same role.
-- **Bayesian optimiser.** Search for low oxygen-corrected NO, or map NO and
-  combustion pressure dynamics, from live MEXA analyser data and LabVIEW TDMS
-  recordings. Runs locally with no API key.
+- **Bayesian optimiser.** Search for low oxygen-corrected NO from live MEXA
+  analyser data, record combustion pressure with LabVIEW TDMS recordings, and
+  view NO and pressure maps. Runs locally with no API key.
 - **Logging and instruments.** CSV/Excel export, live graphs, a LabVIEW UDP
   start/stop trigger, and Canon DSLR live view and capture.
 
@@ -76,7 +76,8 @@ https://github.com/user-attachments/assets/5711b1a9-1fce-4921-918c-9869ef5d3f1e
 | Understand setpoints, ramps, or zero commands | [Controls and safety behavior](#controls-and-safety-behavior) |
 | Record or replay a run | [Sequences](#sequences) |
 | Search for low NO with live or manual MEXA readings | [Bayesian optimiser](#bayesian-optimiser) |
-| Map NO and pressure dynamics with LabVIEW recordings | [Pressure mapping and TDMS setup](docs/LABVIEW_PRESSURE_MAPPING.md) |
+| Practise a campaign without the rig | [Rehearse a campaign on a dummy rig](#rehearse-a-campaign-on-a-dummy-rig) |
+| Record pressure with LabVIEW and view maps | [Pressure recording and TDMS setup](docs/LABVIEW_PRESSURE_MAPPING.md) |
 | Stream the analyser from another PC | [MEXA two-PC setup](docs/MEXA_SETUP.md) |
 | Connect through Wormhole from the flow-controller app | [Wormhole setup](docs/MEXA_QUICK_TUNNEL.md) |
 | Log data, plot history, or use the LabVIEW trigger | [Logging, graphs, and LabVIEW](#logging-graphs-and-labview) |
@@ -362,6 +363,10 @@ setpoints; the operator must resolve or explicitly override any mismatch.
 
 During replay:
 
+- Linear and smooth transitions drawn in the sequence are always followed,
+  including on controllers with ramping **OFF**. OFF removes only the
+  controller's own rate limit and the built-in minimum move time, so a step
+  transition is written as a step.
 - **Hold if flows lag** pauses every track until lagging measurements catch up.
   The maximum hold is 30 seconds.
 - Repeats return to the opening values using each controller's current ramp
@@ -373,26 +378,25 @@ The demo video at the top of this page shows a replay running on the rig.
 
 ## Bayesian optimiser
 
-Choose the experiment's objective when you create it:
+Every campaign searches for conditions that reduce oxygen-corrected dry NO. The
+search never reads pressure. An earlier **Map NO + pressure** mode was removed,
+and campaigns saved in it open as ordinary campaigns.
 
-| Objective | What the optimiser learns |
-| --- | --- |
-| **Minimise NO** | Conditions that reduce oxygen-corrected dry NO. |
-| **Map NO + pressure** | Separate maps of corrected NO and dominant spectral amplitude for two pressure transducers. Suggestions reduce uncertainty across all three maps. |
-
-**Operating-space maps** shows two-variable slices and their uncertainty.
-Existing one-transducer campaigns retain their saved pressure response and
-continue to open.
-
-Choose the LabVIEW TDMS folder and both converted pressure channels in the flow app,
-then arm the current trial and use LabVIEW's existing `log`/`stop` triggers.
-The flow app continues recording after stop to cover the selected NO delay and
-minimum averaging time, then reads the matching TDMS waveform in the background.
-Keep the condition steady throughout the extra NO collection. No LabVIEW code
+Pressure is optional for each test. To record it, choose the LabVIEW TDMS
+folder and both converted pressure channels in the flow app, then arm the
+current trial and use LabVIEW's existing `log`/`stop` triggers. The flow app
+continues recording after stop to cover the selected NO delay and minimum
+averaging time, then reads the matching TDMS waveform in the background. Keep
+the condition steady throughout the extra NO collection. No LabVIEW code
 changes or JSON messages are required. See the
 [LabVIEW integration guide](docs/LABVIEW_PRESSURE_MAPPING.md) for calibration,
-recording settings and file selection. Existing campaigns still open in
-NO minimisation mode. The analyser input remains NO, not total NOx.
+recording settings and file selection.
+
+**Operating-space maps** shows two-variable slices and their uncertainty for
+every campaign. The program fits a NO map from all completed tests and pressure
+maps from the tests that have a pressure result, after the fact. The maps never
+influence which test is suggested. The analyser input remains NO, not total
+NOx.
 
 The optimiser runs locally without an API key or internet connection. For
 the algorithms, equations, file format and code map, see the
@@ -402,14 +406,28 @@ the algorithms, equations, file format and code map, see the
 
 #### 1. Create the campaign
 
-Expand **Bayesian optimiser** and choose **New experiment**. Select
-**Minimise NO** or **Map NO + pressure**. For mapping, set the NO mapping
-weight. The two pressure maps use the peak in-band Welch spectral amplitude.
+Expand **Bayesian optimiser** and choose **New experiment**.
+
+To build on earlier work, create the campaign and click **Import earlier
+tests…**, then choose one or more earlier `.fcbo.json` campaign files. Their
+completed tests join this campaign as training data, placed at their measured
+operating points and with NO corrected to this campaign's reference O2. Tests
+outside the new limits, recorded at a different fixed power or fuel split, or
+with a window that is too short are skipped and counted in the status line. A
+test's pressure summary is copied when it fits this campaign and dropped
+otherwise, and a test is never skipped for its pressure. Imported tests do not count towards the planned number of tests. Repeat one or
+two imported conditions early in the new campaign to check that the rig still
+reproduces them.
 
 Enter the nominal NH3/H2 thermal input, stage-1 fuel split, and bounds for H2 volume
 percentage, stage-1 phi and overall phi. Optionally select thermal input or
 stage-1 fuel split to add them as fourth and fifth search variables, then enter
 their bounds. Unselected values remain fixed. Bounds are intentionally blank.
+
+To set limits on bulk velocity instead of thermal input, select **Search Stage 1
+inlet bulk velocity** and confirm the Stage 1 inlet area. Thermal input is then
+calculated from the blend, stage-1 phi, fuel split and velocity, and is shown as
+its own operating-space map.
 
 This version supports stage-1 phi >= 1 and overall phi < 1, with both fuels
 present. Every assigned pilot fuel line must be off during measurements.
@@ -430,6 +448,20 @@ at least one more completed test than the number of variables. Save a new
 `.fcbo.json` experiment. These settings are fixed for the campaign; use a new
 file to change them.
 
+Five fields set the campaign plan:
+
+- **Planned completed tests (blank = no plan)**: default ten per searched
+  variable, 30 for three. Leave blank for no plan; otherwise a whole number
+  from the initial-design size to 500 and at least the minimum below.
+- **Minimum completed tests before convergence**: default five per searched
+  variable, never below the initial-design size.
+- **Smallest NO improvement that matters (ppm)**: default 1.
+- **Consecutive suggestions meeting the criteria**: default 3; 3 to 5 is
+  recommended.
+
+The planned count can be raised later with **Extend plan**; the other settings
+are fixed.
+
 #### 3. Review target flows
 
 Click **Suggest next test**, then **Load target fields**. This fills the
@@ -440,7 +472,7 @@ still apply. Do not assume that safe endpoints imply a safe transition.
 
 #### 4. Configure pressure recordings
 
-For mapping, open **TDMS source…** in **Current test**. Choose the LabVIEW
+To record pressure, open **TDMS source…** in **Current test**. Choose the LabVIEW
 recording folder, inspect a sample TDMS file and select a distinct waveform for
 **Pressure transducer 1** and **Pressure transducer 2**. The display labels are
 editable, while the saved IDs remain `pressure_1` and `pressure_2`.
@@ -468,10 +500,10 @@ NO and O2 manually over the saved measurement window.
 
 #### 6. Record a window
 
-For **Minimise NO**, click **Start window**, then **Finish window** once the
+To record NO only, click **Start window**, then **Finish window** once the
 required flow and, for live capture, analyser samples cover the minimum duration.
 
-For **Map NO + pressure**, set **LabVIEW UDP host** to `127.0.0.1` and
+To record pressure as well, set **LabVIEW UDP host** to `127.0.0.1` and
 **LabVIEW UDP port** to `61557`, then click **Start Listener** if needed.
 Click **Arm LabVIEW trigger** and use LabVIEW's existing recording controls
 to send `log` and `stop`. Meet the source profile's minimum pressure duration.
@@ -480,12 +512,13 @@ NO delay tail and any additional samples needed for minimum averaging coverage.
 
 #### 7. Review and save the result
 
-For mapping, wait for the automatic TDMS search and processing to finish,
-then review the attached pressure metrics. If matching fails or is ambiguous,
-use **Choose TDMS file…** to select the intended recording; both waveform
-selections and their common timing are validated. A mapping test needs a valid
-two-transducer pressure result before
-it can be completed.
+For a test with a TDMS source, wait for the automatic TDMS search and processing
+to finish, then review the attached pressure metrics. If matching fails or is
+ambiguous, use **Choose TDMS file…** to select the intended recording; both
+waveform selections and their common timing are validated. Pressure is
+optional. **Save result** does not wait for it, and a test saved before its
+pressure result is attached stays without pressure, because a completed test
+cannot be changed.
 
 Live capture fills and locks the NO/O2 means; manual mode
 lets you enter those means and an optional NO standard error. Add notes,
@@ -498,6 +531,42 @@ No flows change on save.
 Suggest the next test. Use the **History** tab to inspect results, repeat
 a completed point, or export CSV. Repeating a point creates a separate test.
 
+Below **Suggest next test**, the plan line shows completed tests against the
+planned count and a convergence readout, then the reasons and any notes. The
+campaign reads **Converged** only when, over the last 3 model suggestions (the
+consecutive count), all four checks pass:
+
+1. **Expected improvement.** Each suggestion's expected improvement is at most
+   the threshold. The threshold is the smallest NO improvement that matters
+   or the measurement noise, whichever is larger. The noise is the pooled
+   standard deviation of repeated tests once repeats give at least two degrees
+   of freedom (for example one test run three times); before that it is the
+   noise the model fitted.
+2. **No better region elsewhere.** At no candidate more than 15% of a
+   variable's range from the model's best point is the lower confidence bound
+   (model mean minus two standard deviations) more than the threshold below
+   the best estimate.
+3. **Stable best point.** The model's best point has moved by at most 5% of
+   each variable's range.
+4. **Minimum tests.** At least the minimum number of tests are completed.
+
+Notes under the readout do not change it. They warn when the best point is
+within 2% of a search bound (the true minimum may lie outside), when the model
+treats a variable as having almost no effect, and when noise has not been
+measured (repeat one completed test 3 to 5 times). Once converged, a note
+reminds you to repeat the best test 2 to 3 times and to run a few tests away
+from it.
+
+**Converged** is a stopping guide based on what the model reported when each
+test was suggested. It is not proof of a global minimum or of a correct map,
+and the program never stops a campaign by itself. When the planned count is
+reached, **Suggest next test** pauses; enter a number and click **Extend plan**
+(**Set plan** for a campaign without one) to continue. Repeats are still
+allowed after the plan is reached. Extending changes no flows and is recorded
+in the experiment file. The
+[manual](docs/BAYESIAN_OPTIMISER_MANUAL.md#112-convergence-checks-and-campaign-plan)
+gives the formulae.
+
 #### Response-time calibration
 
 The **NO response time** tab can store two settled live conditions and run one
@@ -505,8 +574,10 @@ explicitly confirmed A-to-B transition. It measures the combined burner, flow,
 sample-line, analyser and acquisition response, then applies the selected result
 as a pre-averaging delay for later live MEXA windows. It does not alter the
 campaign's averaging duration, and cancellation does not return the rig to A or
-zero it. See [NO response-time calibration](docs/BAYESIAN_OPTIMISER_MANUAL.md#5-no-response-time-calibration)
-for the procedure, detector criteria, timing definitions and saved provenance.
+zero it. See [NO response time](docs/BAYESIAN_OPTIMISER_MANUAL.md#18-no-response-time-and-window-timing)
+in the manual for the detector criteria and timing definitions, and
+[NO response-time test](docs/BAYESIAN_OPTIMISER_MANUAL.md#24-no-response-time-test)
+for the procedure and saved provenance.
 
 #### Required controller assignments
 
@@ -514,6 +585,49 @@ The optimiser requires one NH3 line, one H2 line and one air line in stage 1,
 plus stage-2 air. Stage-2 fuel lines are required when a fixed or proposed fuel
 split is below 100%. A pilot controller may remain assigned at zero or be unassigned.
 All other assigned gas lines must read off during measurement.
+
+### Rehearse a campaign on a dummy rig
+
+Double-click `rehearsal.bat`, or run:
+
+```powershell
+& "$env:USERPROFILE\.flow-controller-v3\venv\Scripts\python.exe" demos\rehearsal.py
+```
+
+This starts the normal application with the hardware replaced. Every screen,
+check, message and calculation is the application's own, so the steps are the
+ones you follow at the rig. Use it to practise a campaign before a real test.
+
+What is simulated:
+
+- Seven flow controllers, already assigned, connected and monitored: NH3, H2
+  and air in stage 1, NH3, H2 and air in stage 2, and a CH4 pilot. They follow
+  their setpoints with a short lag. No serial port is opened.
+- The MEXA feed, already connected with receiver logging on. NO and O2 are
+  calculated from the simulated flows through an invented burner surface and
+  take about 20 s to settle after a flow change. The readings are marked
+  validated, which on the rig you must establish yourself.
+
+What is not simulated:
+
+- Scanning and connecting controllers on the **Connection** tab.
+- LabVIEW pressure recordings. The **Dummy rig** window can send LabVIEW's
+  `log` and `stop` triggers, but no TDMS file is produced.
+- Ignition. The dummy burner is lit whenever stage 1 has fuel and air.
+
+The **Dummy rig** window also has **Reveal hidden minimum**, which searches the
+invented surface inside the open campaign's limits. The optimiser never sees
+that value. Compare it with **Lowest observed** to judge how the search did.
+
+Rehearsal data stays apart from real data:
+
+- Everything is saved under `Documents\Flow Controller rehearsal (dummy data)`,
+  including its own controller and combustion settings.
+- Rehearsal campaign files carry their own schema tag. The normal application
+  refuses to open or import them, and a rehearsal refuses real campaign files.
+
+The dummy burner tells you nothing about the real one. Its limits, flows and
+NO values are invented.
 
 ### Measurement basis and limits
 
@@ -579,18 +693,13 @@ excluded from fitting rather than treated as zero emissions.
 #### How suggestions are chosen
 
 The initial design selects spread-out points from an N-dimensional scrambled
-Sobol candidate pool. In **Minimise NO**, subsequent suggestions fit a Matérn-5/2
-Gaussian process and maximise Monte Carlo noisy expected improvement over a
-feasible candidate pool. **Map NO + pressure** fits separate standardized
-Gaussian processes for corrected dry NO and the dominant in-band spectral
-amplitude of each pressure transducer. It selects points by weighted expected
-uncertainty reduction across all three maps. The configured weight applies to NO;
-the remaining weight is divided equally between the two pressure maps. This is an
-information-gathering score rather than a combined NO/stability performance score.
-Each model uses measured blend, equivalence ratios,
+Sobol candidate pool. Subsequent suggestions fit a Matérn-5/2 Gaussian process
+to corrected dry NO and maximise Monte Carlo noisy expected improvement over a
+feasible candidate pool. The search does not read pressure results.
+The model uses measured blend, equivalence ratios,
 and any selected power or split variables
 from the captured flow window, with the requested settings retained alongside them.
-The models fit residual observation noise; the NO model also accepts an optional
+The model fits residual observation noise and accepts an optional
 per-test NO standard error. O2 uncertainty and
 systematic calibration bias are not propagated. Suggestions respect the declared
 search region and current flow ceilings; no flame-safety boundary is learned.
@@ -599,28 +708,35 @@ search region and current flow ceilings; no flame-safety boundary is learned.
 
 After the initial completed design, use **Operating-space maps** to select two
 axes and click **Refresh maps**. Other variables stay at the selected completed
-test's measured condition, or their bounds midpoint. **Show uncertainty (latent
-SD)** switches between predicted means and uncertainty. Blank cells exceed
-bounds or flow ceilings. These maps do not classify flame stability.
+test's measured condition, or their bounds midpoint. **Pressure response**
+chooses which recorded pressure response the pressure maps use. **Show
+uncertainty (latent SD)** switches between predicted means and uncertainty.
+Blank cells exceed bounds or flow ceilings.
+
+The maps are fitted from the completed tests after the fact, for display only.
+The NO map uses every completed test. The pressure maps use the tests that have
+a pressure result, and appear once at least as many tests as the initial design
+have one. Tests cluster where NO is low, so expect large uncertainty elsewhere;
+a larger initial design gives broader coverage. These maps do not classify flame
+stability.
 
 #### Interpret pressure metrics
 
 Pressure RMS and peak excursion use each mean-subtracted waveform. Peak excursion
 is the largest absolute deviation from its mean. Dominant spectral amplitude is
 the RMS amplitude at the strongest in-band Welch spectrum bin, reported in Pa
-with its frequency separately. New dual-transducer mapping uses this value from
-each channel as its two pressure responses. It is not peak-to-peak pressure or a
-PSD value. The dominant frequency, RMS, peak excursion and variation in windowed
-RMS remain in the record for diagnosis; they do not drive the new mapping
-acquisition. The spectral frequency band does not filter the RMS or peak
+with its frequency separately. It is not peak-to-peak pressure or a PSD value.
+The maps tab can map any of RMS, peak excursion or dominant spectral amplitude.
+The dominant frequency and variation in windowed RMS remain in the record for
+diagnosis. The spectral frequency band does not filter the RMS or peak
 calculation.
 
 #### Saved campaigns and exports
 
 The `.fcbo.json` campaign is the authoritative record. This version writes
-campaign schema 4 and loads schema 1–3 campaigns, including existing
-one-transducer mapping campaigns. Keep copies before switching versions; older
-applications cannot read schema 4.
+campaign schema 6 and loads schema 1–5 campaigns, including campaigns saved in
+the removed mapping mode, which continue as ordinary campaigns. Keep copies
+before switching versions; older applications cannot read schema 6.
 Experiment changes are written atomically after each suggestion, completed window
 and result. Every
 newly completed or invalid condition receives a schema-1 `condition_log` inside
@@ -896,6 +1012,7 @@ flow_controller/
 mexa_bridge/        standalone analyser reader, records, transports, and relay
 scripts/            camera runtime build, setup, and Windows packaging tools
 third_party/        camera engine provenance, licenses, and dependency lock
+demos/              dummy-rig rehearsal of the real application
 tests/              hardware-free unit and Qt tests
 run.py              source-tree launcher
 ```

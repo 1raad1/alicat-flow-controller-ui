@@ -32,9 +32,8 @@ from mexa_bridge.records import ReceivedSample, make_packet
 POINT = [.3, 1.2, .7]
 
 
-def settings(mode="map_no_pressure"):
-    return SearchConfig(10, ((.15, .65), (1.05, 1.6), (.5, .85)),
-                        initial_points=4, window_seconds=5, objective_mode=mode)
+def settings():
+    return SearchConfig(10, ((.15, .65), (1.05, 1.6), (.5, .85)), initial_points=4, window_seconds=5)
 
 
 def pressure_for(experiment):
@@ -96,10 +95,8 @@ class PressureExperimentIntegrationTests(unittest.TestCase):
         self.experiment.add_trial({"point": POINT, "method": "test"})
         record_flow_window(self.experiment)
 
-    def test_mapping_requires_pressure_then_freezes_persists_and_exports_pair(self):
+    def test_pressure_freezes_persists_and_exports_with_the_completed_test(self):
         exp = self.experiment
-        with self.assertRaisesRegex(ValueError, "pressure"):
-            exp.complete(100, 10)
         payload = pressure_for(exp)
         self.assertTrue(exp.attach_pressure(payload))
         exp.complete(100, 10)
@@ -118,6 +115,29 @@ class PressureExperimentIntegrationTests(unittest.TestCase):
         self.assertEqual(row["capture_id"], trial["capture_id"])
         self.assertEqual(json.loads(row["pressure_summary_json"]), trial["pressure"])
         self.assertEqual(json.loads(row["condition_log_json"]), trial["condition_log"])
+
+    def test_completed_without_pressure_and_reloaded(self):
+        exp = self.experiment
+        self.assertNotIn("pressure", exp.pending)
+        exp.complete(100, 10)
+        self.assertEqual(exp.trials[0]["status"], "completed")
+        self.assertNotIn("pressure", exp.trials[0])
+        reloaded = Experiment.load(exp.path)
+        self.assertEqual(reloaded.trials[0], exp.trials[0])
+        self.assertIsNone(reloaded.pending)
+
+    def test_legacy_mapping_file_with_completed_test_and_no_pressure_loads(self):
+        exp = self.experiment
+        exp.complete(100, 10)
+        data = json.loads(exp.path.read_text(encoding="utf-8"))
+        data["schema"] = 5
+        data["config"].update(objective_mode="map_no_pressure", pressure_metric="rms_pa",
+                              mapping_no_weight=.5, pressure_acquisition="ivr")
+        self.assertNotIn("pressure", data["trials"][0])
+        exp.path.write_text(json.dumps(data), encoding="utf-8")
+        loaded = Experiment.load(exp.path)
+        self.assertEqual(loaded.trials[0]["status"], "completed")
+        self.assertEqual(loaded.config, exp.config)
 
     def test_dual_pressure_persists_and_exports_both_peak_spectral_amplitudes(self):
         payload = dual_pressure_for(self.experiment)
@@ -192,24 +212,32 @@ class PressureExperimentIntegrationTests(unittest.TestCase):
         self.assertNotEqual(previous, exp.pending["capture_id"])
         self.assertEqual(Experiment.load(exp.path).pending["capture_id"], exp.pending["capture_id"])
 
+    def test_schema_three_to_five_files_still_load(self):
+        for schema in (3, 4, 5):
+            with self.subTest(schema=schema):
+                path = self.root / f"older-{schema}.json"
+                Experiment.create(path, settings())
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                payload["schema"] = schema
+                path.write_text(json.dumps(payload), encoding="utf-8")
+                self.assertEqual(Experiment.load(path).data["schema"], schema)
+
     def test_legacy_schema_one_and_two_no_only_are_loaded_without_rewrite(self):
         for schema in (1, 2):
             with self.subTest(schema=schema):
                 path = self.root / f"legacy-{schema}.json"
-                exp = Experiment.create(path, settings("minimise_no"))
+                exp = Experiment.create(path, settings())
                 exp.add_trial({"point": POINT, "method": "test"})
                 record_flow_window(exp)
                 exp.complete(100, 10)
                 legacy = deepcopy(exp.data)
                 legacy["schema"] = schema
-                legacy["config"].pop("objective_mode")
-                legacy["config"].pop("pressure_metric")
                 legacy["trials"][0].pop("capture_id")
                 legacy["trials"][0].pop("condition_log")
                 path.write_text(json.dumps(legacy), encoding="utf-8")
                 before = path.read_bytes()
                 loaded = Experiment.load(path)
-                self.assertEqual(loaded.config.objective_mode, "minimise_no")
+                self.assertEqual(loaded.config, exp.config)
                 self.assertEqual(loaded.data, json.loads(before))
                 self.assertEqual(path.read_bytes(), before)
 
@@ -357,10 +385,10 @@ class PressureControllerIntegrationTests(unittest.TestCase):
 
     def test_plain_stop_defers_csv_for_delayed_no_and_retries_preserve_deadline(self):
         request = self.begin_plain_live()
-        run, capture, log = self.controller._legacy_run, self.controller.capture, self.session.log_path
+        run, capture, log = self.controller._trigger_run, self.controller.capture, self.session.log_path
         self.live_sample(1)
         self.session._on_udp_command("log")
-        self.assertIs(self.controller._legacy_run, run)
+        self.assertIs(self.controller._trigger_run, run)
         self.assertIs(self.controller.capture, capture)
         self.assertEqual(self.session.log_path, log)
         self.live_sample(2)
@@ -460,6 +488,24 @@ class PressureControllerIntegrationTests(unittest.TestCase):
         reloaded = Experiment.load(self.controller.experiment.path)
         self.assertEqual(reloaded.trials[0]["status"], "completed")
         self.assertEqual(reloaded.trials[0]["condition_log"]["pressure"], trial["pressure"])
+
+    def test_saved_window_starts_automatic_tdms_import_only_when_a_source_is_configured(self):
+        self.controller.configure_tdms_source(self.tdms_profile())
+        self.begin_plain_live()
+        with patch.object(self.controller, "_start_tdms_import") as start:
+            self.complete_plain_live_window()
+        start.assert_called_once()
+        self.assertIsNotNone(start.call_args.kwargs.get("baseline"))
+
+    def test_saved_window_without_a_tdms_source_does_not_start_an_import_or_report_an_error(self):
+        self.begin_plain_live()
+        with patch.object(self.controller, "_start_tdms_import") as start:
+            self.complete_plain_live_window()
+        start.assert_not_called()
+        self.assertIsNone(self.controller.pressure_worker)
+        self.assertFalse(self.controller._pressure_error)
+        self.assertNotIn("TDMS", self.controller.last_message)
+        self.assertNotIn("pressure", self.controller.experiment.pending)
 
     def test_configure_source_repairs_saved_pending_window_then_direct_file_retry(self):
         self.begin_plain_live()

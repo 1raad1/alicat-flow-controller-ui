@@ -1,12 +1,12 @@
-# LabVIEW pressure recording and NO mapping
+# LabVIEW pressure recording and response maps
 
-Use LabVIEW's existing recording controls and localhost UDP `log`/`stop` messages. No LabVIEW code changes or JSON messages are required. Configure the TDMS source once in the flow app, arm each test there, then start and stop recording in LabVIEW as usual.
+Pressure is optional for every test, and the optimiser's search never reads it. Use this procedure to record pressure with a test. Use LabVIEW's existing recording controls and localhost UDP `log`/`stop` messages. No LabVIEW code changes or JSON messages are required. Configure the TDMS source once in the flow app, arm each test there, then start and stop recording in LabVIEW as usual.
 
 The flow app associates both pressure waveforms with that physical recording interval and calculates their metrics afterwards. NO collection can continue after LabVIEW stops. Keep the same burner condition and flows throughout that extra collection.
 
 ## Configure the TDMS source
 
-1. Create a campaign with **Map NO + pressure**. New campaigns map the dominant in-band spectral amplitude from each of two pressure transducers. Set the operating bounds, flow ceilings, NO mapping weight and NO measurement window. The app oxygen-corrects the analyser's dry NO readings; this is not a total-NOx measurement. Existing one-transducer campaigns retain their saved response choice.
+1. Create a campaign in the usual way. Every campaign minimises corrected NO, and any campaign can record pressure with its tests. Set the operating bounds, flow ceilings and NO measurement window. The app oxygen-corrects the analyser's dry NO readings; this is not a total-NOx measurement. New pressure recordings use two pressure transducers, and campaigns that already hold one-transducer results keep them.
 2. In **Current test**, click **TDMS source…**. Set **Recording folder** to the folder where LabVIEW saves its `.tdms` files. The app searches that folder directly, not its subfolders. The flow PC must be able to read it.
 3. Click **Inspect sample TDMS…** and select a representative recording. Choose two distinct time-domain waveforms, one for each pressure transducer. Give each a clear display label that identifies its physical location. The saved IDs remain `pressure_1` and `pressure_2`, so changing a label does not change which model receives the values. The picker initially prefers the `converted` group. Confirm each actual channel after checking its sensor assignment. The `FFT` group contains spectra rather than time-domain waveforms and is excluded.
 4. For each transducer, select **Known pressure units** (Pa or kPa), or enter a custom **Pressure scale (Pa per stored unit)**, and supply its **Calibration identifier**. Check its **Pressure offset (Pa)** and optional clipping limits independently. The calculation is `pressure = stored value × scale + offset`. The Pa shortcut sets that channel's scale to `1`; kPa sets it to `1000`. A `converted` group name does not establish physical units. Resolve both conversions from the acquisition setup before saving the profile.
@@ -28,7 +28,7 @@ The expected amplitudes, about 0.2 kPa when stable and 3–6 kPa when unstable, 
 4. Click **Arm LabVIEW trigger**. The app records the current TDMS folder contents so it can distinguish a new or changed recording. Now start recording with the existing LabVIEW control that sends `log`.
 5. Record for the duration you choose, meeting the source profile's minimum pressure duration. Stop using LabVIEW's existing control, which sends `stop`. Let LabVIEW finish writing its TDMS file.
 6. Keep the condition steady while the flow app finishes NO and flow collection. Do not apply the next operating point at LabVIEW stop. Watch the status in **Current test**: it shows the remaining collection after stop, then the TDMS search and processing.
-7. Review the attached metrics for both transducers and the matching saved NO/O2 averages. Confirm **Uncorrected dry averages from this saved window**, then click **Save result**. Pressure processing does not save the NO result automatically. A mapping trial cannot be completed, or used to advance the mapping campaign, without both valid pressure results.
+7. Review the attached metrics for both transducers and the matching saved NO/O2 averages. Confirm **Uncorrected dry averages from this saved window**, then click **Save result**. Pressure processing does not save the NO result automatically. **Save result** does not wait for pressure. A test saved before its pressure result is attached stays without pressure, because a completed test cannot be changed.
 
 Arming is required for `log`/`stop` to control the optimiser capture. Without local arming, the existing commands retain their ordinary flow-CSV logging behaviour.
 
@@ -44,20 +44,20 @@ After NO collection finishes, the app searches in the background for a new or ch
 
 For one file covering the run, the app can use the complete waveform when its timing agrees within the association tolerance. For a continuous recording, it selects the samples covering the physical trigger interval. It does not extend pressure selection into the later NO collection. The source TDMS file stays unchanged. The saved result retains the source path, SHA-256, selected sample offset and timing association so the raw recording can be analysed again later.
 
-If no file matches, or more than one matches, the app reports the problem rather than choosing the newest file. Once the background operation finishes, click **Choose TDMS file…** and select the intended recording to retry. Check its channel, timing and calibration if it is rejected. Manual selection still validates the waveform; it does not silently waive those checks. Preserve the current trial until pressure is attached, or mark the test invalid if the recording cannot be recovered.
+If no file matches, or more than one matches, the app reports the problem rather than choosing the newest file. Once the background operation finishes, click **Choose TDMS file…** and select the intended recording to retry. Check its channel, timing and calibration if it is rejected. Manual selection still validates the waveform; it does not silently waive those checks. Preserve the current trial until pressure is attached, save the result without pressure, or mark the test invalid if the NO window cannot be recovered.
 
 ## What the pressure values and maps mean
 
 For each transducer, RMS is calculated from the complete selected waveform after subtracting its mean. Peak excursion is the largest absolute deviation from that mean. Dominant spectral amplitude is the RMS amplitude at the strongest in-band Welch spectrum bin, with its frequency reported separately. It is a sinusoidal spectral amplitude, not peak-to-peak pressure or a PSD value. The analysis uses periodic flattop windows and constant segment detrending. The frequency band restricts the dominant-bin search; it does not band-pass the RMS or peak calculation. Optional block-RMS spread describes variability and is not a standard error.
 
-Initial suggestions fill the operating space. Later suggestions fit three separate standardized Gaussian-process models: corrected dry NO, pressure-1 dominant spectral amplitude and pressure-2 dominant spectral amplitude. If the configured NO mapping weight is $w$, the acquisition score is $wR_{NO}+(1-w)(R_{P1}+R_{P2})/2$. It allocates experiments by expected uncertainty reduction; it does not create a combined NO/stability performance score. RMS, peak excursion, block-RMS spread and the dominant frequencies remain recorded for later diagnosis but do not drive new dual-transducer suggestions.
+The search does not read pressure. Suggestions come from corrected dry NO alone: an initial space-filling design, then noisy expected improvement. RMS, peak excursion, block-RMS spread and the dominant frequencies are recorded with each test for later diagnosis and for the maps.
 
-After the initial completed design, open **Operating-space maps**, choose **Horizontal** and **Vertical**, then click **Refresh maps**. Other variables stay at the selected completed test's measured condition, or their bounds midpoint. **Show uncertainty (latent SD)** switches between predicted means and uncertainty. Blank cells exceed bounds or flow ceilings. These response maps do not classify flame stability or establish a safe operating region.
+After the initial completed design, open **Operating-space maps**, choose **Horizontal** and **Vertical**, choose the **Pressure response** to map, then click **Refresh maps**. The app fits these maps after the fact, for display only, and they never change which test is suggested. The NO map uses every completed test. The pressure maps use the tests that have a pressure result, and they appear once at least as many tests as the initial design have one. The tab says how many tests contributed. Other variables stay at the selected completed test's measured condition, or their bounds midpoint. **Show uncertainty (latent SD)** switches between predicted means and uncertainty. Blank cells exceed bounds or flow ceilings. Tests cluster where NO is low, so expect large uncertainty elsewhere. These response maps do not classify flame stability or establish a safe operating region.
 
 ## Existing JSON support
 
 The `flow-pressure-v1` JSON summary and file-ready routes remain available for advanced integrations and compatibility. They are optional; this TDMS workflow does not require exported IDs, a manifest, UDP acknowledgements or changes to the LabVIEW VI. The files in `docs/examples` illustrate those advanced payloads rather than the normal recording procedure.
 
-This version writes campaign schema 4 and supports schema 1–3 campaigns. Keep
+This version writes campaign schema 6 and supports schema 1–5 campaigns. Keep
 copies of campaign files before switching versions because older applications
-cannot read schema 4.
+cannot read schema 6.
