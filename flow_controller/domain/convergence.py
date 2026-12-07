@@ -6,14 +6,13 @@ given the tests run so far and a model whose own uncertainty is trusted, there
 is no evidence of a better region. Every check uses what the model reported
 when each test was suggested (stored with the trial); nothing is refitted.
 
-Minimise NO needs four signs at once, each held for the last N model
+A campaign needs four signs at once, each held for the last N model
 suggestions: (1) small expected improvement against an absolute ppm threshold
 set by the smallest improvement that matters or the measurement noise,
 whichever is larger; (2) no region away from the model's best point whose
 lower confidence bound is better than the best estimate by more than that
 threshold; (3) a stable best-point location; (4) a minimum number of completed
-tests. Mapping needs (1) small reductions in average map uncertainty over the
-last N suggestions and (2) the minimum number of completed tests.
+tests.
 
 Pure: no Qt, no file I/O and no model fitting.
 """
@@ -26,7 +25,6 @@ from .bayesian import LENGTH_SCALE_BOUNDS, VARIABLE_LABELS
 
 
 DEFAULT_MIN_IMPROVEMENT_PPM = 1.0
-DEFAULT_GAIN_FRACTION = 0.02
 DEFAULT_CONSECUTIVE = 3
 MAX_CONSECUTIVE = 20
 MAX_MIN_IMPROVEMENT_PPM = 5000.0
@@ -36,7 +34,7 @@ MIN_TESTS_PER_VARIABLE = 5
 LOCATION_TOLERANCE = 0.05
 # Bound warning: best point within this fraction of a variable's range of a limit.
 BOUND_TOLERANCE = 0.02
-MINIMISE_KEYS = ("expected_improvement", "best_model_no", "best_model_point", "lowest_lcb_elsewhere")
+DIAGNOSTIC_KEYS = ("expected_improvement", "best_model_no", "best_model_point", "lowest_lcb_elsewhere")
 
 
 def default_min_tests(config):
@@ -54,9 +52,8 @@ def _number(value, message):
 
 
 def validate_convergence_settings(config, *, min_improvement_ppm=DEFAULT_MIN_IMPROVEMENT_PPM,
-                                  gain_fraction=DEFAULT_GAIN_FRACTION,
                                   consecutive=DEFAULT_CONSECUTIVE, min_tests=None):
-    """Return the four cleaned settings as a dict, or raise ValueError.
+    """Return the three cleaned settings as a dict, or raise ValueError.
 
     ``min_tests`` None resolves to :func:`default_min_tests`.
     """
@@ -64,9 +61,6 @@ def validate_convergence_settings(config, *, min_improvement_ppm=DEFAULT_MIN_IMP
     if not 0 < improvement <= MAX_MIN_IMPROVEMENT_PPM:
         raise ValueError(
             f"Smallest NO improvement that matters must be above 0 and at most {MAX_MIN_IMPROVEMENT_PPM:g} ppm.")
-    gain = _number(gain_fraction, "Mapping convergence threshold must be a number.")
-    if not 0 < gain <= 1:
-        raise ValueError("Mapping convergence threshold must be above 0% and at most 100%.")
     if type(consecutive) is not int or not 1 <= consecutive <= MAX_CONSECUTIVE:
         raise ValueError(
             f"Consecutive suggestions meeting the criteria must be a whole number from 1 to {MAX_CONSECUTIVE}.")
@@ -76,15 +70,7 @@ def validate_convergence_settings(config, *, min_improvement_ppm=DEFAULT_MIN_IMP
         raise ValueError(
             f"Minimum completed tests before convergence must be a whole number from "
             f"{config.initial_points} (the initial space-filling points) to {MAX_MIN_TESTS}.")
-    return {"min_improvement_ppm": improvement, "gain_fraction": gain,
-            "consecutive": consecutive, "min_tests": min_tests}
-
-
-def _gain(value):
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    value = float(value)
-    return value if math.isfinite(value) and value >= 0 else None
+    return {"min_improvement_ppm": improvement, "consecutive": consecutive, "min_tests": min_tests}
 
 
 def _finite(value):
@@ -94,23 +80,16 @@ def _finite(value):
     return value if math.isfinite(value) else None
 
 
+def _gain(value):
+    value = _finite(value)
+    return value if value is not None and value >= 0 else None
+
+
 def _point(value, dimensions):
     if not isinstance(value, (list, tuple)) or len(value) != dimensions:
         return None
     values = [_finite(item) for item in value]
     return None if any(item is None for item in values) else values
-
-
-def _suggestions(count):
-    return "suggestion" if count == 1 else f"{count} suggestions"
-
-
-def _last(count):
-    return "the last suggestion" if count == 1 else f"the last {count} suggestions"
-
-
-def _ppm(values):
-    return ", ".join(f"{value:.3g}" for value in values)
 
 
 def replicate_noise(trials):
@@ -148,19 +127,8 @@ def _check(name, passed, text):
     return {"name": name, "passed": bool(passed), "text": text}
 
 
-def _min_tests_check(completed, min_tests):
-    passed = completed >= min_tests
-    return _check("min_tests", passed,
-                  f"{completed} tests completed; convergence needs at least {min_tests}.")
-
-
-def _labels(config):
-    return [VARIABLE_LABELS[name] for name in config.variable_names]
-
-
 def assess_convergence(config, trials, *, min_improvement_ppm=DEFAULT_MIN_IMPROVEMENT_PPM,
-                       gain_fraction=DEFAULT_GAIN_FRACTION, consecutive=DEFAULT_CONSECUTIVE,
-                       min_tests=None):
+                       consecutive=DEFAULT_CONSECUTIVE, min_tests=None):
     """Assess the campaign against the convergence checks; a stopping guide only.
 
     No method can prove a global minimum from finite tests. "converged" means the
@@ -174,13 +142,12 @@ def assess_convergence(config, trials, *, min_improvement_ppm=DEFAULT_MIN_IMPROV
     the state), ``threshold``, ``noise_sd_ppm`` and ``noise_source``.
     """
     settings = validate_convergence_settings(
-        config, min_improvement_ppm=min_improvement_ppm, gain_fraction=gain_fraction,
-        consecutive=consecutive, min_tests=min_tests)
+        config, min_improvement_ppm=min_improvement_ppm, consecutive=consecutive,
+        min_tests=min_tests)
     consecutive, min_tests = settings["consecutive"], settings["min_tests"]
-    mapping = config.objective_mode == "map_no_pressure"
     completed = [trial for trial in trials if trial.get("status") == "completed"]
     result = {"state": None, "headline": "", "detail": "",
-              "metric": "mapping_score" if mapping else "expected_improvement_ppm",
+              "metric": "expected_improvement_ppm",
               "checks": [], "warnings": [], "threshold": None,
               "noise_sd_ppm": None, "noise_source": None}
     if len(completed) < config.initial_points:
@@ -190,54 +157,15 @@ def assess_convergence(config, trials, *, min_improvement_ppm=DEFAULT_MIN_IMPROV
             detail=(f"{len(completed)} of {config.initial_points} initial space-filling "
                     "tests completed."))
         return result
-    if mapping:
-        _assess_mapping(result, trials, completed, settings["gain_fraction"], consecutive, min_tests)
-    else:
-        _assess_minimise(result, config, trials, completed, settings["min_improvement_ppm"],
-                         consecutive, min_tests)
-    return result
+    min_improvement = settings["min_improvement_ppm"]
+    several = "suggestion" if consecutive == 1 else f"{consecutive} suggestions"
+    last = f"the last {several}"
 
-
-def _insufficient(result, found, consecutive, what):
-    result.update(
-        state="insufficient",
-        headline=f"Convergence not yet assessable: {found} of {consecutive} {what}",
-        detail=f"Convergence is judged on the last {_suggestions(consecutive)} from the model.")
-
-
-def _finish(result, checks):
-    converged = all(check["passed"] for check in checks)
-    result.update(checks=checks, state="converged" if converged else "not_converged",
-                  headline="Converged" if converged else "Not converged")
-    if not converged:
-        result["detail"] = " ".join(check["text"] for check in checks if not check["passed"])
-    return converged
-
-
-def _assess_mapping(result, trials, completed, gain_fraction, consecutive, min_tests):
-    gains = [gain for gain in (_gain(trial.get("mapping_score")) for trial in trials
-                               if "mapping_score" in trial) if gain is not None]
-    if len(gains) < consecutive:
-        _insufficient(result, len(gains), consecutive, "model suggestions")
-        return
-    values = gains[-consecutive:]
-    shown = ", ".join(f"{value * 100:.3g}%" for value in values)
-    lead = ("The last suggestion would reduce" if consecutive == 1 else
-            f"The last {consecutive} suggestions would each reduce")
-    gain = _check("gain", all(value <= gain_fraction for value in values),
-                  f"{lead} average map uncertainty by {shown}; "
-                  f"the threshold is {gain_fraction * 100:.3g}%.")
-    result["threshold"] = gain_fraction
-    checks = [gain, _min_tests_check(len(completed), min_tests)]
-    if _finish(result, checks):
-        result["detail"] = " ".join(check["text"] for check in checks)
-
-
-def _assess_minimise(result, config, trials, completed, min_improvement, consecutive, min_tests):
+    # Model suggestions that carry a complete, finite set of diagnostics.
     dimensions = config.dimensions
     considered = []
     for trial in trials:
-        if not all(key in trial for key in MINIMISE_KEYS):
+        if not all(key in trial for key in DIAGNOSTIC_KEYS):
             continue
         improvement = _gain(trial["expected_improvement"])
         best = _finite(trial["best_model_no"])
@@ -252,9 +180,12 @@ def _assess_minimise(result, config, trials, completed, min_improvement, consecu
         considered.append({"trial": trial, "improvement": improvement, "best": best,
                            "point": point, "lcb": lcb})
     if len(considered) < consecutive:
-        _insufficient(result, len(considered), consecutive,
-                      "model suggestions with convergence diagnostics")
-        return
+        result.update(
+            state="insufficient",
+            headline=(f"Convergence not yet assessable: {len(considered)} of {consecutive} "
+                      "model suggestions with convergence diagnostics"),
+            detail=f"Convergence is judged on {last} from the model.")
+        return result
     recent = considered[-consecutive:]
     latest = recent[-1]
     noise, dof = replicate_noise(trials)
@@ -269,14 +200,16 @@ def _assess_minimise(result, config, trials, completed, min_improvement, consecu
     else:
         reason = "smallest improvement that matters"
     result.update(threshold=threshold, noise_sd_ppm=noise, noise_source=source)
-    last = _last(consecutive)
 
+    # Check 1: expected improvement below the threshold.
     improvements = [item["improvement"] for item in recent]
-    lead = "Expected improvement of the last suggestion was" if consecutive == 1 else \
-        f"Expected improvement of the last {consecutive} suggestions was"
+    listed = ", ".join(f"{value:.3g}" for value in improvements)
     improvement_check = _check(
         "expected_improvement", all(value <= threshold for value in improvements),
-        f"{lead} {_ppm(improvements)} ppm; the threshold is {threshold:.3g} ppm ({reason}).")
+        f"Expected improvement of {last} was {listed} ppm; "
+        f"the threshold is {threshold:.3g} ppm ({reason}).")
+
+    # Check 2: no region away from the best point that could still be better.
 
     better = [item for item in recent
               if item["lcb"] is not None and item["lcb"] < item["best"] - threshold]
@@ -292,6 +225,7 @@ def _assess_minimise(result, config, trials, completed, min_improvement, consecu
                 + (f" (lowest lower bound elsewhere {min(lows):.3g} ppm)." if lows else "."))
     elsewhere_check = _check("no_better_elsewhere", not better, text)
 
+    # Check 3: the model's best point has stopped moving.
     ranges = [upper - lower for lower, upper in config.bounds]
     moved = max(max(abs(value - reference) / span
                     for value, reference, span in zip(item["point"], latest["point"], ranges))
@@ -301,11 +235,17 @@ def _assess_minimise(result, config, trials, completed, min_improvement, consecu
         f"Over {last} the model's best point moved by up to {moved * 100:.3g}% of a variable's "
         f"range; the tolerance is {LOCATION_TOLERANCE * 100:.3g}%.")
 
+    # Check 4: enough completed tests.
     checks = [improvement_check, elsewhere_check, stable_check,
-              _min_tests_check(len(completed), min_tests)]
-    converged = _finish(result, checks)
-    labels = _labels(config)
-    if converged:
+              _check("min_tests", len(completed) >= min_tests,
+                     f"{len(completed)} tests completed; convergence needs at least {min_tests}.")]
+    converged = all(check["passed"] for check in checks)
+    result.update(checks=checks, state="converged" if converged else "not_converged",
+                  headline="Converged" if converged else "Not converged")
+    labels = [VARIABLE_LABELS[name] for name in config.variable_names]
+    if not converged:
+        result["detail"] = " ".join(check["text"] for check in checks if not check["passed"])
+    else:
         where = ", ".join(f"{label} {value:.4g}" for label, value in zip(labels, latest["point"]))
         observed = min(float(trial["result"]["corrected_no"]) for trial in completed)
         result["detail"] = (f"The model's best estimate is {latest['best']:.3g} ppm at {where}; "
@@ -331,3 +271,4 @@ def _assess_minimise(result, config, trials, completed, min_improvement, consecu
     if converged:
         warnings.append("Before reporting, repeat the best test 2 to 3 times and run a few tests "
                         "away from it to check the model's predictions.")
+    return result

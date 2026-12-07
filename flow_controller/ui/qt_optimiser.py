@@ -16,8 +16,8 @@ import pyqtgraph as pg
 from ..core.combustion_prefs import SCOPE_STAGE1
 from ..core.optimisation import MAX_TRIALS, validate_plan
 from ..core.session import DEFAULT_LOG_DIR
-from ..domain.bayesian import SearchConfig, dual_pressure_metric, finite
-from ..domain.convergence import (DEFAULT_CONSECUTIVE, DEFAULT_GAIN_FRACTION, DEFAULT_MIN_IMPROVEMENT_PPM,
+from ..domain.bayesian import SearchConfig, finite
+from ..domain.convergence import (DEFAULT_CONSECUTIVE, DEFAULT_MIN_IMPROVEMENT_PPM,
                                   MIN_TESTS_PER_VARIABLE)
 from ..domain.gas_properties import O2_CORRECTION_AIR_PERCENT
 from . import qt_theme as theme
@@ -28,6 +28,8 @@ SUFFIX = ".fcbo.json"
 PRESSURE_LABELS = {"rms_pa": "RMS", "peak_abs_pa": "Peak excursion",
                    "dominant_amplitude_pa": "Dominant spectral amplitude"}
 PRESSURE_UNITS = {"rms_pa": "Pa", "peak_abs_pa": "Pa", "dominant_amplitude_pa": "Pa RMS"}
+# Pressure response shown beside each test in History; the maps choose their own.
+HISTORY_PRESSURE_METRIC = "rms_pa"
 MAP_VARIABLES = {"h2_fraction": ("H2 in fuel", "%", 100),
                  "phi_stage1": ("Stage-1 phi", "", 1),
                  "phi_overall": ("Overall phi", "", 1),
@@ -414,9 +416,10 @@ class MappingWorker(_ApplicationWorker):
         self.points, self.context = points, context
 
     def _compute(self):
-        from ..domain.bayesian import predict_mapping
+        from ..domain.response_maps import predict_maps
         feasible = self.context["feasible"]
-        predictions = predict_mapping(self.config, self.trials, self.points[feasible])
+        predictions = predict_maps(self.config, self.trials, self.points[feasible],
+                                   self.context["metric"])
         result = {}
         for name, values in predictions.items():
             grid = np.full(len(self.points), np.nan)
@@ -454,12 +457,10 @@ def point_text(config, point):
 
 
 class ExperimentDialog(QDialog):
-    def __init__(self, request=None, parent=None, *, mexa=None, dual_pressure=None,
-                 inlet_area_mm2=None):
+    def __init__(self, request=None, parent=None, *, mexa=None, inlet_area_mm2=None):
         super().__init__(parent)
         self._mexa = mexa
         self._stored_area = getattr(request, "inlet_area_mm2", None)
-        self._dual_pressure = request is None if dual_pressure is None else bool(dual_pressure)
         self.setWindowTitle("New Bayesian experiment")
         self.resize(theme.scale(600), theme.scale(650))
         outer = QVBoxLayout(self)
@@ -478,26 +479,6 @@ class ExperimentDialog(QDialog):
         form = QFormLayout()
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.entries = {}
-        self.objective_mode = QComboBox()
-        self.objective_mode.addItem("Minimise NO", "minimise_no")
-        self.objective_mode.addItem("Map NO + pressure", "map_no_pressure")
-        self.objective_mode.setCurrentIndex(max(0, self.objective_mode.findData(
-            getattr(request, "objective_mode", "minimise_no"))))
-        form.addRow("Experiment purpose", self.objective_mode)
-        self.pressure_metric = QComboBox()
-        for key, label in PRESSURE_LABELS.items():
-            self.pressure_metric.addItem(label + f" ({PRESSURE_UNITS[key]})", key)
-        self.pressure_metric.setCurrentIndex(max(0, self.pressure_metric.findData(
-            getattr(request, "pressure_metric", "rms_pa"))))
-        form.addRow("Pressure response to map", self.pressure_metric)
-        self.pressure_acquisition = QComboBox()
-        self.pressure_acquisition.setAccessibleName("Pressure used to choose the next test")
-        self.pressure_acquisition.addItem("Larger of the two transducers", "larger_transducer")
-        self.pressure_acquisition.addItem(
-            "Both transducers equally (dominant spectral amplitude)", "mean_of_transducers")
-        self.pressure_acquisition.setCurrentIndex(max(0, self.pressure_acquisition.findData(
-            getattr(request, "pressure_acquisition", "larger_transducer"))))
-        form.addRow("Pressure used to choose tests", self.pressure_acquisition)
         existing_names = getattr(request, "variable_names", ())
         self._minimum_initial_points = 4 + sum(
             name in existing_names for name in ("bulk_velocity", "power_kw", "split_rich"))
@@ -508,7 +489,6 @@ class ExperimentDialog(QDialog):
         self.planned_tests = None
         self.min_tests = None
         self.min_improvement_ppm = DEFAULT_MIN_IMPROVEMENT_PPM
-        self.gain_fraction = DEFAULT_GAIN_FRACTION
         self.consecutive = DEFAULT_CONSECUTIVE
         for key, title, value in (
             ("power", "Nominal/fixed thermal input (kW)", getattr(request, "power_kw", 10)),
@@ -519,12 +499,9 @@ class ExperimentDialog(QDialog):
             ("planned", "Planned completed tests (blank = no plan)", self._default_planned),
             ("min_tests", "Minimum completed tests before convergence", self._default_min_tests),
             ("min_improvement", "Smallest NO improvement that matters (ppm)", DEFAULT_MIN_IMPROVEMENT_PPM),
-            ("gain", "Mapping convergence threshold (%)", 100 * DEFAULT_GAIN_FRACTION),
             ("consecutive", "Consecutive suggestions meeting the criteria", DEFAULT_CONSECUTIVE),
             ("pool", "Candidate pool size", getattr(request, "candidate_pool_size", None) or 1024),
             ("window", "Minimum averaging window (s)", getattr(request, "window_seconds", 30)),
-            ("mapping_weight", "NO mapping weight (0–1)",
-             getattr(request, "mapping_no_weight", .5)),
         ):
             entry = QLineEdit(f"{value:g}")
             entry.setAccessibleName(title)
@@ -549,28 +526,21 @@ class ExperimentDialog(QDialog):
                     self.record_reference_button.sizeHint().height())
             else:
                 form.addRow(title, entry)
-        self.objective_mode.currentIndexChanged.connect(self._mapping_options)
-        self.pressure_acquisition.currentIndexChanged.connect(self._mapping_options)
-        self._mapping_options()
-        self.entries["mapping_weight"].setToolTip(
-            "Fraction of mapping information assigned to NO; the remaining fraction is assigned to pressure.")
         self.entries["planned"].setToolTip(
             "Completed tests after which Suggest next test pauses until you extend the plan. "
             "Defaults to ten per searched variable. Leave blank for an open-ended campaign. "
-            "Repeats remain available after the plan is reached.")
+            "Repeats remain available after the plan is reached. Tests imported from an "
+            "earlier campaign do not count.")
         self.entries["min_tests"].setToolTip(
             "Convergence is never reported before this many completed tests. "
             "Defaults to five per searched variable.")
         self.entries["min_improvement"].setToolTip(
-            "Minimise NO only. Expected improvements below this, or below the measured noise if "
+            "Expected improvements below this, or below the measured noise if "
             "that is larger, are treated as not worth another test.")
-        self.entries["gain"].setToolTip(
-            "Map NO + pressure only. A suggestion meets the criterion when one more test would "
-            "reduce average map uncertainty by at most this percentage.")
         self.entries["consecutive"].setToolTip(
             "Number of consecutive model suggestions that must all meet the criteria before the "
             "campaign is reported as converged. 3 to 5 is recommended. A stopping guide, not proof "
-            "of a global minimum or of a correct map.")
+            "of a global minimum.")
         layout.addLayout(form)
         self.reference_status = note(
             "O₂ reference is copied once or entered manually, then fixed for the campaign.")
@@ -656,29 +626,6 @@ class ExperimentDialog(QDialog):
         outer.addWidget(buttons)
         self.config = None
 
-    def _mapping_options(self):
-        mapping = self.objective_mode.currentData() == "map_no_pressure"
-        equal_shares = (mapping and self._dual_pressure
-                        and self.pressure_acquisition.currentData() == "mean_of_transducers")
-        if equal_shares:
-            self.pressure_metric.setCurrentIndex(
-                self.pressure_metric.findData("dominant_amplitude_pa"))
-        self.pressure_metric.setEnabled(mapping and not equal_shares)
-        self.pressure_metric.setToolTip(
-            "Equal-share mapping uses dominant spectral amplitude for both pressure transducers."
-            if equal_shares else
-            "Response modelled for each pressure transducer. RMS is the mean-removed "
-            "broadband RMS of the whole recording."
-            if mapping else "Pressure mapping is not selected.")
-        self.pressure_acquisition.setEnabled(mapping)
-        self.pressure_acquisition.setToolTip(
-            "With two transducers, each gets its own map. This selects which pressure "
-            "information competes with NO when the next test is chosen."
-            if mapping else "Pressure mapping is not selected.")
-        self.entries["mapping_weight"].setEnabled(mapping)
-        self.entries["gain"].setEnabled(mapping)
-        self.entries["min_improvement"].setEnabled(not mapping)
-
     def _throughput_options(self, *_args):
         """Bulk velocity and thermal input describe the same thing; search one."""
         velocity = self.optional["bulk_velocity"][0].isChecked()
@@ -729,13 +676,10 @@ class ExperimentDialog(QDialog):
                 reference_o2=self.entries["reference"].text(),
                 initial_points=int(initial), window_seconds=self.entries["window"].text(),
                 optimise_power=selected["power_kw"], optimise_split=selected["split_rich"],
-                candidate_pool_size=int(pool), objective_mode=self.objective_mode.currentData(),
-                pressure_metric=self.pressure_metric.currentData(),
-                mapping_no_weight=finite(self.entries["mapping_weight"].text(), "Mapping NO weight"),
+                candidate_pool_size=int(pool),
                 throughput="bulk_velocity" if selected["bulk_velocity"] else "power",
                 inlet_area_mm2=(finite(self.entries["inlet_area"].text(), "Stage 1 inlet area")
-                                if selected["bulk_velocity"] else self._stored_area),
-                pressure_acquisition=self.pressure_acquisition.currentData())
+                                if selected["bulk_velocity"] else self._stored_area))
 
             def whole(key, name):
                 value = finite(self.entries[key].text(), name)
@@ -748,17 +692,15 @@ class ExperimentDialog(QDialog):
             min_tests = whole("min_tests", "Minimum completed tests before convergence")
             min_improvement = finite(self.entries["min_improvement"].text(),
                                      "Smallest NO improvement that matters")
-            gain = finite(self.entries["gain"].text(), "Mapping convergence threshold") / 100
             consecutive = whole("consecutive", "Consecutive suggestions meeting the criteria")
             validate_plan({"planned_tests": planned, "min_tests": min_tests,
-                           "min_improvement_ppm": min_improvement, "gain_fraction": gain,
+                           "min_improvement_ppm": min_improvement,
                            "consecutive": consecutive, "extensions": []}, self.config)
         except ValueError as exc:
             self.error.setText(str(exc))
             return
         self.planned_tests, self.min_tests = planned, min_tests
-        self.min_improvement_ppm, self.gain_fraction = min_improvement, gain
-        self.consecutive = consecutive
+        self.min_improvement_ppm, self.consecutive = min_improvement, consecutive
         super().accept()
 
     def _record_reference_o2(self):
@@ -797,6 +739,11 @@ class OptimiserPane(Card):
         actions = QHBoxLayout()
         self.new_button = self._button("New experiment", self._new, actions)
         self.open_button = self._button("Open…", self._open, actions)
+        self.import_trials_button = self._button("Import earlier tests…", self._import_trials, actions)
+        self.import_trials_button.setToolTip(
+            "Copy the completed tests of earlier campaign files into this campaign as training "
+            "data. Tests outside this campaign's limits or recorded with different fixed "
+            "settings are skipped. Sends no commands.")
         self.add_layout(actions)
         self.summary = note("")
         self.add(self.summary)
@@ -969,6 +916,10 @@ class OptimiserPane(Card):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.addWidget(note(
+            "Maps are fitted from the completed tests after the fact and never influence which "
+            "test is suggested. The NO map uses every completed test; the pressure maps use the "
+            "tests that have a pressure result. Tests cluster where NO is low, so expect large "
+            "uncertainty elsewhere.\n"
             "Operating-space slices: select two variables. Other variables are fixed to the "
             "selected completed test's measured condition, or to their bounds midpoint. "
             "Colours show predicted responses; uncertainty shows latent standard deviation. "
@@ -985,6 +936,18 @@ class OptimiserPane(Card):
         layout.addLayout(row)
         self.map_x.currentIndexChanged.connect(self._map_axes_changed)
         self.map_y.currentIndexChanged.connect(self._map_axes_changed)
+        self.map_metric = QComboBox()
+        self.map_metric.setAccessibleName("Pressure response to map")
+        for key, label in PRESSURE_LABELS.items():
+            self.map_metric.addItem(label + f" ({PRESSURE_UNITS[key]})", key)
+        self.map_metric.setToolTip(
+            "Response mapped for each pressure transducer. RMS is the mean-removed "
+            "broadband RMS of the whole recording.")
+        self.map_metric.currentIndexChanged.connect(self._map_metric_changed)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Pressure response"))
+        row.addWidget(self.map_metric, 1)
+        layout.addLayout(row)
         self.map_slice_label = note("")
         self.map_slice_label.setObjectName("")
         layout.addWidget(self.map_slice_label)
@@ -1010,7 +973,7 @@ class OptimiserPane(Card):
             self.map_plots.append(plot)
             self.map_images.append(image)
             self.map_colours.append(colours)
-        self.map_status = note("Create a mapping campaign to view operating-space slices.")
+        self.map_status = note("Complete the initial design to view operating-space slices.")
         layout.addWidget(self.map_status)
         self.tabs.addTab(page, "Operating-space maps")
 
@@ -1024,6 +987,10 @@ class OptimiserPane(Card):
             other.blockSignals(False)
         self._invalidate_maps()
         self._update_slice_label()
+
+    def _map_metric_changed(self, *_args):
+        if self._map_result is not None:
+            self._invalidate_maps()
 
     def _slice(self):
         experiment = self.controller.experiment
@@ -1087,13 +1054,22 @@ class OptimiserPane(Card):
         feasible = np.asarray(feasible, dtype=bool)
         if not feasible.any():
             raise ValueError("This fixed slice has no points inside the bounds and current flow ceilings.")
-        transducers = deepcopy(_dual_transducers(getattr(self.controller, "tdms_source", None)))
+        completed = [t for t in experiment.trials if t["status"] == "completed"]
+        measured = [t for t in completed if t.get("pressure")]
+        transducers = next((deepcopy(items) for items in map(
+            lambda t: _dual_transducers(t["pressure"]), measured) if items), None)
+        pressure_note = (
+            f"Pressure maps use the {len(measured)} of {len(completed)} completed tests that "
+            "have a pressure result." if len(measured) >= config.initial_points else
+            f"No pressure maps: {len(measured)} of {len(completed)} completed tests have a "
+            f"pressure result and {config.initial_points} are needed.")
         context = {"signature": self._current_map_signature(), "x": x, "y": y,
                    "x_name": x_name, "y_name": y_name,
                    "feasible": feasible,
-                   "metric": dual_pressure_metric(config) if transducers else config.pressure_metric,
+                   "metric": self.map_metric.currentData(),
                    "transducers": transducers,
-                   "slice_label": self.map_slice_label.text()}
+                   "slice_label": self.map_slice_label.text(),
+                   "pressure_note": pressure_note}
         self.map_worker = MappingWorker(config, experiment.trials, points, context)
         self.map_worker.succeeded.connect(self._maps_ready)
         self.map_worker.failed.connect(self.map_status.setText)
@@ -1109,7 +1085,7 @@ class OptimiserPane(Card):
         fixed, _origin = self._slice()
         return (str(experiment.path), repr(experiment.trials), self.map_x.currentData(),
                 self.map_y.currentData(), tuple(fixed), tuple(sorted(self.controller.limits().items())),
-                repr(getattr(self.controller, "tdms_source", None)))
+                self.map_metric.currentData())
 
     def _maps_ready(self, payload):
         result, context = payload
@@ -1118,7 +1094,8 @@ class OptimiserPane(Card):
             return
         self._map_result = payload
         self._draw_maps()
-        self.map_status.setText("Predictions on a 20 × 20 slice. " + context["slice_label"])
+        self.map_status.setText("Predictions on a 20 × 20 slice. " + context["slice_label"]
+                                + "\n" + context["pressure_note"])
 
     def _maps_finished(self):
         self.map_worker = None
@@ -1139,14 +1116,15 @@ class OptimiserPane(Card):
         metric_unit = PRESSURE_UNITS[context["metric"]]
         # (result key, title, unit, fitted model?) in display order.
         descriptors = [("no", "Corrected dry NO", "ppm", True)]
-        if transducers:
-            descriptors += [(item["id"], f"{item['label']} · {metric_label}", metric_unit, True)
-                            for item in transducers]
-            if "pressure_larger_mean" in result:
-                descriptors.append(("pressure_larger",
-                                    f"Larger of the two transducers · {metric_label}",
-                                    metric_unit, True))
-        else:
+        if "pressure_1_mean" in result:
+            labels = ([item["label"] for item in transducers] if transducers else
+                      TdmsSourceDialog.DEFAULT_LABELS)
+            descriptors += [(sensor_id, f"{label} · {metric_label}", metric_unit, True)
+                            for sensor_id, label in zip(TdmsSourceDialog.TRANSDUCER_IDS, labels)]
+            descriptors.append(("pressure_larger",
+                                f"Larger of the two transducers · {metric_label}",
+                                metric_unit, True))
+        elif "pressure_mean" in result:
             descriptors.append(("pressure", metric_label, metric_unit, True))
         if "power_kw_mean" in result:
             descriptors.append(("power_kw", "Thermal input", "kW", False))
@@ -1172,16 +1150,12 @@ class OptimiserPane(Card):
 
     def _update_map_controls(self):
         experiment = self.controller.experiment
-        mapping = bool(experiment and experiment.config.objective_mode == "map_no_pressure")
-        dual = bool(_dual_transducers(getattr(self.controller, "tdms_source", None)))
-        shown = 3 if dual else 2
-        if experiment:
-            shown += dual and experiment.config.pressure_acquisition == "larger_transducer"
-            shown += experiment.config.throughput == "bulk_velocity"
-        for index, plot in enumerate(self.map_plots):
-            plot.setVisible(index < shown)
+        if self._map_result is None:
+            # Until a slice is calculated only the empty NO plot is shown.
+            for index, plot in enumerate(self.map_plots):
+                plot.setVisible(index == 0)
         count = sum(t["status"] == "completed" for t in experiment.trials) if experiment else 0
-        self.map_refresh_button.setEnabled(bool(mapping and count >= experiment.config.initial_points
+        self.map_refresh_button.setEnabled(bool(experiment and count >= experiment.config.initial_points
                                                and self.map_worker is None and not self.controller.busy))
 
     def closeEvent(self, event):
@@ -1270,7 +1244,7 @@ class OptimiserPane(Card):
         if not self._switch_ok():
             return
         dialog = ExperimentDialog(self.controller.session.autocalc_request, self,
-                                  mexa=self.controller.session.mexa, dual_pressure=True,
+                                  mexa=self.controller.session.mexa,
                                   inlet_area_mm2=self.controller.session.combustion_area(SCOPE_STAGE1))
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
@@ -1283,7 +1257,7 @@ class OptimiserPane(Card):
             self.controller.create(path, dialog.config, planned_tests=dialog.planned_tests,
                                    min_tests=dialog.min_tests,
                                    min_improvement_ppm=dialog.min_improvement_ppm,
-                                   gain_fraction=dialog.gain_fraction, consecutive=dialog.consecutive)
+                                   consecutive=dialog.consecutive)
 
     def _open(self):
         if not self._switch_ok():
@@ -1294,18 +1268,19 @@ class OptimiserPane(Card):
         if path:
             self.controller.load(path)
 
+    def _import_trials(self):
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "Import completed tests from earlier campaigns",
+            str(DEFAULT_LOG_DIR / "experiments"), "Bayesian experiment (*.fcbo.json)")
+        if paths:
+            self.controller.import_trials(paths)
+
     def _start(self):
         self.controller.start_window(self.pilot.isChecked(), self.settled.isChecked(), live=self.live.isChecked())
 
     def _arm_labview(self):
         self.controller.arm_labview(pilot_off=self.pilot.isChecked(),
                                    settled=self.settled.isChecked(), live=self.live.isChecked())
-
-    def _import_pressure(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Import pressure summary or waveform manifest",
-                                            str(DEFAULT_LOG_DIR), "Pressure JSON (*.json)")
-        if path:
-            self.controller.import_pressure(path)
 
     def _configure_tdms(self):
         dialog = TdmsSourceDialog(getattr(self.controller, "tdms_source", None), self)
@@ -1384,17 +1359,18 @@ class OptimiserPane(Card):
         capturing = c.capture is not None or c.settle_wait is not None
         window = pending.get("window") if pending else None
         labview_capture = (window or {}).get("labview_capture")
-        legacy_capture_active = bool(getattr(c, "legacy_capture_active", False))
-        tail = bool(getattr(c, "legacy_collecting_after_stop", False))
+        trigger_capture_active = bool(getattr(c, "trigger_capture_active", False))
+        tail = bool(getattr(c, "trigger_collecting_after_stop", False))
         auto_pending = bool(getattr(c, "tdms_auto_pending", False))
         pressure = pending.get("pressure") if pending else None
-        mapping = bool(experiment and experiment.config.objective_mode == "map_no_pressure")
         mexa = (window or {}).get("mexa")
         self.live.setEnabled(bool(pending and not capturing and not window and not busy and not armed))
         self.pilot.setEnabled(not capturing and not window and not armed)
         self.settled.setEnabled(not capturing and not window and not armed)
         self.new_button.setEnabled(not busy and not capturing)
         self.open_button.setEnabled(not busy and not capturing)
+        self.import_trials_button.setEnabled(bool(
+            experiment and not pending and not busy and not capturing and not armed))
         plan_reached = bool(experiment and experiment.plan_reached)
         self.ask_button.setEnabled(bool(experiment and not pending and not busy and not plan_reached))
         self.ask_button.setToolTip(
@@ -1408,6 +1384,8 @@ class OptimiserPane(Card):
             assessment = experiment.convergence()
             text = (f"Plan: {completed} of {planned} tests completed" if planned is not None else
                     f"No planned test count: {completed} tests completed")
+            if experiment.imported_count:
+                text += f" · {experiment.imported_count} imported"
             text += f" · {assessment['headline']}."
             if plan_reached:
                 text += " Extend the plan to suggest more tests."
@@ -1422,13 +1400,13 @@ class OptimiserPane(Card):
         self.extend_button.setEnabled(extend_enabled)
         self.load_button.setEnabled(bool(pending and not busy and not capturing and not window and not armed))
         self.start_button.setEnabled(bool(pending and not busy and not capturing and not window
-                                          and not armed and not mapping))
+                                          and not armed))
         self.start_button.setToolTip(
-            "Use Arm LabVIEW trigger for pressure mapping so the TDMS interval is recorded."
-            if mapping else "Start a manual NO measurement window.")
-        self.finish_button.setEnabled(c.capture is not None and not legacy_capture_active)
+            "Start a manual NO measurement window. To record this test's pressure as well, use "
+            "Arm LabVIEW trigger so the TDMS interval is recorded.")
+        self.finish_button.setEnabled(c.capture is not None and not trigger_capture_active)
         self.cancel_button.setEnabled(capturing)
-        self.save_button.setEnabled(bool(window and not capturing and not busy and (pressure or not mapping)))
+        self.save_button.setEnabled(bool(window and not capturing and not busy))
         self.arm_button.setEnabled(bool(pending and not busy and not capturing and not window and not armed))
         self.disarm_button.setEnabled(armed)
         self.pressure_import_button.setEnabled(bool(window and labview_capture and not pressure
@@ -1456,8 +1434,7 @@ class OptimiserPane(Card):
                 + pressure_value("peak_abs_pa") + " Pa\nDominant frequency "
                 + pressure_value("dominant_frequency_hz") + " Hz · spectral amplitude "
                 + pressure_value("dominant_amplitude_pa") + " Pa RMS" if pressure else
-                ("Pressure summary required before saving this mapping result." if mapping else
-                 "No pressure summary attached."))
+                "No pressure summary attached. Pressure is optional and does not affect the search.")
         if getattr(c, "pressure_worker", None) is not None:
             self.pressure_label.setText("Processing pressure data in the background…")
         source = getattr(c, "tdms_source", None)
@@ -1477,7 +1454,7 @@ class OptimiserPane(Card):
                 f"LabVIEW has stopped. At least {remaining:.1f} s remaining; waiting for full fresh "
                 "NO/flow coverage after the analyser delay and minimum NO window. Keep this condition steady. "
                 "The app will then find and process the TDMS recording.")
-        elif legacy_capture_active:
+        elif trigger_capture_active:
             self.labview_status.setText(
                 "LabVIEW recording active. Use its existing stop control; NO collection may "
                 "continue afterwards. Keep the burner and flows steady.")
@@ -1516,15 +1493,7 @@ class OptimiserPane(Card):
                              f"{experiment.config.initial_points} initial points · "
                              f"NO @ {experiment.config.reference_o2:g}% O2"
                              + (f" · inlet velocity over {experiment.config.inlet_area_mm2:g} mm²"
-                                if experiment.config.throughput == "bulk_velocity" else "")
-                             + ((" · map NO + two pressure peak spectra"
-                                 if _dual_transducers(getattr(c, "tdms_source", None))
-                                 and experiment.config.pressure_acquisition != "larger_transducer" else
-                                 f" · map NO + {PRESSURE_LABELS[experiment.config.pressure_metric]}"
-                                 + (" (search on the larger transducer)"
-                                    if experiment.config.pressure_acquisition == "larger_transducer"
-                                    else ""))
-                                if mapping else ""))
+                                if experiment.config.throughput == "bulk_velocity" else ""))
         if experiment:
             names = ", ".join(experiment.config.variable_names)
             self.summary.setToolTip(str(experiment.path) + f"\nVariables: {names}\nBounds: "
@@ -1573,20 +1542,17 @@ class OptimiserPane(Card):
         completed = []
         for t in experiment.trials if experiment else []:
             outcome = f"{t['result']['corrected_no']:.3f} ppm" if t["status"] == "completed" else t["status"]
-            metric = experiment.config.pressure_metric
-            dual_metric = dual_pressure_metric(experiment.config)
+            metric = HISTORY_PRESSURE_METRIC
             trial_transducers = _dual_transducers(t.get("pressure"))
             if trial_transducers:
                 for transducer in trial_transducers:
-                    value = _transducer_metric(transducer, dual_metric)
+                    value = _transducer_metric(transducer, metric)
                     if value is not None:
-                        outcome += f" · {transducer['label']} {value:.4g} {PRESSURE_UNITS[dual_metric]}"
-                readings = [_transducer_metric(item, dual_metric) for item in trial_transducers]
-                if (experiment.config.pressure_acquisition == "larger_transducer"
-                        and None not in readings):
-                    outcome += f" · larger {max(readings):.4g} {PRESSURE_UNITS[dual_metric]}"
+                        outcome += f" · {transducer['label']} {value:.4g} {PRESSURE_UNITS[metric]}"
             elif metric in (t.get("pressure") or {}):
                 outcome += f" · {PRESSURE_LABELS[metric]} {t['pressure'][metric]:.4g} {PRESSURE_UNITS[metric]}"
+            if t.get("imported_from"):
+                outcome += " · imported"
             item = QListWidgetItem(f"#{t['number']}  {outcome}  ·  "
                                    + point_text(experiment.config, t["point"]))
             item.setData(Qt.ItemDataRole.UserRole, t["id"])
@@ -1599,10 +1565,9 @@ class OptimiserPane(Card):
         self.history.blockSignals(False)
         self.plot.clear()
         self.outcome_plot.clear()
-        self.outcome_plot.setVisible(bool(mapping or any(t.get("pressure") for t in completed)))
+        self.outcome_plot.setVisible(any(t.get("pressure") for t in completed))
         if experiment:
-            metric = experiment.config.pressure_metric
-            dual_metric = dual_pressure_metric(experiment.config)
+            metric = dual_metric = HISTORY_PRESSURE_METRIC
             dual_trials = [t for t in completed if _dual_transducers(t.get("pressure"))]
             if dual_trials:
                 self.outcome_plot.setLabel("left", PRESSURE_LABELS[dual_metric],

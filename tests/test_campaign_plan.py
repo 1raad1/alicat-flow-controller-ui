@@ -1,6 +1,5 @@
 """Campaign plan, convergence readout and the suggest() diagnostics behind it."""
 
-from dataclasses import replace
 import json
 import math
 import os
@@ -131,7 +130,7 @@ class MinimiseConvergenceTests(unittest.TestCase):
         self.assertNotIn("lowest lower bound elsewhere", check(result, "no_better_elsewhere")["text"])
 
     def test_trials_without_diagnostics_are_skipped(self):
-        old_style = [completed(50.0 + index, expected_improvement=.1, mapping_score=None)
+        old_style = [completed(50.0 + index, expected_improvement=.1)
                      for index in range(8)]
         result = self.assess(old_style)
         self.assertEqual(result["state"], "insufficient")
@@ -212,47 +211,15 @@ class MinimiseConvergenceTests(unittest.TestCase):
     def test_settings_are_validated(self):
         trials = passing()
         for kwargs in ({"min_improvement_ppm": 0}, {"min_improvement_ppm": 5000.5},
-                       {"min_improvement_ppm": float("nan")}, {"gain_fraction": 0},
-                       {"gain_fraction": 1.01}, {"consecutive": 0}, {"consecutive": 21},
-                       {"consecutive": 2.0}, {"consecutive": True}, {"min_tests": 3},
-                       {"min_tests": 501}, {"min_tests": 6.0}):
+                       {"min_improvement_ppm": float("nan")}, {"consecutive": 0},
+                       {"consecutive": 21}, {"consecutive": 2.0}, {"consecutive": True},
+                       {"min_tests": 3}, {"min_tests": 501}, {"min_tests": 6.0}):
             with self.subTest(**kwargs):
                 with self.assertRaises(ValueError):
                     assess_convergence(config(), trials, **kwargs)
-        result = assess_convergence(config(), trials, min_improvement_ppm=5000, gain_fraction=1,
+        result = assess_convergence(config(), trials, min_improvement_ppm=5000,
                                     consecutive=1, min_tests=4)
         self.assertEqual(result["state"], "converged")
-
-
-class MappingConvergenceTests(unittest.TestCase):
-    def setUp(self):
-        self.settings = config(objective_mode="map_no_pressure")
-
-    def trials(self, *scores):
-        return [completed(50.0) for _ in range(3)] + [completed(50.0, mapping_score=score)
-                                                       for score in scores]
-
-    def test_gain_and_minimum_tests_checks(self):
-        result = assess_convergence(self.settings, self.trials(.01, .02, .015), min_tests=6)
-        self.assertEqual(result["state"], "converged")
-        self.assertEqual([item["name"] for item in result["checks"]], ["gain", "min_tests"])
-        self.assertEqual(result["metric"], "mapping_score")
-        self.assertEqual(result["threshold"], .02)
-        self.assertEqual(result["warnings"], [])
-        result = assess_convergence(self.settings, self.trials(.01, .03, .015), min_tests=6)
-        self.assertEqual(result["state"], "not_converged")
-        self.assertEqual([item["name"] for item in result["checks"] if not item["passed"]], ["gain"])
-        self.assertIn("1%, 3%, 1.5%", result["detail"])
-        result = assess_convergence(self.settings, self.trials(.01, .02, .015), min_tests=7)
-        self.assertEqual([item["name"] for item in result["checks"] if not item["passed"]],
-                         ["min_tests"])
-        result = assess_convergence(self.settings, self.trials(.01, .03), min_tests=6,
-                                    gain_fraction=.05, consecutive=2)
-        self.assertEqual(result["state"], "not_converged")
-        self.assertFalse(check(result, "min_tests")["passed"])
-        result = assess_convergence(self.settings, self.trials(.01, .02), min_tests=5)
-        self.assertEqual(result["state"], "insufficient")
-        self.assertIn("2 of 3 model suggestions", result["headline"])
 
 
 class SuggestDiagnosticsTests(unittest.TestCase):
@@ -306,18 +273,17 @@ class ExperimentPlanTests(unittest.TestCase):
     def test_default_and_custom_plans_are_saved_and_reloaded(self):
         experiment = Experiment.create(self.path(), self.settings)
         expected = {"planned_tests": None, "min_tests": 15, "min_improvement_ppm": 1.0,
-                    "gain_fraction": .02, "consecutive": 3, "extensions": []}
+                    "consecutive": 3, "extensions": []}
         self.assertEqual(experiment.plan, expected)
         self.assertEqual(default_plan(self.settings), expected)
         stored = json.loads(self.path().read_text(encoding="utf-8"))
         self.assertEqual(stored["plan"], expected)
         experiment = Experiment.create(self.path("custom.fcbo.json"), self.settings, planned_tests=30,
-                                       min_tests=20, min_improvement_ppm=2.5, gain_fraction=.05,
-                                       consecutive=4)
+                                       min_tests=20, min_improvement_ppm=2.5, consecutive=4)
         reopened = Experiment.load(experiment.path)
         self.assertEqual(reopened.plan, {"planned_tests": 30, "min_tests": 20,
-                                         "min_improvement_ppm": 2.5, "gain_fraction": .05,
-                                         "consecutive": 4, "extensions": []})
+                                         "min_improvement_ppm": 2.5, "consecutive": 4,
+                                         "extensions": []})
         self.assertEqual(reopened.convergence()["state"], "initial_design")
 
     def test_invalid_plans_are_refused_at_creation(self):
@@ -325,7 +291,7 @@ class ExperimentPlanTests(unittest.TestCase):
                 ({"planned_tests": 3}, "from 4"), ({"planned_tests": 501}, "to 500"),
                 ({"planned_tests": True}, "whole number"), ({"planned_tests": 10}, "cannot be fewer"),
                 ({"min_tests": 3}, "Minimum completed tests"), ({"min_improvement_ppm": -1}, "above 0"),
-                ({"consecutive": 21}, "1 to 20"), ({"gain_fraction": 2}, "100%")):
+                ({"consecutive": 21}, "1 to 20")):
             with self.subTest(**kwargs):
                 with self.assertRaisesRegex(ValueError, message):
                     Experiment.create(self.path(), self.settings, **kwargs)
@@ -366,6 +332,30 @@ class ExperimentPlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"Planned completed tests \(14\) cannot be fewer than "
                                                 r"the minimum completed tests before convergence \(15\)"):
             validate_plan(dict(plan, planned_tests=14), self.settings)
+
+    def test_validate_plan_rejects_gain_fraction_as_an_unknown_field(self):
+        plan = dict(default_plan(self.settings), gain_fraction=.02)
+        with self.assertRaisesRegex(ValueError, "Unknown campaign plan field: gain_fraction"):
+            validate_plan(plan, self.settings)
+
+    def test_schema_five_file_with_legacy_keys_loads_and_is_upgraded_on_next_save(self):
+        Experiment.create(self.path(), self.settings, planned_tests=20)
+        data = json.loads(self.path().read_text(encoding="utf-8"))
+        data["schema"] = 5
+        data["plan"]["gain_fraction"] = .02
+        data["config"].update(objective_mode="map_no_pressure", pressure_metric="rms_pa",
+                              mapping_no_weight=.5, pressure_acquisition="ivr")
+        self.path().write_text(json.dumps(data), encoding="utf-8")
+        experiment = Experiment.load(self.path())
+        self.assertNotIn("gain_fraction", experiment.plan)
+        self.assertEqual(experiment.plan["planned_tests"], 20)
+        self.assertEqual(experiment.extend_plan(1), 21)
+        stored = json.loads(self.path().read_text(encoding="utf-8"))
+        self.assertEqual(stored["schema"], 6)
+        self.assertNotIn("gain_fraction", stored["plan"])
+        for key in ("objective_mode", "pressure_metric", "mapping_no_weight", "pressure_acquisition"):
+            self.assertNotIn(key, stored["config"])
+        self.assertEqual(Experiment.load(self.path()).planned_tests, 21)
 
     def test_extend_plan_records_each_extension(self):
         experiment = Experiment.create(self.path(), self.settings, planned_tests=4, min_tests=4)
@@ -442,10 +432,10 @@ class PlanControllerTests(unittest.TestCase):
 
     def test_create_passes_every_plan_setting(self):
         experiment = self.create(planned_tests=12, min_tests=6, min_improvement_ppm=3.0,
-                                 gain_fraction=.04, consecutive=5)
+                                 consecutive=5)
         self.assertEqual(experiment.plan, {"planned_tests": 12, "min_tests": 6,
-                                           "min_improvement_ppm": 3.0, "gain_fraction": .04,
-                                           "consecutive": 5, "extensions": []})
+                                           "min_improvement_ppm": 3.0, "consecutive": 5,
+                                           "extensions": []})
 
     def test_ask_stops_at_the_plan_while_repeats_and_extension_continue(self):
         experiment = self.create(planned_tests=4, min_tests=4)
@@ -538,7 +528,7 @@ class PlanControllerTests(unittest.TestCase):
             pane._new()
         self.assertEqual(Experiment.load(path).plan, {
             "planned_tests": 24, "min_tests": 12, "min_improvement_ppm": 2.5,
-            "gain_fraction": .02, "consecutive": 4, "extensions": []})
+            "consecutive": 4, "extensions": []})
 
 
 def fill_dialog(dialog):
@@ -560,9 +550,9 @@ class PlanDialogTests(unittest.TestCase):
         self.addCleanup(dialog.close)
         return dialog
 
-    def test_defaults_labels_and_mode_dependent_fields(self):
+    def test_defaults_and_labels(self):
         dialog = self.dialog()
-        expected = {"planned": "30", "min_tests": "15", "min_improvement": "1", "gain": "2",
+        expected = {"planned": "30", "min_tests": "15", "min_improvement": "1",
                     "consecutive": "3"}
         self.assertEqual({key: dialog.entries[key].text() for key in expected}, expected)
         self.assertEqual(dialog.entries["planned"].accessibleName(), "Planned completed tests (blank = no plan)")
@@ -570,18 +560,11 @@ class PlanDialogTests(unittest.TestCase):
                          "Minimum completed tests before convergence")
         self.assertEqual(dialog.entries["min_improvement"].accessibleName(),
                          "Smallest NO improvement that matters (ppm)")
-        self.assertEqual(dialog.entries["gain"].accessibleName(), "Mapping convergence threshold (%)")
         self.assertEqual(dialog.entries["consecutive"].accessibleName(),
                          "Consecutive suggestions meeting the criteria")
         self.assertIn("3 to 5 is recommended", dialog.entries["consecutive"].toolTip())
         self.assertTrue(dialog.entries["min_improvement"].isEnabled())
-        self.assertFalse(dialog.entries["gain"].isEnabled())
-        dialog.objective_mode.setCurrentIndex(dialog.objective_mode.findData("map_no_pressure"))
-        self.assertFalse(dialog.entries["min_improvement"].isEnabled())
-        self.assertTrue(dialog.entries["gain"].isEnabled())
-        mapped = self.dialog(replace(config(), objective_mode="map_no_pressure"))
-        self.assertTrue(mapped.entries["gain"].isEnabled())
-        self.assertFalse(mapped.entries["min_improvement"].isEnabled())
+        self.assertNotIn("gain", dialog.entries)
 
     def test_plan_defaults_follow_searched_variables_until_edited(self):
         dialog = self.dialog()
@@ -605,14 +588,13 @@ class PlanDialogTests(unittest.TestCase):
         dialog.accept()
         self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
         self.assertEqual((dialog.planned_tests, dialog.min_tests, dialog.min_improvement_ppm,
-                          dialog.gain_fraction, dialog.consecutive), (None, 15, 1.0, .02, 3))
+                          dialog.consecutive), (None, 15, 1.0, 3))
         for key, text, message in (
                 ("planned", "3", "Planned completed tests must be a whole number from 4"),
                 ("planned", "10", "cannot be fewer than the minimum completed tests"),
                 ("planned", "20.5", "Planned completed tests must be a whole number."),
                 ("min_tests", "2", "Minimum completed tests before convergence must be a whole number from 4"),
                 ("min_improvement", "0", "Smallest NO improvement that matters must be above 0"),
-                ("gain", "150", "Mapping convergence threshold must be above 0%"),
                 ("consecutive", "2.5", "Consecutive suggestions meeting the criteria must be a whole number."),
                 ("consecutive", "25", "from 1 to 20")):
             with self.subTest(key=key, text=text):

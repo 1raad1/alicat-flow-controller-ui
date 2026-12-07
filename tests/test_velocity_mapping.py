@@ -1,4 +1,4 @@
-"""Bulk-velocity search variable and larger-transducer pressure mapping."""
+"""Bulk-velocity search variable, and a search that ignores pressure."""
 
 from copy import deepcopy
 import csv
@@ -12,13 +12,11 @@ import numpy as np
 
 from flow_controller.core.optimisation import Experiment, MeasurementWindow, SCHEMA
 from flow_controller.domain import combustion
-from flow_controller.domain.bayesian import (
-    SearchConfig, _fit_mapping_models, integrated_variance_reduction, predict_mapping, suggest,
-)
+from flow_controller.domain.bayesian import SearchConfig, suggest
 from flow_controller.domain.rql import power_for_stage1_velocity, stage1_bulk_velocity
 from tests import test_qt_optimiser as qt_base
 from tests.test_pressure_integration import dual_pressure_for
-from tests.test_pressure_mapping import response_data
+from tests.test_pressure_mapping import dual_response_data, response_data, without_pressure
 
 
 DIAMETER_MM = 25.0
@@ -35,25 +33,11 @@ def velocity_config(**changes):
     return SearchConfig(**values)
 
 
-def larger_config(**changes):
+def power_config(**changes):
     values = dict(power_kw=10, bounds=BOUNDS[:3], initial_points=4, window_seconds=5,
-                  candidate_pool_size=128, objective_mode="map_no_pressure",
-                  pressure_metric="rms_pa", pressure_acquisition="larger_transducer")
+                  candidate_pool_size=128)
     values.update(changes)
     return SearchConfig(**values)
-
-
-def larger_response_data():
-    """Transducer 2 is the larger reading on even trials, transducer 1 on odd ones."""
-    data = response_data()
-    for index, item in enumerate(data):
-        base = item["pressure"]["rms_pa"]
-        first, second = (base, base * 1.5) if index % 2 == 0 else (base * 1.4, base)
-        item["pressure"] = {"transducers": [
-            {"id": "pressure_1", "metrics": {"rms_pa": first, "dominant_amplitude_pa": 1.0}},
-            {"id": "pressure_2", "metrics": {"rms_pa": second, "dominant_amplitude_pa": 1.0}},
-        ]}
-    return data
 
 
 class BulkVelocityThroughputTests(unittest.TestCase):
@@ -110,17 +94,16 @@ class BulkVelocityThroughputTests(unittest.TestCase):
                         {"inlet_area_mm2": float("nan")}, {"inlet_area_mm2": 1e9},
                         {"throughput": "mass_flow"}, {"bounds": BOUNDS[:3]},
                         {"bounds": BOUNDS[:3] + ((9, 4),)}, {"bounds": BOUNDS[:3] + ((0, 4),)},
-                        {"optimise_power": True, "bounds": BOUNDS + ((8, 12),)},
-                        {"pressure_acquisition": "smaller_transducer"}):
+                        {"optimise_power": True, "bounds": BOUNDS + ((8, 12),)}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 velocity_config(**changes)
         legacy = settings.to_dict()
-        for key in ("throughput", "inlet_area_mm2", "pressure_acquisition"):
+        for key in ("throughput", "inlet_area_mm2"):
             legacy.pop(key)
         legacy["bounds"] = legacy["bounds"][:3]
         legacy["initial_points"] = 4
         older = SearchConfig(**legacy)
-        self.assertEqual((older.throughput, older.pressure_acquisition), ("power", "mean_of_transducers"))
+        self.assertEqual(older.throughput, "power")
         self.assertEqual(older.values(POINT[:3])["power_kw"], 10)
 
     def test_suggestions_stay_inside_velocity_limits_and_flow_ceilings(self):
@@ -185,75 +168,35 @@ class BulkVelocityThroughputTests(unittest.TestCase):
             validate_window(saved, tighter)
 
 
-class LargerTransducerMappingTests(unittest.TestCase):
-    def test_each_transducer_and_the_larger_are_modelled(self):
-        settings, data = larger_config(), larger_response_data()
-        points = [item["point"] for item in data]
-        result = predict_mapping(settings, data, points)
-        self.assertEqual(set(result), {
-            f"{name}_{suffix}" for name in ("no", "pressure_1", "pressure_2", "pressure_larger")
-            for suffix in ("mean", "sd")})
-        models = _fit_mapping_models(settings, data, seed=0)
-        self.assertEqual(len(models), 4)
-        expected = [max(m["metrics"]["rms_pa"] for m in item["pressure"]["transducers"])
-                    for item in data]
-        _gp, centre, scale = models[3]
-        np.testing.assert_allclose(models[3][0].y_train_ * scale + centre, expected)
-        self.assertEqual(predict_mapping(settings, data, []), {key: [] for key in result})
+class SearchIgnoresPressureTests(unittest.TestCase):
+    def test_pressure_results_do_not_change_the_suggestion(self):
+        settings = power_config()
+        for name, data in (("one transducer", response_data()), ("two transducers", dual_response_data())):
+            self.assertGreaterEqual(len(data), settings.initial_points)
+            plain = suggest(settings, without_pressure(data), seed=3)
+            with self.subTest(pressure=name):
+                self.assertEqual(plain["algorithm_version"], "fcbo-matern52-nei-v1")
+                self.assertEqual(suggest(settings, data, seed=3), plain)
+                partial = deepcopy(data)
+                for item in partial[::2]:
+                    item.pop("pressure")
+                self.assertEqual(suggest(settings, partial, seed=3), plain)
 
-    def test_only_the_larger_reading_drives_the_next_test(self):
-        settings, data = larger_config(), larger_response_data()
-        answer = suggest(settings, data, seed=7)
-        self.assertEqual(answer["pressure_acquisition"], "larger_transducer")
-        self.assertEqual(answer["pressure_metric"], "rms_pa")
-        self.assertIn("larger-pressure", answer["method"])
-        self.assertAlmostEqual(answer["mapping_score"], .5 * answer["mapping_no_score"]
-                               + .5 * answer["mapping_pressure_larger_score"])
-        self.assertEqual(answer["mapping_pressure_score"], answer["mapping_pressure_larger_score"])
-        self.assertEqual(answer["predicted_pressure_pa"], answer["predicted_pressure_larger_pa"])
-        for key in ("predicted_pressure_1_pa", "predicted_pressure_2_pa",
-                    "pressure_1_model", "pressure_2_model", "pressure_larger_model"):
-            self.assertIn(key, answer)
-        # Lowering the smaller reading leaves the larger, and so the choice, alone.
-        quieter = deepcopy(data)
-        quieter[0]["pressure"]["transducers"][0]["metrics"]["rms_pa"] *= .5
-        unchanged = suggest(settings, quieter, seed=7)
-        self.assertEqual(unchanged["point"], answer["point"])
-        self.assertAlmostEqual(unchanged["mapping_score"], answer["mapping_score"])
-        self.assertNotEqual(unchanged["predicted_pressure_1_pa"], answer["predicted_pressure_1_pa"])
-        # Changing the larger reading changes the model the search uses.
+    def test_changing_a_pressure_reading_leaves_the_suggestion_alone(self):
+        settings = power_config()
+        data = response_data()
+        answer = suggest(settings, data, seed=3)
         louder = deepcopy(data)
         for index, item in enumerate(louder):
-            item["pressure"]["transducers"][index % 2 == 0]["metrics"]["rms_pa"] *= 1 + index % 3
-        changed = suggest(settings, louder, seed=7)
-        self.assertNotAlmostEqual(changed["mapping_score"], answer["mapping_score"], places=5)
-        self.assertNotEqual(changed["training_data_sha256"], answer["training_data_sha256"])
+            item["pressure"]["rms_pa"] *= 1 + 3 * (index % 4)
+        self.assertEqual(suggest(settings, louder, seed=3), answer)
 
-    def test_larger_score_is_the_variance_reduction_of_the_larger_model(self):
-        from scipy.stats import qmc
-        settings, data = larger_config(), larger_response_data()
-        answer = suggest(settings, data, seed=7)
-        model = _fit_mapping_models(settings, data, seed=7)[3][0]
-        pool = qmc.Sobol(3, scramble=True, seed=7).random_base2(7)
-        bounds = np.asarray(settings.bounds)
-        candidate = (np.asarray(answer["point"]) - bounds[:, 0]) / (bounds[:, 1] - bounds[:, 0])
-        score, _mean, _sd = integrated_variance_reduction(model, pool[:256], candidate[None, :])
-        self.assertAlmostEqual(float(score[0]), answer["mapping_pressure_larger_score"])
-
-    def test_metric_is_required_on_both_transducers(self):
-        settings, data = larger_config(), larger_response_data()
-        data[0]["pressure"]["transducers"][1]["metrics"].pop("rms_pa")
-        with self.assertRaisesRegex(ValueError, "rms_pa for each transducer"):
-            suggest(settings, data)
-
-    def test_equal_share_campaigns_are_unchanged(self):
-        data = larger_response_data()
-        settings = larger_config(pressure_acquisition="mean_of_transducers")
-        answer = suggest(settings, data, seed=7)
-        self.assertEqual(answer["pressure_metric"], "dominant_amplitude_pa")
-        self.assertNotIn("pressure_acquisition", answer)
-        self.assertNotIn("predicted_pressure_larger_pa", answer)
-        self.assertEqual(len(_fit_mapping_models(settings, data, seed=0)), 3)
+    def test_removed_search_settings_are_rejected(self):
+        with self.assertRaises(TypeError):
+            SearchConfig(power_kw=10, bounds=BOUNDS[:3], objective_mode="minimise_no")
+        for name in ("pressure_metric", "mapping_" + "no_weight", "pressure_" + "acquisition"):
+            with self.subTest(name=name), self.assertRaises(TypeError):
+                SearchConfig(power_kw=10, bounds=BOUNDS[:3], **{name: "rms_pa"})
 
 
 class QtVelocityMappingTests(unittest.TestCase):
@@ -269,7 +212,7 @@ class QtVelocityMappingTests(unittest.TestCase):
         return dialog
 
     def test_dialog_sets_velocity_limits_and_makes_power_a_result(self):
-        dialog = self.dialog(inlet_area_mm2=AREA_MM2, dual_pressure=True)
+        dialog = self.dialog(inlet_area_mm2=AREA_MM2)
         velocity, pair, _ = dialog.optional["bulk_velocity"]
         power = dialog.optional["power_kw"][0]
         self.assertFalse(dialog.entries["inlet_area"].isEnabled())
@@ -284,9 +227,6 @@ class QtVelocityMappingTests(unittest.TestCase):
         for entries, values in zip(dialog.bounds + [pair], ((15, 65), (1.05, 1.6), (.5, .85), (4, 9))):
             for entry, value in zip(entries, values):
                 entry.setText(str(value))
-        dialog.objective_mode.setCurrentIndex(dialog.objective_mode.findData("map_no_pressure"))
-        self.assertTrue(dialog.pressure_metric.isEnabled())
-        self.assertEqual(dialog.pressure_metric.currentData(), "rms_pa")
         dialog.approved.setChecked(True)
         dialog.entries["inlet_area"].setText("")
         dialog.accept()
@@ -298,8 +238,6 @@ class QtVelocityMappingTests(unittest.TestCase):
         self.assertEqual(config.throughput, "bulk_velocity")
         self.assertEqual(config.bounds, BOUNDS)
         self.assertEqual(config.inlet_area_mm2, AREA_MM2)
-        self.assertEqual((config.pressure_metric, config.pressure_acquisition),
-                         ("rms_pa", "larger_transducer"))
         again = self.dialog(config)
         again.approved.setChecked(True)
         again.accept()
@@ -307,14 +245,6 @@ class QtVelocityMappingTests(unittest.TestCase):
         velocity.setChecked(False)
         self.assertTrue(power.isEnabled())
         self.assertEqual(dialog.entries["initial"].text(), "4")
-
-    def test_equal_share_choice_keeps_the_spectral_amplitude_rule(self):
-        dialog = self.dialog(dual_pressure=True)
-        dialog.objective_mode.setCurrentIndex(dialog.objective_mode.findData("map_no_pressure"))
-        dialog.pressure_acquisition.setCurrentIndex(
-            dialog.pressure_acquisition.findData("mean_of_transducers"))
-        self.assertFalse(dialog.pressure_metric.isEnabled())
-        self.assertEqual(dialog.pressure_metric.currentData(), "dominant_amplitude_pa")
 
     def test_velocity_campaign_runs_through_the_controller_window(self):
         from flow_controller.ui.qt_optimiser import point_text
@@ -340,8 +270,7 @@ class QtVelocityMappingTests(unittest.TestCase):
 
     def test_maps_show_larger_transducer_and_calculated_power(self):
         from flow_controller.ui.qt_optimiser import MappingWorker, OptimiserPane
-        settings = velocity_config(objective_mode="map_no_pressure",
-                                   pressure_acquisition="larger_transducer")
+        settings = velocity_config()
         self.controller.create(Path(self.directory.name) / "maps.fcbo.json", settings)
         pane = OptimiserPane(self.controller)
         self.addCleanup(pane.close)
@@ -360,7 +289,7 @@ class QtVelocityMappingTests(unittest.TestCase):
                        for suffix in ("mean", "sd")}
         worker = MappingWorker(settings, [], points, context)
         from unittest.mock import patch
-        with patch("flow_controller.domain.bayesian.predict_mapping", return_value=predictions):
+        with patch("flow_controller.domain.response_maps.predict_maps", return_value=predictions):
             result, _context = worker._compute()
         worker._release()
         np.testing.assert_allclose(
@@ -378,10 +307,10 @@ class QtVelocityMappingTests(unittest.TestCase):
         np.testing.assert_allclose(pane.map_images[4].image, power_image)
         self.assertIn("calculated", pane.map_plots[4].getPlotItem().titleLabel.text)
 
-    def test_history_reports_each_rms_and_the_larger(self):
+    def test_history_reports_each_rms_without_a_larger_reading(self):
         from flow_controller.ui.qt_optimiser import OptimiserPane
-        settings = larger_config()
-        self.controller.create(Path(self.directory.name) / "larger.fcbo.json", settings)
+        settings = power_config()
+        self.controller.create(Path(self.directory.name) / "pressure.fcbo.json", settings)
         self.controller.experiment.add_trial({"point": POINT[:3], "method": "test"})
         self.targets = settings.targets(POINT[:3])
         self.publish(0)
@@ -392,20 +321,22 @@ class QtVelocityMappingTests(unittest.TestCase):
         experiment = self.controller.experiment
         experiment.attach_pressure(dual_pressure_for(experiment))
         experiment.complete(100, 10)
-        self.assertIn("rms_pa per transducer", experiment.data["objective"])
+        self.assertEqual(experiment.data["objective"],
+                         "dry NO ppm corrected to fixed O2; not total NOx")
         pane = OptimiserPane(self.controller)
         self.addCleanup(pane.close)
         text = pane.history.item(0).text()
-        for fragment in ("Combustor 2 Pa", "Plenum 4 Pa", "larger 4 Pa"):
+        for fragment in ("Combustor 2 Pa", "Plenum 4 Pa"):
             self.assertIn(fragment, text)
-        self.assertIn("search on the larger transducer", pane.summary.text())
-        destination = Path(self.directory.name) / "larger.csv"
+        self.assertNotIn("larger", text)
+        self.assertNotIn("larger", pane.summary.text())
+        destination = Path(self.directory.name) / "pressure.csv"
         experiment.export_csv(destination)
         with destination.open(encoding="utf-8-sig", newline="") as handle:
             row = next(csv.DictReader(handle))
-        self.assertEqual((float(row["pressure_1_rms_pa"]), float(row["pressure_2_rms_pa"]),
-                          float(row["pressure_larger_pa"])), (2, 4, 4))
-        self.assertEqual(row["pressure_acquisition"], "larger_transducer")
+        self.assertEqual((float(row["pressure_1_rms_pa"]), float(row["pressure_2_rms_pa"])), (2, 4))
+        for column in ("pressure_larger_pa", "suggested_pressure_pa", "pressure_metric"):
+            self.assertNotIn(column, row)
 
 
 if __name__ == "__main__":

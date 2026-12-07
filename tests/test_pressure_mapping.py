@@ -1,24 +1,23 @@
-"""Pure numerical tests for joint NO/pressure response mapping."""
+"""Pure numerical tests for the NO and pressure maps fitted after the fact."""
 
 from copy import deepcopy
-import json
-from pathlib import Path
-import tempfile
 import unittest
 
 import numpy as np
 
-from flow_controller.domain.bayesian import (
-    SearchConfig, _fit_mapping_models, integrated_variance_reduction,
-    predict_mapping, suggest,
-)
-from flow_controller.core.optimisation import Experiment
+from flow_controller.domain.bayesian import SearchConfig
+from flow_controller.domain.response_maps import PRESSURE_METRICS, predict_maps, pressure_values
+
+
+NO_KEYS = {"no_mean", "no_sd"}
+ONE_KEYS = NO_KEYS | {"pressure_mean", "pressure_sd"}
+TWO_KEYS = NO_KEYS | {f"{name}_{suffix}" for name in ("pressure_1", "pressure_2", "pressure_larger")
+                      for suffix in ("mean", "sd")}
 
 
 def config(**changes):
     values = dict(power_kw=10, bounds=((.15, .65), (1.05, 1.6), (.5, .85)),
-                  initial_points=4, window_seconds=5, candidate_pool_size=128,
-                  objective_mode="map_no_pressure")
+                  initial_points=4, window_seconds=5, candidate_pool_size=128)
     values.update(changes)
     return SearchConfig(**values)
 
@@ -31,9 +30,9 @@ def trial(point, no=40, pressure=5):
                          "dominant_amplitude_pa": pressure * .8}}
 
 
-def response_data():
+def response_data(count_exponent=3):
     from scipy.stats import qmc
-    unit = qmc.Sobol(3, scramble=True, seed=81).random_base2(4)
+    unit = qmc.Sobol(3, scramble=True, seed=81).random_base2(count_exponent)
     points = np.asarray([.15, 1.05, .5]) + unit * np.asarray([.5, .55, .35])
     return [trial(point, 40 + 15 * np.sin(5 * x[0]), 5 + 3 * np.cos(5 * x[1]))
             for point, x in zip(points, unit)]
@@ -42,179 +41,185 @@ def response_data():
 def dual_response_data():
     data = response_data()
     for index, item in enumerate(data):
-        amplitude = item["pressure"]["dominant_amplitude_pa"]
+        rms = item["pressure"]["rms_pa"]
         item["pressure"] = {"transducers": [
-            {"id": "pressure_1", "metrics": {"dominant_amplitude_pa": amplitude}},
-            {"id": "pressure_2", "metrics": {"dominant_amplitude_pa": amplitude * (1.2 + .02 * index)}},
+            {"id": "pressure_1", "metrics": {"rms_pa": rms, "peak_abs_pa": rms * 2}},
+            {"id": "pressure_2", "metrics": {"rms_pa": rms * (1.2 + .1 * (index % 3)),
+                                             "peak_abs_pa": rms * 2.5}},
         ]}
     return data
 
 
-class PressureMappingTests(unittest.TestCase):
-    def test_schema_three_flat_campaign_still_loads(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "campaign.json"
-            Experiment.create(path, config())
-            payload = json.loads(path.read_text(encoding="utf-8"))
-            payload["schema"] = 3
-            path.write_text(json.dumps(payload), encoding="utf-8")
-            loaded = Experiment.load(path)
-            self.assertEqual(loaded.data["schema"], 3)
-    def test_dual_mapping_fits_each_peak_amplitude_independently(self):
-        settings = config(pressure_metric="rms_pa")
+def without_pressure(data):
+    data = deepcopy(data)
+    for item in data:
+        item.pop("pressure")
+    return data
+
+
+def points_of(data):
+    return [item["point"] for item in data]
+
+
+class PressureValuesTests(unittest.TestCase):
+    def test_one_transducer_gives_a_vector(self):
+        data = response_data()
+        for metric in PRESSURE_METRICS:
+            with self.subTest(metric=metric):
+                values = pressure_values(metric, data)
+                self.assertEqual(values.shape, (len(data),))
+                np.testing.assert_allclose(values, [item["pressure"][metric] for item in data])
+
+    def test_two_transducers_give_a_matrix_in_transducer_order(self):
         data = dual_response_data()
-        result = predict_mapping(settings, data, [item["point"] for item in data])
-        self.assertEqual(set(result), {"no_mean", "no_sd", "pressure_1_mean", "pressure_1_sd",
-                                      "pressure_2_mean", "pressure_2_sd"})
-        answer = suggest(settings, data, seed=7)
-        self.assertEqual(answer["pressure_metric"], "dominant_amplitude_pa")
-        self.assertAlmostEqual(answer["mapping_score"], .5 * answer["mapping_no_score"]
-                               + .25 * answer["mapping_pressure_1_score"]
-                               + .25 * answer["mapping_pressure_2_score"])
-        for key in ("predicted_pressure_1_pa", "pressure_1_latent_sd_pa",
-                    "predicted_pressure_2_pa", "pressure_2_latent_sd_pa",
-                    "pressure_1_model", "pressure_2_model"):
-            self.assertIn(key, answer)
-        changed = deepcopy(data)
-        changed[0]["pressure"]["transducers"][0]["metrics"]["dominant_amplitude_pa"] += 3
-        updated = predict_mapping(settings, changed, [item["point"] for item in data])
-        np.testing.assert_allclose(updated["pressure_2_mean"], result["pressure_2_mean"])
-        self.assertFalse(np.allclose(updated["pressure_1_mean"], result["pressure_1_mean"]))
-    def test_legacy_config_and_new_config_roundtrip(self):
-        values = config().to_dict()
-        for key in ("objective_mode", "pressure_metric", "mapping_no_weight"):
-            values.pop(key)
-        legacy = SearchConfig(**values)
-        self.assertEqual(legacy.objective_mode, "minimise_no")
-        self.assertEqual(SearchConfig(**json.loads(json.dumps(legacy.to_dict()))), legacy)
-        settings = config(pressure_metric="peak_abs_pa", mapping_no_weight=.3)
-        self.assertEqual(SearchConfig(**json.loads(json.dumps(settings.to_dict()))), settings)
+        values = pressure_values("rms_pa", data)
+        self.assertEqual(values.shape, (len(data), 2))
+        expected = [[m["metrics"]["rms_pa"] for m in item["pressure"]["transducers"]] for item in data]
+        np.testing.assert_allclose(values, expected)
+        self.assertTrue(np.all(values[:, 1] > values[:, 0]))
 
-    def test_invalid_mapping_configuration(self):
-        for changes in ({"objective_mode": "minimise_pressure"},
-                        {"pressure_metric": "unknown"},
-                        *({"mapping_no_weight": value} for value in
-                          (0, 1, -.1, 1.1, True, None, float("nan"), float("inf")))):
-            with self.subTest(changes=changes), self.assertRaises(ValueError):
-                config(**changes)
+    def test_invalid_summaries_are_rejected(self):
+        data = response_data()
+        with self.assertRaises(ValueError):
+            pressure_values("mean_pa", data)
+        missing = deepcopy(data)
+        missing[2]["pressure"].pop("peak_abs_pa")
+        with self.assertRaisesRegex(ValueError, "peak_abs_pa"):
+            pressure_values("peak_abs_pa", missing)
+        negative = deepcopy(data)
+        negative[1]["pressure"]["rms_pa"] = -.1
+        with self.assertRaisesRegex(ValueError, "nonnegative"):
+            pressure_values("rms_pa", negative)
+        mixed = dual_response_data()
+        mixed[3] = data[3]
+        with self.assertRaisesRegex(ValueError, "mix"):
+            pressure_values("rms_pa", mixed)
+        swapped = dual_response_data()
+        swapped[0]["pressure"]["transducers"].reverse()
+        with self.assertRaises(ValueError):
+            pressure_values("rms_pa", swapped)
+        lacking = dual_response_data()
+        lacking[0]["pressure"]["transducers"][1]["metrics"].pop("rms_pa")
+        with self.assertRaisesRegex(ValueError, "rms_pa for each transducer"):
+            pressure_values("rms_pa", lacking)
 
-    def test_completed_pressure_required_even_during_initial_design(self):
-        for pressure in (None, {}, {"rms_pa": -1}, {"rms_pa": float("nan")},
-                         {"rms_pa": float("inf")}, {"rms_pa": True}):
-            item = trial([.3, 1.2, .7])
-            item["pressure"] = pressure
-            with self.subTest(pressure=pressure), self.assertRaises(ValueError):
-                suggest(config(), [item])
-        item["status"] = "invalid"
-        self.assertIn("initial", suggest(config(), [item])["method"])
-        item = trial([.3, 1.2, .7], pressure=0)
-        self.assertIn("initial", suggest(config(), [item])["method"])
 
-    def test_mapping_has_no_no_centred_candidates_and_auditable_scores(self):
+class PredictMapsTests(unittest.TestCase):
+    def test_no_map_alone_when_no_test_has_pressure(self):
+        data = without_pressure(response_data())
+        points = points_of(data)[:5]
+        result = predict_maps(config(), data, points)
+        self.assertEqual(set(result), NO_KEYS)
+        for key, values in result.items():
+            self.assertEqual(len(values), len(points), key)
+            self.assertTrue(np.all(np.isfinite(values)), key)
+        self.assertTrue(np.all(np.asarray(result["no_sd"]) >= 0))
+
+    def test_one_transducer_adds_a_pressure_map_that_follows_the_data(self):
+        data = response_data()
+        result = predict_maps(config(), data, points_of(data))
+        self.assertEqual(set(result), ONE_KEYS)
+        measured = [item["pressure"]["rms_pa"] for item in data]
+        np.testing.assert_allclose(
+            result["pressure_mean"], measured, atol=.75,
+            err_msg="pressure map should pass within 0.75 Pa of smooth measured values (range 2 to 8 Pa)")
+        self.assertTrue(np.all(np.asarray(result["pressure_sd"]) >= 0))
+        self.assertTrue(np.all(np.isfinite(result["pressure_mean"])))
+
+    def test_two_transducers_add_each_reading_and_the_larger(self):
+        data = dual_response_data()
+        result = predict_maps(config(), data, points_of(data)[:4])
+        self.assertEqual(set(result), TWO_KEYS)
+        for key, values in result.items():
+            self.assertEqual(len(values), 4, key)
+            self.assertTrue(np.all(np.isfinite(values)), key)
+
+    def test_larger_map_models_the_larger_reading(self):
+        data = dual_response_data()
+        larger = pressure_values("rms_pa", data).max(axis=1)
+        result = predict_maps(config(), data, points_of(data))
+        np.testing.assert_allclose(
+            result["pressure_larger_mean"], larger, atol=1.0,
+            err_msg="the larger-transducer map should follow the larger of the two measured readings")
+
+    def test_pressure_maps_need_the_initial_design_count_with_pressure(self):
+        settings = config()
+        data = without_pressure(response_data())
+        originals = response_data()
+        points = points_of(data)[:3]
+        for index in range(settings.initial_points - 1):
+            data[index]["pressure"] = originals[index]["pressure"]
+        self.assertEqual(set(predict_maps(settings, data, points)), NO_KEYS)
+        data[settings.initial_points - 1]["pressure"] = originals[settings.initial_points - 1]["pressure"]
+        self.assertEqual(set(predict_maps(settings, data, points)), ONE_KEYS)
+
+    def test_no_map_does_not_depend_on_pressure(self):
+        data = response_data()
+        points = points_of(data)
+        with_pressure = predict_maps(config(), data, points)
+        plain = predict_maps(config(), without_pressure(data), points)
+        for key in ("no_mean", "no_sd"):
+            np.testing.assert_allclose(with_pressure[key], plain[key], rtol=1e-10, atol=1e-10)
+        partial = deepcopy(data)
+        partial[0].pop("pressure")
+        np.testing.assert_allclose(predict_maps(config(), partial, points)["no_mean"],
+                                   plain["no_mean"], rtol=1e-10, atol=1e-10)
+
+    def test_inputs_are_validated(self):
         settings = config()
         data = response_data()
-        answer = suggest(settings, data, seed=7)
-        self.assertEqual(answer["candidate_pool_generated"], answer["sobol_candidate_count"])
-        self.assertNotIn("expected_improvement", answer)
-        self.assertIn("variance reduction", answer["method"])
-        self.assertLessEqual(answer["mapping_reference_count"], 256)
-        self.assertAlmostEqual(answer["mapping_score"],
-                               .5 * (answer["mapping_no_score"] + answer["mapping_pressure_score"]))
-        self.assertEqual(answer["pressure_model"]["response_units"], "Pa")
-        self.assertEqual(answer["no_model"]["response_units"], "ppm")
-        changed = deepcopy(data)
-        changed[0]["pressure"]["peak_abs_pa"] += 1
-        self.assertNotEqual(answer["training_data_sha256"],
-                            suggest(settings, changed, seed=7)["training_data_sha256"])
-        self.assertNotEqual(answer["training_data_sha256"], suggest(
-            config(pressure_metric="peak_abs_pa"), data, seed=7)["training_data_sha256"])
+        with self.assertRaisesRegex(ValueError, "initial design"):
+            predict_maps(settings, data[:settings.initial_points - 1], [[.3, 1.2, .7]])
+        incomplete = deepcopy(data)
+        for item in incomplete[:len(data) - settings.initial_points + 1]:
+            item["status"] = "invalid"
+        with self.assertRaisesRegex(ValueError, "initial design"):
+            predict_maps(settings, incomplete, [[.3, 1.2, .7]])
+        for point in ([.3, 1.2], [.9, 1.2, .7], [float("nan"), 1.2, .7]):
+            with self.subTest(point=point), self.assertRaises(ValueError):
+                predict_maps(settings, data, [point])
+        self.assertEqual(predict_maps(settings, data, []),
+                         {"no_mean": [], "no_sd": [], "pressure_mean": [], "pressure_sd": []})
+        self.assertEqual(predict_maps(settings, without_pressure(data), []),
+                         {"no_mean": [], "no_sd": []})
 
-    def test_response_models_are_independent_and_both_data_affect_acquisition(self):
-        settings = config()
+    def test_metric_changes_the_pressure_map_but_not_the_no_map(self):
         data = response_data()
-        points = [item["point"] for item in data]
-        original = predict_mapping(settings, data, points)
-        answer = suggest(settings, data, seed=17)
-        for response, other in (("no", "pressure"), ("pressure", "no")):
-            changed = deepcopy(data)
-            for index, item in enumerate(changed):
-                if response == "no":
-                    item["result"]["corrected_no"] = 20 + 10 * (index % 3)
-                else:
-                    item["pressure"]["rms_pa"] = 2 + (index % 3)
-            predictions = predict_mapping(settings, changed, points)
-            np.testing.assert_allclose(predictions[other + "_mean"], original[other + "_mean"])
-            self.assertFalse(np.allclose(predictions[response + "_mean"], original[response + "_mean"]))
-            updated = suggest(settings, changed, seed=17)
-            self.assertNotAlmostEqual(answer["mapping_score"], updated["mapping_score"], places=5)
-            self.assertNotEqual(answer["point"], updated["point"])
+        for index, item in enumerate(data):
+            item["pressure"]["peak_abs_pa"] = 20 - 2 * item["pressure"]["rms_pa"] + .3 * index
+        points = points_of(data)
+        rms = predict_maps(config(), data, points, "rms_pa")
+        peak = predict_maps(config(), data, points, "peak_abs_pa")
+        self.assertEqual(set(peak), ONE_KEYS)
+        self.assertFalse(np.allclose(rms["pressure_mean"], peak["pressure_mean"], rtol=.05))
+        np.testing.assert_allclose(rms["no_mean"], peak["no_mean"], rtol=1e-10, atol=1e-10)
+        np.testing.assert_allclose(rms["no_sd"], peak["no_sd"], rtol=1e-10, atol=1e-10)
+        with self.assertRaises(ValueError):
+            predict_maps(config(), data, points, "unknown")
 
-    def test_pressure_rescaling_preserves_acquisition(self):
-        settings = config()
+    def test_pressure_units_rescale_the_map(self):
         data = response_data()
-        original = suggest(settings, data, seed=11)
+        points = points_of(data)[:5]
+        original = predict_maps(config(), data, points)
         for multiplier in (.001, 1000):
             changed = deepcopy(data)
             for item in changed:
                 item["pressure"]["rms_pa"] *= multiplier
-            answer = suggest(settings, changed, seed=11)
-            self.assertEqual(original["point"], answer["point"])
-            self.assertAlmostEqual(original["mapping_score"], answer["mapping_score"], places=5)
-            self.assertAlmostEqual(original["predicted_pressure_pa"],
-                                   answer["predicted_pressure_pa"] / multiplier, places=4)
+            result = predict_maps(config(), changed, points)
+            with self.subTest(multiplier=multiplier):
+                np.testing.assert_allclose(result["pressure_mean"],
+                                           np.asarray(original["pressure_mean"]) * multiplier, rtol=1e-4)
+                np.testing.assert_allclose(result["pressure_sd"],
+                                           np.asarray(original["pressure_sd"]) * multiplier, rtol=1e-4)
+                np.testing.assert_allclose(result["no_mean"], original["no_mean"], rtol=1e-10)
 
-    def test_constant_duplicate_data_are_finite_and_reproducible(self):
-        settings = config()
-        data = [trial([.3, 1.2, .7], pressure=0) for _ in range(4)]
-        answer = suggest(settings, data, seed=5)
-        self.assertEqual(answer, suggest(settings, data, seed=5))
-        for key in ("predicted_no", "latent_sd", "predicted_pressure_pa",
-                    "pressure_latent_sd_pa", "mapping_score"):
-            self.assertTrue(np.isfinite(answer[key]))
-        self.assertGreaterEqual(answer["mapping_score"], 0)
-
-    def test_mapping_respects_flow_ceilings(self):
-        settings = config()
+    def test_constant_pressure_gives_finite_maps(self):
         data = response_data()
-        ceiling = settings.targets([.4, 1.3, .7])["rich_air"]
-        answer = suggest(settings, data, {"rich_air": ceiling}, seed=5)
-        self.assertLessEqual(settings.targets(answer["point"])["rich_air"], ceiling)
-        with self.assertRaisesRegex(ValueError, "No candidate"):
-            suggest(settings, data, {"rich_air": 0})
-
-    def test_slice_predictions_validate_initial_count_points_and_pressure(self):
-        settings = config()
-        data = response_data()
-        with self.assertRaisesRegex(ValueError, "initial design"):
-            predict_mapping(settings, data[:3], [[.3, 1.2, .7]])
-        for point in ([.3, 1.2], [.9, 1.2, .7], [float("nan"), 1.2, .7]):
-            with self.assertRaises(ValueError):
-                predict_mapping(settings, data, [point])
-        self.assertEqual(predict_mapping(settings, data, []),
-                         {"no_mean": [], "no_sd": [], "pressure_mean": [], "pressure_sd": []})
-        data[0].pop("pressure")
-        with self.assertRaisesRegex(ValueError, "pressure"):
-            predict_mapping(settings, data, [[.3, 1.2, .7]])
-
-    def test_integrated_reduction_matches_conditioned_covariance(self):
-        from scipy.linalg import cho_solve
-        settings = config()
-        model = _fit_mapping_models(settings, response_data(), seed=5)[1][0]
-        reference = np.asarray([[.2, .3, .4], [.4, .5, .6], [.7, .6, .5]])
-        candidates = np.asarray([[.3, .7, .2], [.5, .1, .8]])
-        kernel = model.kernel_.k1
-        locations = np.vstack([reference, candidates])
-        cross = kernel(locations, model.X_train_)
-        covariance = kernel(locations) - cross @ cho_solve((model.L_, True), cross.T)
-        reference_cov = covariance[:3, :3]
-        expected = []
-        for index in range(2):
-            col = covariance[:3, 3 + index]
-            updated = reference_cov - np.outer(col, col) / (
-                covariance[3 + index, 3 + index] + model.kernel_.k2.noise_level + 1e-8)
-            expected.append((np.trace(reference_cov) - np.trace(updated)) / np.trace(reference_cov))
-        actual, _, _ = integrated_variance_reduction(model, reference, candidates)
-        np.testing.assert_allclose(actual, expected, rtol=1e-9, atol=1e-12)
+        for item in data:
+            item["pressure"]["rms_pa"] = 3.0
+        result = predict_maps(config(), data, points_of(data)[:3])
+        self.assertTrue(np.all(np.isfinite(result["pressure_mean"])))
+        np.testing.assert_allclose(result["pressure_mean"], 3.0, atol=1e-3)
 
 
 if __name__ == "__main__":
