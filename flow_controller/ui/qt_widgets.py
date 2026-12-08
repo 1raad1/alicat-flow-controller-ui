@@ -131,8 +131,8 @@ def divider():
     line = QFrame()
     line.setFrameShape(QFrame.Shape.HLine)
     line.setFixedHeight(1)
-    line.setStyleSheet('background-color: rgba(255, 255, 255, 24);'
-                       ' border: none;')
+    line.setStyleSheet(theme.in_mode(
+        'background-color: rgba(255, 255, 255, 24); border: none;'))
     return line
 
 
@@ -165,8 +165,8 @@ def paint_glass(widget, *, radius=None, tint=None, rim=None, rim_high=None,
     if sheen and theme.GLASS_SHEEN[3] > 0:
         gradient = QLinearGradient(rect.topLeft(), rect.bottomLeft())
         gradient.setColorAt(0.0, QColor(*theme.GLASS_SHEEN))
-        gradient.setColorAt(0.35, QColor(255, 255, 255, 5))
-        gradient.setColorAt(1.0, QColor(255, 255, 255, 0))
+        gradient.setColorAt(0.35, QColor(*theme.veil(5)))
+        gradient.setColorAt(1.0, QColor(*theme.veil(0)))
         painter.fillPath(path, QBrush(gradient))
 
     edge = QLinearGradient(rect.topLeft(), rect.bottomRight())
@@ -200,10 +200,12 @@ class GlassBackdrop(QWidget):
         self.setAutoFillBackground(False)
 
     def paintEvent(self, _event):
-        if self._see_through and theme.FROSTED:
+        frosted = self._see_through and theme.FROSTED
+        if frosted and theme.FROST_TINT is None:
             return
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor(theme.BG))
+        painter.fillRect(self.rect(), QColor(*theme.FROST_TINT) if frosted
+                         else QColor(theme.BG))
         painter.end()
 
 
@@ -427,8 +429,8 @@ class StageHeader(QWidget):
 
         self._rule = QFrame()
         self._rule.setFixedHeight(1)
-        self._rule.setStyleSheet('background-color: rgba(255, 255, 255, 22);'
-                                 ' border: none;')
+        self._rule.setStyleSheet(theme.in_mode(
+            'background-color: rgba(255, 255, 255, 22); border: none;'))
         self._rule.setSizePolicy(QSizePolicy.Policy.Expanding,
                                  QSizePolicy.Policy.Fixed)
         layout.addWidget(self._rule, 1)
@@ -485,9 +487,9 @@ class FlowBar(QWidget):
 
         track = QPainterPath()
         track.addRoundedRect(rect, radius, radius)
-        painter.fillPath(track, QColor(0, 0, 0, 110))
+        painter.fillPath(track, QColor(*theme.well(110)))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor(255, 255, 255, 16), 1))
+        painter.setPen(QPen(QColor(*theme.veil(16)), 1))
         painter.drawPath(track)
 
         width = rect.width()
@@ -897,7 +899,7 @@ class UnitCard(QFrame):
         super().leaveEvent(event)
 
     def paintEvent(self, _event):
-        rim = (255, 255, 255, 44) if self._hover else theme.GLASS_RIM
+        rim = theme.veil(44) if self._hover else theme.GLASS_RIM
         paint_glass(self, radius=theme.RADIUS_PANEL,
                     tint=theme.GLASS_TINT_SOFT, rim=rim)
 
@@ -1150,7 +1152,7 @@ class MetricTile(QFrame):
 
     def paintEvent(self, _event):
         paint_glass(self, radius=theme.RADIUS_TILE, tint=theme.GLASS_INSET,
-                    rim=(255, 255, 255, 18), rim_high=(255, 255, 255, 38))
+                    rim=theme.veil(18), rim_high=theme.veil(38))
 
     def set_value(self, text):
         self.value.setText(text)

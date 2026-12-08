@@ -723,8 +723,11 @@ class ExperimentDialog(QDialog):
 
 
 class OptimiserPane(Card):
+    """The optimiser's controls.  It fills its own page (``OptimiserTab``),
+    so it does not fold away."""
+
     def __init__(self, controller, parent=None):
-        super().__init__("Bayesian optimiser", collapsed=not controller.expanded,
+        super().__init__("Bayesian optimiser", collapsible=False,
                          help_text="Live/manual NO/O2 experiments. Bayesian suggestions never actuate the rig. "
                          "The separate response test commands its confirmed A-to-B transition through the normal "
                          "setpoint and ramp safety path.",
@@ -734,7 +737,6 @@ class OptimiserPane(Card):
         self.map_worker = None
         self._map_result = None
         self._map_signature = None
-        self.toggled.connect(self._expanded)
         self.add(note("MEXA-584L  ·  live or manual NO + O2  ·  pilot off"))
         actions = QHBoxLayout()
         self.new_button = self._button("New experiment", self._new, actions)
@@ -748,7 +750,7 @@ class OptimiserPane(Card):
         self.summary = note("")
         self.add(self.summary)
         self.tabs = QTabWidget()
-        self.add(self.tabs)
+        self.add(self.tabs, 1)
         self._build_test()
         self._build_history()
         self._build_maps()
@@ -761,9 +763,6 @@ class OptimiserPane(Card):
         controller.progress.connect(self.status.setText)
         controller.response.changed.connect(self.refresh)
         self.refresh()
-
-    def _expanded(self, expanded):
-        self.controller.expanded = bool(expanded)
 
     def _button(self, title, callback, layout):
         button = QPushButton(title)
@@ -778,9 +777,25 @@ class OptimiserPane(Card):
             self.status.setText(str(exc))
 
     def _build_test(self):
+        # Two columns in the order the work goes: propose and measure on the
+        # left, the pressure record and the result on the right.
         page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        columns = QHBoxLayout(page)
+        columns.setSpacing(28)
+        sides = []
+        for _side in range(2):
+            side = QVBoxLayout()
+            side.setAlignment(Qt.AlignmentFlag.AlignTop)
+            columns.addLayout(side, 1)
+            sides.append(side)
+        layout, right = sides
+
+        def heading(text, column):
+            title = QLabel(text)
+            title.setObjectName("SectionLabel")
+            column.addWidget(title)
+
+        heading("Next test", layout)
         self.candidate = note("No pending test.")
         self.candidate.setObjectName("")
         self.candidate.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -804,8 +819,10 @@ class OptimiserPane(Card):
             "Extend plan", lambda: self.controller.extend_plan(self.extend_count.value()), row)
         row.addStretch(1)
         layout.addLayout(row)
-        layout.addWidget(note("Review all fields, then apply through the existing controls. "
-                              "Switch off the pilot using your established procedure."))
+        layout.addWidget(note("Review all fields on the Operation page, then apply through the "
+                              "existing controls. Switch off the pilot using your established procedure."))
+        layout.addSpacing(10)
+        heading("Measurement window", layout)
         self.pilot = QCheckBox("Pilot is off throughout this measurement")
         self.settled = QCheckBox(
             "Burner and flows are settled; analyser is settled\nor a calibrated delay is available")
@@ -824,6 +841,8 @@ class OptimiserPane(Card):
         layout.addLayout(line)
         self.window_label = note("No measurement window saved.")
         layout.addWidget(self.window_label)
+        layout = right
+        heading("Pressure record", layout)
         self.pressure_label = note("No pressure summary attached.")
         self.pressure_label.setObjectName("")
         self.pressure_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -851,6 +870,8 @@ class OptimiserPane(Card):
         self.labview_export_button = self._button("Export LabVIEW request…", self._export_labview, line)
         self.labview_export_button.hide()
         layout.addLayout(line)
+        layout.addSpacing(10)
+        heading("Result", layout)
         form = QFormLayout()
         self.inputs = {}
         for key, title, placeholder in (
@@ -875,7 +896,6 @@ class OptimiserPane(Card):
         self.save_button = self._button("Save result", self._save, line)
         self.invalid_button = self._button("Mark test invalid…", self._invalid, line)
         layout.addLayout(line)
-        layout.addStretch(1)
         self.tabs.addTab(page, "Current test")
 
     def _build_history(self):
@@ -1613,3 +1633,23 @@ class OptimiserPane(Card):
             self._invalidate_maps()
         self._update_map_controls()
         self._selection()
+
+
+class OptimiserTab(QWidget):
+    """The optimiser's page: its pane, with room for the maps."""
+
+    def __init__(self, controller, parent=None):
+        super().__init__(parent)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.viewport().setAutoFillBackground(False)
+        content = QWidget()
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(16, 16, 16, 16)
+        self.pane = OptimiserPane(controller)
+        layout.addWidget(self.pane, 1)

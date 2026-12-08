@@ -238,8 +238,8 @@ class TimelineStrip(QWidget):
 
         track = QPainterPath()
         track.addRoundedRect(rect, radius, radius)
-        painter.fillPath(track, QColor(0, 0, 0, 110))
-        painter.setPen(QPen(QColor(255, 255, 255, 18), 1))
+        painter.fillPath(track, QColor(*theme.well(110)))
+        painter.setPen(QPen(QColor(*theme.veil(18)), 1))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(track)
 

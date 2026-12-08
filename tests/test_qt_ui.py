@@ -28,7 +28,6 @@ from flow_controller.ui.qt_connection_tab import ConnectionTab
 from flow_controller.ui.qt_operation_tab import (
     OperationTab, SafetyBar, _area_from_diameter, _sequence_stem,
 )
-from flow_controller.ui.qt_settings import SettingsDialog
 from flow_controller.ui.qt_widgets import Card
 
 
@@ -170,17 +169,10 @@ class QtUiTests(unittest.TestCase):
         self.assertTrue(all(not button.isEnabled()
                             for button in bar.buttons.values()))
 
-    def test_font_settings_are_dropdowns_with_the_system_face_default(self):
+    def test_the_interface_uses_the_system_face_by_default(self):
         config = qt_config.defaults()
         self.assertEqual(config['font']['ui_family'], 'Segoe UI Variable Text')
-
-        dialog = SettingsDialog(config)
-        pickers = dialog.findChildren(QComboBox)
-        self.assertEqual(len(pickers), 2)
-        self.assertTrue(all(not picker.isEditable() for picker in pickers))
-        self.assertIn('Segoe UI Variable Text',
-                      [picker.currentText() for picker in pickers])
-        dialog.close()
+        self.assertEqual(config['font']['mono_family'], 'Cascadia Mono')
 
     def test_standard_is_the_startup_default_and_connection_keeps_it(self):
         worker = SimpleNamespace(shutdown=lambda: None)
@@ -211,10 +203,10 @@ class QtUiTests(unittest.TestCase):
         session = FlowSession(worker=SimpleNamespace(shutdown=lambda: None))
         tab = OperationTab(session)
         self.assertFalse(hasattr(tab, '_ignition_card'))
-        self.assertIsInstance(tab._sequence_card, Card)
+        # Saved sequences are listed once, in the window's sidebar.
+        self.assertFalse(hasattr(tab, '_sequence_card'))
+        self.assertFalse(hasattr(tab, 'saved_list'))
         self.assertFalse(hasattr(tab, '_experiment_plan_card'))
-        self.assertEqual(tab._sequence_card._title_label.text(), 'Sequences')
-        self.assertEqual(tab._sequence_card._badge.text(), '')
         sizes = tab._columns_splitter.sizes()
         self.assertGreaterEqual(sizes[0] / sum(sizes), 0.39)
 
@@ -343,11 +335,14 @@ class QtUiTests(unittest.TestCase):
         tab.close()
         session.shutdown()
 
-    def test_optimiser_replaces_agent_terminal_in_operation_sidebar(self):
+    def test_the_optimiser_has_its_own_page(self):
         session = FlowSession(worker=SimpleNamespace(shutdown=lambda: None))
         window = MainWindow(session)
-        self.assertIs(window.optimiser_pane, window.operation_tab.optimiser_pane)
-        self.assertTrue(window.operation_tab.isAncestorOf(window.optimiser_pane))
+        self.assertIs(window.optimiser_pane, window.optimiser_tab.pane)
+        self.assertEqual(window._tabs.indexOf(window.optimiser_tab), 5)
+        self.assertEqual(window._nav_tabs.tabText(5), 'Optimiser')
+        self.assertFalse(window.operation_tab.isAncestorOf(window.optimiser_pane))
+        self.assertFalse(hasattr(window.operation_tab, 'optimiser_pane'))
         self.assertFalse(hasattr(window, 'agent_manager'))
         self.assertFalse(hasattr(window, 'agent_gateway'))
         self.assertFalse(window.optimiser_pane.ask_button.isEnabled())
@@ -393,9 +388,7 @@ class QtUiTests(unittest.TestCase):
             self.assertEqual(session.sequence.name, 'new name')
             self.assertEqual(session.sequence.path, destination)
             self.assertEqual(session.sequence.notes, 'unsaved panel edit')
-            current_row = tab.saved_list.itemWidget(tab.saved_list.item(0))
-            self.assertIsNotNone(
-                current_row.findChild(QWidget, 'RowRename'))
+            self.assertEqual(tab.saved_paths(), [str(destination)])
 
             Sequence(name='already there').save(
                 folder / 'already there.fcseq.json')

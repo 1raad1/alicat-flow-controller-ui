@@ -19,7 +19,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
+    QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QScrollArea, QSizePolicy,
     QVBoxLayout, QWidget,
 )
 
@@ -101,22 +101,30 @@ class _ElidedLabel(QLabel):
 
 
 class SequenceRow(QFrame):
-    """One saved sequence: a button that runs it, and a name that opens it."""
+    """One saved sequence: a button that runs it, and a name that opens it.
+
+    Rename and delete show while the row is pointed at, and are on its
+    right-click menu with the other two actions.
+    """
 
     run = Signal(str)
     stop = Signal()
     opened = Signal(str)
+    rename = Signal(str)
+    remove = Signal(str)
 
     def __init__(self, path, summary, parent=None):
         super().__init__(parent)
         self.path = str(path)
         self._summary = summary
         self._running = False
+        self._idle = True
         self.setObjectName('SideRow')
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         name = Path(path).name[:-len(SEQUENCE_SUFFIX)]
         self.setToolTip(f'{path}\n\nClick the name to open it in the editor '
-                        'without changing any flow. ▶ loads and runs it once.')
+                        'without changing any flow. ▶ loads and runs it once. '
+                        'Right-click to rename or delete it.')
 
         line = QHBoxLayout(self)
         line.setContentsMargins(theme.PAD_XS + 2, theme.PAD_XS + 2,
@@ -139,7 +147,60 @@ class SequenceRow(QFrame):
         words.addWidget(self.name)
         words.addWidget(self.sub)
         line.addLayout(words, 1)
+
+        self._tools = QWidget()
+        tools = QHBoxLayout(self._tools)
+        tools.setContentsMargins(0, 0, 0, 0)
+        tools.setSpacing(2)
+        self.rename_button = self._tool(
+            'pencil', 'Rename this sequence', self.rename)
+        self.delete_button = self._tool(
+            'trash', 'Delete this sequence', self.remove, danger=True)
+        tools.addWidget(self.rename_button)
+        tools.addWidget(self.delete_button)
+        self._tools.hide()
+        line.addWidget(self._tools)
         self._paint_button()
+
+    def _tool(self, icon, tip, signal, danger=False):
+        button = QPushButton()
+        button.setObjectName('RowTool')
+        if danger:
+            button.setProperty('danger', '1')
+        button.setFixedSize(theme.scale(22), theme.scale(22))
+        button.setIconSize(QSize(theme.scale(13), theme.scale(13)))
+        button.setIcon(qt_icons.icon(icon, theme.TEXT_MUTED, 13))
+        button.setToolTip(tip)
+        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        button.clicked.connect(lambda: signal.emit(self.path))
+        return button
+
+    def enterEvent(self, event):
+        self._tools.setVisible(not self._running)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._tools.hide()
+        super().leaveEvent(event)
+
+    def contextMenuEvent(self, event):
+        menu = QMenu(self)
+        opening = menu.addAction('Open in the editor')
+        opening.triggered.connect(lambda: self.opened.emit(self.path))
+        if self._running:
+            menu.addAction('Stop').triggered.connect(self.stop.emit)
+        else:
+            running = menu.addAction('Run once')
+            running.setEnabled(self._idle)
+            running.triggered.connect(lambda: self.run.emit(self.path))
+        menu.addSeparator()
+        for text, signal in (('Rename…', self.rename),
+                             ('Delete…', self.remove)):
+            action = menu.addAction(text)
+            action.setEnabled(self._idle)
+            action.triggered.connect(
+                lambda _checked=False, chosen=signal: chosen.emit(self.path))
+        menu.exec(event.globalPos())
 
     def _clicked(self):
         if self._running:
@@ -171,7 +232,12 @@ class SequenceRow(QFrame):
                 widget.style().unpolish(widget)
                 widget.style().polish(widget)
             self._paint_button()
+        self._idle = bool(idle)
         self.button.setEnabled(running or idle)
+        for tool in (self.rename_button, self.delete_button):
+            tool.setEnabled(self._idle)
+        if running:
+            self._tools.hide()
         self.sub.set_full_text(progress if running and progress
                                else self._summary)
 
@@ -304,6 +370,8 @@ class Sidebar(QWidget):
             row.run.connect(self._run)
             row.stop.connect(self._stop)
             row.opened.connect(self._open)
+            row.rename.connect(self.operation_tab.rename_saved)
+            row.remove.connect(self.operation_tab.delete_saved)
             self._list.addWidget(row)
             self._rows.append(row)
         if not paths:

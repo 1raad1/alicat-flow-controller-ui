@@ -1,4 +1,5 @@
 """The v4 window shell: sidebar, first-row run controls and the two looks."""
+import json
 import os
 import tempfile
 import time
@@ -13,7 +14,8 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtGui import QImage, QRegion
-from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QWidget
+from PySide6.QtWidgets import (
+    QApplication, QInputDialog, QLabel, QMessageBox, QWidget)
 
 from flow_controller import APP_VERSION
 from flow_controller.core.sequence import Keyframe, Sequence, Track
@@ -22,7 +24,6 @@ from flow_controller.core.session import (
 from flow_controller.ui import qt_config, qt_theme as theme, qt_win_frame
 from flow_controller.ui.qt_main_window import MainWindow
 from flow_controller.ui.qt_operation_tab import SendReviewDialog
-from flow_controller.ui.qt_settings import SettingsDialog
 from flow_controller.ui.qt_widgets import GlassBackdrop, label
 
 SELECTION = {
@@ -45,9 +46,11 @@ class ShellTests(unittest.TestCase):
             'FLOW_CONTROLLER_UNIT_PREFS': str(self.folder / 'units.json'),
             'FLOW_CONTROLLER_COMBUSTION_PREFS':
                 str(self.folder / 'combustion.json'),
+            'FLOW_CONTROLLER_UI_CONFIG': str(self.folder / 'ui_theme.json'),
         })
         preferences.start()
         self.addCleanup(preferences.stop)
+        self.addCleanup(theme.apply, qt_config.defaults())
 
         session = FlowSession(worker=SimpleNamespace(shutdown=lambda: None))
         session.sequence_dir = self.folder / 'sequences'
@@ -117,64 +120,137 @@ class ShellTests(unittest.TestCase):
         self.assertIn(f'v{APP_VERSION}', shown)
         self.assertIn('Flow Controller', shown)
 
-    def test_the_look_is_one_setting_and_opaque_where_nothing_can_blur(self):
+    def test_the_window_is_frosted_wherever_windows_can_blur(self):
         config = qt_config.defaults()
-        self.assertEqual(config['glass']['mode'], 'frosted')
+        glass = config['glass']
         # The offscreen platform has no compositor to blur behind the window.
-        self.assertFalse(qt_win_frame.can_frost())
+        self.assertIsNone(qt_win_frame.frost_method())
         self.assertFalse(theme.FROSTED)
         self.assertFalse(self.window.testAttribute(
             Qt.WidgetAttribute.WA_TranslucentBackground))
-        lift = (255, 255, 255, config['glass']['opaque_alpha'])
+        lift = theme.tint(glass['sheet'], glass['opaque_alpha'])
         self.assertEqual(theme.GLASS_TINT, lift)
         self.assertEqual(theme.GLASS_TINT_SOFT, lift)
+        self.assertEqual(self._painted_alpha(
+            GlassBackdrop(see_through=True)), 255)
 
-        with patch.object(qt_win_frame, 'can_frost', return_value=True):
+        # Windows 11 22H2 and later: the system draws the blur and its tint,
+        # so the window paints nothing of its own behind its sheets.  A
+        # dialog has no blur behind it and is always painted.
+        with patch.object(qt_win_frame, 'frost_method',
+                          return_value='backdrop'):
             theme.apply(config)
-            self.addCleanup(theme.apply, config)
             self.assertTrue(theme.FROSTED)
-            self.assertEqual(theme.GLASS_TINT[3], config['glass']['tint_alpha'])
+            self.assertIsNone(theme.FROST_TINT)
+            self.assertEqual(theme.GLASS_TINT[3], glass['tint_alpha'])
             self.assertIn('QMainWindow { background: transparent; }',
                           theme.STYLESHEET)
-            # Frosted: the window's own background is left to the system,
-            # and a dialog's -- which has no blur behind it -- is not.
             self.assertEqual(self._painted_alpha(
                 GlassBackdrop(see_through=True)), 0)
             self.assertEqual(self._painted_alpha(GlassBackdrop()), 255)
-            config['glass']['mode'] = 'opaque'
+
+        # Windows 10: a blur and nothing else, so the window lays its own
+        # tint over it and is still see-through.
+        with patch.object(qt_win_frame, 'frost_method',
+                          return_value='accent'):
             theme.apply(config)
-            self.assertFalse(theme.FROSTED)
-            self.assertEqual(theme.GLASS_TINT, lift)
+            self.assertTrue(theme.FROSTED)
+            self.assertEqual(theme.FROST_TINT[3], glass['frost_alpha'])
             self.assertEqual(self._painted_alpha(
-                GlassBackdrop(see_through=True)), 255)
-        config['glass']['mode'] = 'frosted'
+                GlassBackdrop(see_through=True)), glass['frost_alpha'])
 
-    def test_settings_offers_the_two_looks_as_buttons(self):
-        dialog = SettingsDialog(qt_config.defaults())
-        self.addCleanup(dialog.close)
-        self.assertEqual(list(dialog.look_buttons), ['frosted', 'opaque'])
-        # Nothing to blur here, so frosted cannot be chosen.
-        self.assertFalse(dialog.look_buttons['frosted'].isEnabled())
-        seen = []
-        dialog.applied.connect(seen.append)
-        dialog.look_buttons['opaque'].click()
-        self.assertTrue(dialog.look_buttons['opaque'].isChecked())
-        self.assertFalse(dialog.look_buttons['frosted'].isChecked())
-        dialog._apply()
-        self.assertEqual(seen[-1]['glass']['mode'], 'opaque')
+    def test_which_blur_is_asked_for_follows_the_windows_build(self):
+        builds = {26200: 'backdrop', 22621: 'backdrop', 22000: 'accent',
+                  19045: 'accent', 10240: 'accent', 9600: None}
+        for build, expected in builds.items():
+            with patch.object(qt_win_frame, 'is_native', return_value=True), \
+                    patch.object(qt_win_frame, 'transparency_enabled',
+                                 return_value=True), \
+                    patch.object(qt_win_frame.sys, 'getwindowsversion',
+                                 return_value=SimpleNamespace(build=build),
+                                 create=True):
+                self.assertEqual(qt_win_frame.frost_method(), expected, build)
+        # Transparency effects switched off in Windows: no blur anywhere.
+        with patch.object(qt_win_frame, 'is_native', return_value=True), \
+                patch.object(qt_win_frame, 'transparency_enabled',
+                             return_value=False):
+            self.assertIsNone(qt_win_frame.frost_method())
 
-    def test_a_look_change_applies_during_a_run_without_a_rebuild(self):
+    def test_light_and_dark_are_the_one_appearance_choice(self):
         window = self.window
+        saved = self.folder / 'ui_theme.json'
+        self.assertEqual(theme.MODE, 'dark')
+        self.assertEqual(window._mode_button.toolTip(), 'Switch to light mode')
+        dark = (theme.BG, theme.TEXT, theme.INK)
+
+        with patch.object(window, '_run_is_live', return_value=False):
+            window._mode_button.click()
+        self.assertEqual(theme.MODE, 'light')
+        self.assertFalse(theme.DARK)
+        light = qt_config.defaults()['light']
+        self.assertEqual(theme.BG, light['colors']['bg'])
+        self.assertEqual(theme.TEXT, light['colors']['text'])
+        self.assertEqual(theme.GAS_COLORS['H2'], light['colors']['gas']['H2'])
+        self.assertEqual(theme.INK, (0, 0, 0))
+        self.assertEqual(theme.veil(24), (0, 0, 0, 24))
+        self.assertEqual(theme.well(100)[:3], (255, 255, 255))
+        # No white wash is left in the sheet to draw pale lines on a pale
+        # window; the washes have all turned dark.
+        self.assertNotIn('rgba(255, 255, 255, 24)', theme.STYLESHEET)
+        self.assertIn('rgba(0, 0, 0, 24)', theme.STYLESHEET)
+        self.assertEqual(json.loads(saved.read_text())['mode'], 'light')
+        self.assertEqual(window._mode_button.toolTip(), 'Switch to dark mode')
+        self.assertEqual(theme.CONFIG['mode'], 'light')
+
+        with patch.object(window, '_run_is_live', return_value=False):
+            window._mode_button.click()
+        self.assertEqual(theme.MODE, 'dark')
+        self.assertEqual((theme.BG, theme.TEXT, theme.INK), dark)
+        self.assertIn('rgba(255, 255, 255, 24)', theme.STYLESHEET)
+        self.assertEqual(json.loads(saved.read_text())['mode'], 'dark')
+
+    def test_a_mode_chosen_during_a_run_waits_for_the_run_to_stop(self):
+        window = self.window
+        saved = self.folder / 'ui_theme.json'
         self.assertTrue(window._run_is_live())
         tabs = window._tabs
-        config = qt_config.defaults()
-        config['glass']['mode'] = 'opaque'
-        self.addCleanup(theme.apply, qt_config.defaults())
-        with patch.object(qt_win_frame, 'set_backdrop') as backdrop:
-            window._retheme(config)
-        backdrop.assert_called_once_with(window, False)
+        window.toggle_mode()
+        # Remembered at once, applied later: nothing on screen has changed.
+        self.assertEqual(json.loads(saved.read_text())['mode'], 'light')
+        self.assertEqual(theme.MODE, 'dark')
         self.assertIs(window._tabs, tabs)
         self.assertTrue(window._theme_pending)
+        self.assertEqual(window._mode_button.toolTip(), 'Switch to dark mode')
+
+        # Changing your mind during the run leaves nothing waiting.
+        window.toggle_mode()
+        self.assertFalse(window._theme_pending)
+        self.assertEqual(json.loads(saved.read_text())['mode'], 'dark')
+
+        window.toggle_mode()
+        with patch.object(window, '_run_is_live', return_value=False):
+            window._rebuild_if_still_idle()
+        self.assertEqual(theme.MODE, 'light')
+        self.assertIsNot(window._tabs, tabs)
+        self.assertFalse(window._theme_pending)
+
+    def test_saving_the_mode_keeps_the_rest_of_the_file(self):
+        saved = self.folder / 'ui_theme.json'
+        saved.write_text(json.dumps(
+            {'mode': 'dark', 'colors': {'accent': '#123456'}}))
+        self.assertIsNone(qt_config.save_mode('light'))
+        self.assertEqual(json.loads(saved.read_text()),
+                         {'mode': 'light', 'colors': {'accent': '#123456'}})
+        config, error = qt_config.load()
+        self.assertIsNone(error)
+        self.assertEqual(config['mode'], 'light')
+        # A hand-set colour is for the dark look; light mode has its own.
+        self.assertEqual(config['colors']['accent'], '#123456')
+        self.assertEqual(qt_config.resolved(config)['colors']['accent'],
+                         qt_config.defaults()['light']['colors']['accent'])
+        saved.write_text('not json')
+        self.assertIsNone(qt_config.save_mode('dark'))
+        self.assertEqual(json.loads(saved.read_text()), {'mode': 'dark'})
 
     def test_labels_keep_the_size_and_face_they_ask_for(self):
         reading = label('32.030', size=17, bold=True, monospace=True)
@@ -419,6 +495,41 @@ class ShellTests(unittest.TestCase):
         self.assertFalse(kept.exists())
         self.assertEqual(sorted(self._listed()),
                          sorted(['newer', 'older', recorded]))
+
+    def test_rename_and_delete_are_on_the_sidebar_row(self):
+        window, tab = self.window, self.window.operation_tab
+        self.assertFalse(hasattr(tab, 'saved_list'))
+        row = next(row for row in window.sidebar._rows
+                   if Path(row.path).name == 'older.fcseq.json')
+        with patch.object(QInputDialog, 'getText',
+                          return_value=('renamed', True)):
+            row.rename_button.click()
+        self.app.processEvents()
+        self.assertEqual(sorted(self._listed()), ['newer', 'renamed'])
+
+        row = next(row for row in window.sidebar._rows
+                   if Path(row.path).name == 'renamed.fcseq.json')
+
+        def press_delete(box):
+            box._pressed = next(button for button in box.buttons()
+                                if button.text() == 'Delete')
+        pressing = patch.object(QMessageBox, 'exec', new=press_delete)
+        pressed = patch.object(QMessageBox, 'clickedButton',
+                               new=lambda box: box._pressed)
+        with pressing, pressed:
+            row.delete_button.click()
+        self.app.processEvents()
+        self.assertEqual(self._listed(), ['newer'])
+
+        # Neither is offered while a recording or a replay owns the clock.
+        row = window.sidebar._rows[0]
+        with patch.object(type(self.session), 'sequence_state',
+                          new=SEQ_REPLAYING):
+            self.session.sequence_state_changed.emit(SEQ_REPLAYING)
+            self.assertFalse(row.rename_button.isEnabled())
+            self.assertFalse(row.delete_button.isEnabled())
+        self.session.sequence_state_changed.emit(SEQ_IDLE)
+        self.assertTrue(row.rename_button.isEnabled())
 
     # -- stops and send ---------------------------------------------------
     def test_the_stops_sit_in_the_sidebar_and_act_at_once(self):

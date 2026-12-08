@@ -408,9 +408,8 @@ class QtOptimiserTests(unittest.TestCase):
 
     def test_live_ui_uses_saved_values_and_locks_inputs(self):
         window = self.finish_live()
-        tab = OperationTab(self.session, optimiser=self.controller)
-        self.addCleanup(tab.close)
-        pane = tab.optimiser_pane
+        pane = OptimiserPane(self.controller)
+        self.addCleanup(pane.close)
         self.assertTrue(pane.inputs["no"].isReadOnly())
         self.assertAlmostEqual(float(pane.inputs["no"].text()), window["mexa"]["no_ppm"])
         self.assertFalse(pane.live.isEnabled())
@@ -497,13 +496,11 @@ class QtOptimiserTests(unittest.TestCase):
         self.addCleanup(window.close)
         window.optimiser.load(self.controller.experiment.path)
         window.optimiser_pane.inputs["no"].setText("123")
-        window.optimiser_pane.set_collapsed(False, animate=False)
         old_controller = window.optimiser
         window._rebuild()
         self.app.processEvents()
         self.assertIs(window.optimiser, old_controller)
         self.assertEqual(window.optimiser_pane.inputs["no"].text(), "123")
-        self.assertFalse(window.optimiser_pane.is_collapsed())
         self.assertFalse(hasattr(window, "agent_manager"))
 
 

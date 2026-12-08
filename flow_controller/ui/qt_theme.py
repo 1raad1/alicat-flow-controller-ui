@@ -22,6 +22,8 @@ survive a re-theme as stale copies.
 
 from __future__ import annotations
 
+import re
+
 from . import qt_config
 from . import qt_win_frame
 
@@ -51,6 +53,39 @@ def hex_rgb(value):
 def tint(color, alpha):
     """A config colour plus an alpha -> the RGBA tuple the painters want."""
     return hex_rgb(color) + (int(alpha),)
+
+
+def veil(alpha):
+    """A wash of the ink colour: rims, hairlines, hover and selected fills.
+
+    White in dark mode and black in light mode, so code that asks for "a
+    faint line" gets one that shows on either.
+    """
+    return INK + (int(alpha),)
+
+
+def well(alpha):
+    """The fill of something sunken: an entry field, the track of a bar."""
+    return WELL + (min(255, int(round(alpha * WELL_GAIN))),)
+
+
+_WHITE_WASH = re.compile(r'rgba[(]255, 255, 255, ([0-9]+)[)]')
+_BLACK_WASH = re.compile(r'rgba[(]0, 0, 0, ([0-9]+)[)]')
+
+
+def in_mode(sheet):
+    """Rewrite the sheet's white and black washes in this mode's colours.
+
+    The sheet is written for dark mode: a white wash lifts, a black one
+    sinks.  Both become ``veil`` and ``well``, which leaves dark mode exactly
+    as written and gives light mode dark lines and pale wells.
+    """
+    if INK == (255, 255, 255) and WELL == (0, 0, 0) and WELL_GAIN == 1.0:
+        return sheet
+    marked = _WHITE_WASH.sub(lambda m: '@veil' + m.group(1) + '@', sheet)
+    marked = _BLACK_WASH.sub(lambda m: rgba(well(int(m.group(1)))), marked)
+    return re.sub(r'@veil([0-9]+)@',
+                  lambda m: rgba(veil(int(m.group(1)))), marked)
 
 
 #: Family names that are CSS keywords rather than fonts.  They belong in a
@@ -111,11 +146,13 @@ def apply(config=None):
     if config is not None:
         CONFIG = config
 
-    spacing = CONFIG['spacing']
-    colors = CONFIG['colors']
-    radius = CONFIG['radius']
-    font = CONFIG['font']
-    glass = CONFIG['glass']
+    palette = qt_config.resolved(CONFIG)
+    spacing = palette['spacing']
+    colors = palette['colors']
+    radius = palette['radius']
+    font = palette['font']
+    glass = palette['glass']
+    mode = 'light' if palette.get('mode') == 'light' else 'dark'
 
     values = {}
 
@@ -140,6 +177,8 @@ def apply(config=None):
         OK=colors['ok'], INFO=colors['info'], WARN=colors['warn'],
         AMBER=colors['amber'], DANGER=colors['danger'],
         DANGER_HOVER=colors['danger_hover'], TEAL=colors['teal'],
+        DANGER_TEXT=colors['danger_text'], SKY=colors['sky'],
+        LEAF=colors['leaf'], GOLD=colors['gold'], SLATE=colors['slate'],
         PHI_STAGE=colors['phi_stage'], PHI_GLOBAL=colors['phi_global'],
         GAS_COLORS=dict(colors['gas']),
     )
@@ -164,30 +203,38 @@ def apply(config=None):
         RADIUS_INPUT=radius['input'],
     )
 
-    # -- Glass.  Frosted only where the system can blur behind the window;
-    #    asked here, once, so a config that says 'frosted' on a machine that
-    #    cannot do it gives the opaque look rather than a see-through window
-    #    with nothing behind it.  Before a QApplication exists the answer is
-    #    no -- the window calls ``apply()`` again once there is one.
-    frosted = glass.get('mode') == 'frosted' and qt_win_frame.can_frost()
-    lift = (255, 255, 255, int(glass['opaque_alpha']))
+    # -- Glass.  Frosted wherever the system can blur behind the window;
+    #    asked here, once, so a machine that cannot do it gets a painted
+    #    window rather than a see-through one with nothing behind it.  Before
+    #    a QApplication exists the answer is no -- the window calls
+    #    ``apply()`` again once there is one.
+    method = qt_win_frame.frost_method()
+    frosted = method is not None
+    ink = hex_rgb(glass['ink'])
+    lift = tint(glass['sheet'], glass['opaque_alpha'])
     values.update(
+        MODE=mode, DARK=mode == 'dark',
+        INK=ink, WELL=hex_rgb(glass['well']),
+        WELL_GAIN=float(glass['well_gain']),
         FROSTED=frosted,
+        # The window's own tint, where the blur comes with none.
+        FROST_TINT=(tint(glass['frost'], glass['frost_alpha'])
+                    if method == 'accent' else None),
         GLASS_TINT=(tint(glass['tint'], glass['tint_alpha'])
                     if frosted else lift),
         GLASS_TINT_SOFT=(tint(glass['tint_soft'], glass['tint_soft_alpha'])
                          if frosted else lift),
         GLASS_TINT_BAR=tint(glass['tint_bar'],
                             glass['tint_bar_alpha'] if frosted else 0),
-        GLASS_INSET=(255, 255, 255, int(glass['inset_alpha'])),
-        GLASS_RIM=(255, 255, 255, int(glass['rim'])),
-        GLASS_RIM_HI=(255, 255, 255, int(glass['rim_high'])),
-        GLASS_RIM_LO=(255, 255, 255, int(glass['rim_low'])),
-        GLASS_SHEEN=(255, 255, 255, int(glass['sheen'])),
+        GLASS_INSET=ink + (int(glass['inset_alpha']),),
+        GLASS_RIM=ink + (int(glass['rim']),),
+        GLASS_RIM_HI=ink + (int(glass['rim_high']),),
+        GLASS_RIM_LO=ink + (int(glass['rim_low']),),
+        GLASS_SHEEN=ink + (int(glass['sheen']),),
     )
 
     globals().update(values)
-    globals()['STYLESHEET'] = _stylesheet()
+    globals()['STYLESHEET'] = in_mode(_stylesheet())
     return CONFIG
 
 
@@ -265,7 +312,7 @@ QLabel[face="mono"] {{ font-family: {FONT_MONO}; }}
 #LogButton[state="off"]:hover {{
     background-color: {rgba(hex_rgb(WARN) + (44,))}; }}
 #LogButton[state="rec"] {{
-    color: #ff8a7a;
+    color: {DANGER_TEXT};
     background-color: {rgba(hex_rgb(DANGER) + (40,))};
     border-color: {rgba(hex_rgb(DANGER_HOVER) + (130,))};
 }}
@@ -311,57 +358,16 @@ QLabel[face="mono"] {{ font-family: {FONT_MONO}; }}
     border-color: rgba(255, 255, 255, 14);
 }}
 
-/* The one-click start beside a saved sequence.  Quiet until it is pointed at:
-   it sits in a list that is mostly read, and a row of accent-coloured buttons
-   would read as the list's subject rather than as one action on each row. */
-#RowPlay {{
-    background-color: rgba(255, 255, 255, 14);
-    border: 1px solid rgba(255, 255, 255, 26);
-    border-radius: {RADIUS_CONTROL}px;
-    padding: 1px 0;
-    color: {TEXT_MUTED};
-    font-size: {pt(8)}pt;
+/* Rename and delete on a saved sequence in the sidebar.  They appear when
+   the row is pointed at, so a list that is mostly read stays a list. */
+#RowTool {{
+    padding: 0; background-color: transparent; border: 1px solid transparent;
+    border-radius: 5px;
 }}
-#RowPlay:hover  {{ background-color: {ACCENT}; border-color: {ACCENT};
-                   color: {ON_ACCENT}; }}
-#RowPlay:pressed {{ background-color: {ACCENT_HOVER};
-                    border-color: {ACCENT_HOVER}; }}
-#RowPlay:disabled {{ color: {TEXT_DIM};
-                     background-color: rgba(255, 255, 255, 8);
-                     border-color: rgba(255, 255, 255, 14); }}
-
-#RowRename {{
-    background-color: transparent;
-    border: 1px solid rgba(255, 255, 255, 18);
-    border-radius: {RADIUS_CONTROL}px;
-    padding: 1px 0;
-    color: {TEXT_MUTED};
-    font-size: {pt(8)}pt;
-}}
-#RowRename:hover {{ background-color: rgba(255, 255, 255, 26);
-                    border-color: {INFO}; color: {TEXT_BRIGHT}; }}
-#RowRename:pressed {{ background-color: rgba(0, 0, 0, 60); }}
-#RowRename:disabled {{ color: {TEXT_DIM};
-                       border-color: rgba(255, 255, 255, 10); }}
-
-/* Delete, beside it.  Quieter still until it is pointed at, and then red
-   rather than accent: it is the one control on the row that cannot be undone,
-   and it must not be mistakable for the one beside it that only starts a run. */
-#RowDelete {{
-    background-color: transparent;
-    border: 1px solid rgba(255, 255, 255, 18);
-    border-radius: {RADIUS_CONTROL}px;
-    padding: 1px 0;
-    color: {TEXT_DIM};
-    font-size: {pt(8)}pt;
-}}
-#RowDelete:hover  {{ background-color: {DANGER}; border-color: {DANGER_HOVER};
-                     color: #ffffff; }}
-#RowDelete:pressed {{ background-color: {DANGER_HOVER};
-                      border-color: {DANGER_HOVER}; }}
-#RowDelete:disabled {{ color: {rgba(hex_rgb(TEXT_DIM) + (110,))};
-                       background-color: transparent;
-                       border-color: rgba(255, 255, 255, 10); }}
+#RowTool:hover {{ background-color: rgba(255, 255, 255, 30); }}
+#RowTool[danger="1"]:hover {{ background-color: {DANGER};
+                             border-color: {DANGER_HOVER}; }}
+#RowTool:disabled {{ background-color: transparent; }}
 
 /* ---- Tabs ---------------------------------------------------------- */
 QTabWidget::pane {{ border: none; background: transparent; }}
@@ -590,7 +596,7 @@ QPushButton[variant="accent"]:disabled {{
 QPushButton[variant="danger"] {{
     background-color: {rgba(hex_rgb(DANGER) + (34,))};
     border: 1px solid {rgba(hex_rgb(DANGER_HOVER) + (130,))};
-    color: #ff9c8f; font-weight: 600;
+    color: {DANGER_TEXT}; font-weight: 600;
 }}
 QPushButton[variant="danger"]:hover   {{ background-color: {DANGER};
                                          border-color: {DANGER_HOVER};
@@ -599,7 +605,7 @@ QPushButton[variant="danger"]:pressed {{ background-color: {DANGER}; }}
 QPushButton[variant="danger"]:disabled {{
     background-color: {rgba(hex_rgb(DANGER) + (14,))};
     border-color: {rgba(hex_rgb(DANGER_HOVER) + (50,))};
-    color: rgba(255, 156, 143, 90); }}
+    color: {rgba(hex_rgb(DANGER_TEXT) + (90,))}; }}
 
 QPushButton[variant="ready"] {{
     background-color: {rgba(hex_rgb(WARN) + (26,))};
@@ -648,7 +654,7 @@ QPushButton[density="compact"] {{ padding: 7px 8px; }}
 #SafetyButton {{
     background-color: {rgba(hex_rgb(DANGER) + (38,))};
     border: 1px solid {rgba(hex_rgb(DANGER_HOVER) + (140,))};
-    color: #ff9c8f; font-weight: 700; font-size: {pt(9)}pt;
+    color: {DANGER_TEXT}; font-weight: 700; font-size: {pt(9)}pt;
     padding: 7px 14px; border-radius: {RADIUS_CONTROL}px;
 }}
 #SafetyButton:hover {{ background-color: {DANGER_HOVER}; color: #ffffff;

@@ -26,6 +26,10 @@ from pathlib import Path
 #  by key, and anything the file does not mention keeps the value here.  #
 # --------------------------------------------------------------------- #
 DEFAULTS = {
+    # 'dark' or 'light'.  The one appearance choice the window offers.  The
+    # values below are the dark look; ``light`` further down lists what the
+    # light look changes.
+    'mode': 'dark',
     'font': {
         # Split family from fallback so the settings dialog can drive the
         # family with an installed-font dropdown while the fallback chain --
@@ -85,6 +89,11 @@ DEFAULTS = {
         'amber': '#e08a2b',
         'danger': '#d9432f',
         'danger_hover': '#e85c48',
+        'danger_text': '#ff9c8f',    # red words on the window, not on red
+        'sky': '#7dd3fc',
+        'leaf': '#4ade80',
+        'gold': '#fbbf24',
+        'slate': '#94a3b8',
         'teal': '#4ecdc4',
         'phi_stage': '#fb923c',
         'phi_global': '#34d399',
@@ -97,20 +106,29 @@ DEFAULTS = {
         },
     },
     'glass': {
-        # One look for the whole window.  'frosted' lets Windows blur what is
-        # behind the window and every surface is a smoked sheet over it;
-        # 'opaque' paints the window in the plain ``bg`` colour.  Frosted
-        # needs Windows 11 with transparency effects on; anywhere else the
-        # window is opaque whatever this says.
-        'mode': 'frosted',
+        # The window is frosted wherever Windows can blur what is behind it,
+        # and every surface is a sheet over that blur.  Where it cannot (see
+        # ``qt_win_frame.frost_method``) the window is painted in ``bg`` and
+        # the sheets are a lift of ``sheet`` over it.
 
         # Sheet tints when frosted.  The colour is the sheet, the alpha is
         # how much of the blur comes through it.  Alphas are 0-255.
         'tint': '#090b0f',        'tint_alpha': 104,   # top-level cards
         'tint_soft': '#090b0f',   'tint_soft_alpha': 104,  # controller cards
         'tint_bar': '#090b0f',    'tint_bar_alpha': 0,     # top row, status
-        # Sheets when opaque: a lift of white over the window colour.
-        'opaque_alpha': 13,
+        # Laid over the whole window where Windows supplies a blur and no
+        # tint of its own (Windows 10): without it the desktop shows through
+        # at full strength and nothing on top of it can be read.
+        'frost': '#14171c',       'frost_alpha': 208,
+        # Sheets when not frosted.
+        'sheet': '#ffffff',       'opaque_alpha': 13,
+
+        # ``ink`` draws rims, hairlines and hover fills; ``well`` fills the
+        # sunken things -- entry fields, bar tracks.  ``well_gain`` scales
+        # the alphas the code asks for, because a white well on a light sheet
+        # needs more of itself than a black one on a dark sheet.
+        'ink': '#ffffff',
+        'well': '#000000',        'well_gain': 1.0,
         'inset_alpha': 10,        # tiles: a sheet sitting on a sheet
 
         # One flat hairline round every sheet.  Raise ``rim_high`` above
@@ -120,7 +138,67 @@ DEFAULTS = {
         'rim_low': 24,
         'sheen': 0,               # light falling down the front face
     },
+    # What light mode changes.  Merged over everything above when ``mode`` is
+    # 'light'; a key not listed here keeps its dark value.
+    'light': {
+        'colors': {
+            'bg': '#eef0f3',
+            'bg_panel': '#e4e7eb',
+            'bg_card': '#ffffff',
+            'bg_card_alt': '#f4f5f7',
+            'border': '#c3c8d0',
+            'border_soft': '#d9dde2',
+
+            'text': '#1f2329',
+            'text_bright': '#0b0d10',
+            'text_muted': '#4a525c',
+            'text_dim': '#69717b',
+
+            'accent': '#2f5fe0',
+            'accent_hover': '#4a78ee',
+            'accent_pressed': '#2549b8',
+            'on_accent': '#ffffff',
+
+            'ok': '#12915c',
+            'info': '#2c52c4',
+            'warn': '#9a6200',
+            'amber': '#b0620f',
+            'danger': '#d1341f',
+            'danger_hover': '#e04a36',
+            'danger_text': '#b3261a',
+            'sky': '#0369a1',
+            'leaf': '#15803d',
+            'gold': '#a16207',
+            'slate': '#64748b',
+            'teal': '#0f8a84',
+            'phi_stage': '#c2570c',
+            'phi_global': '#0f8f63',
+
+            'gas': {
+                'NH3': '#7446d8',
+                'H2': '#0787a6',
+                'Air': '#b56d08',
+                'CH4': '#cf2f86',
+            },
+        },
+        'glass': {
+            'tint': '#ffffff',        'tint_alpha': 112,
+            'tint_soft': '#ffffff',   'tint_soft_alpha': 138,
+            'tint_bar': '#ffffff',    'tint_bar_alpha': 0,
+            'frost': '#eef0f3',       'frost_alpha': 200,
+            'sheet': '#ffffff',       'opaque_alpha': 170,
+            'ink': '#000000',
+            'well': '#ffffff',        'well_gain': 1.7,
+            'inset_alpha': 9,
+            'rim': 30,
+            'rim_high': 30,
+            'rim_low': 30,
+            'sheen': 0,
+        },
+    },
 }
+
+MODES = ('dark', 'light')
 
 ENV_VAR = 'FLOW_CONTROLLER_UI_CONFIG'
 FILENAME = 'ui_theme.json'
@@ -179,6 +257,41 @@ def load(config_path=None):
     except (OSError, ValueError) as exc:
         return defaults(), f'{target.name}: {exc}'
     return merge(DEFAULTS, raw), None
+
+
+def resolved(config):
+    """``config`` with the light look laid over it when its mode is light.
+
+    This is what the theme is built from.  The ``light`` section stays in
+    the result, unused, so the same dict can be resolved again.
+    """
+    if config.get('mode') != 'light':
+        return config
+    result = copy.deepcopy(config)
+    for section, changes in config.get('light', {}).items():
+        if isinstance(result.get(section), dict):
+            result[section] = merge(result[section], changes)
+    return result
+
+
+def save_mode(mode, config_path=None):
+    """Record light or dark in the file, leaving the rest of it alone.
+
+    Returns an error string, or None.  A file that cannot be read is
+    replaced: it was not being used anyway.
+    """
+    target = Path(config_path) if config_path else path()
+    raw = {}
+    if target.exists():
+        try:
+            with target.open('r', encoding='utf-8') as handle:
+                raw = json.load(handle)
+        except (OSError, ValueError):
+            raw = {}
+        if not isinstance(raw, dict):
+            raw = {}
+    raw['mode'] = mode if mode in MODES else MODES[0]
+    return save(raw, target)
 
 
 def save(config, config_path=None):

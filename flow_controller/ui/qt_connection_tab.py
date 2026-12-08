@@ -58,12 +58,14 @@ COLUMNS = (
 STEPS_WIDTH = sum(width for _heading, width in COLUMNS) + 132
 
 #: Zone -> accent, so the live column reads the same way the rig is labelled.
-ZONE_COLORS = {
-    "Zone 1": "#7dd3fc",
-    "Zone 2": "#4ade80",
-    "Pilot": "#fbbf24",
-    "General": "#94a3b8",
-}
+def zone_colors():
+    """Read at the time of use, so they follow light and dark mode."""
+    return {
+        "Zone 1": theme.SKY,
+        "Zone 2": theme.LEAF,
+        "Pilot": theme.GOLD,
+        "General": theme.SLATE,
+    }
 
 LOG_LIMIT = 400
 
@@ -149,12 +151,12 @@ class AssignRow(QFrame):
         self.include.toggled.connect(self._on_toggled)
         row.addWidget(self.include)
 
-        self._unit_label = label(f"Unit {self.unit}", color='#7dd3fc', size=9,
+        self._unit_label = label(f"Unit {self.unit}", color=theme.SKY, size=9,
                                  bold=True, monospace=True)
         self._unit_label.setFixedWidth(theme.scale(COLUMNS[1][1]))
         row.addWidget(self._unit_label)
 
-        self._gas_label = label(scanned_gas, color='#4ade80', size=9,
+        self._gas_label = label(scanned_gas, color=theme.LEAF, size=9,
                                 monospace=True)
         self._gas_label.setFixedWidth(theme.scale(COLUMNS[2][1]))
         row.addWidget(self._gas_label)
@@ -349,10 +351,10 @@ class AssignRow(QFrame):
     def _paint_state(self):
         dimmed = not self.included
         self._unit_label.setStyleSheet(
-            f"color: {theme.TEXT_DIM if dimmed else '#7dd3fc'};"
+            f"color: {theme.TEXT_DIM if dimmed else theme.SKY};"
             " background: transparent;")
         self._gas_label.setStyleSheet(
-            f"color: {theme.TEXT_DIM if dimmed else '#4ade80'};"
+            f"color: {theme.TEXT_DIM if dimmed else theme.LEAF};"
             " background: transparent;")
         self._flow_label.setStyleSheet(
             f"color: {theme.TEXT_DIM if dimmed else theme.TEXT_MUTED};"
@@ -366,10 +368,10 @@ class AssignRow(QFrame):
             # Excluded rows are barely there: present, so the operator can see
             # the unit was found, but plainly not part of the run.
             paint_glass(self, radius=theme.RADIUS_TILE,
-                        tint=(255, 255, 255, 5), rim=(255, 255, 255, 12),
-                        rim_high=(255, 255, 255, 16), sheen=False)
+                        tint=theme.veil(5), rim=theme.veil(12),
+                        rim_high=theme.veil(16), sheen=False)
             return
-        rim = (255, 255, 255, 46) if self._hover else theme.GLASS_RIM
+        rim = theme.veil(46) if self._hover else theme.GLASS_RIM
         paint_glass(self, radius=theme.RADIUS_TILE,
                     tint=theme.GLASS_TINT_SOFT, rim=rim)
 
@@ -776,12 +778,12 @@ class ConnectionTab(QWidget):
         self.scan_bar.setValue(0)
         self.scan_bar.setTextVisible(False)
         self.scan_bar.setFixedHeight(6)
-        self.scan_bar.setStyleSheet(
+        self.scan_bar.setStyleSheet(theme.in_mode(
             "QProgressBar { background-color: rgba(0, 0, 0, 92);"
             " border: 1px solid rgba(255, 255, 255, 20);"
             " border-radius: 3px; }"
             f"QProgressBar::chunk {{ background-color: {theme.ACCENT};"
-            " border-radius: 2px; }")
+            " border-radius: 2px; }"))
         # A full bar left on screen after the scan reads as an alarm stripe;
         # the bar only exists while there is progress to report.
         self.scan_bar.setVisible(False)
@@ -1370,7 +1372,7 @@ class ConnectionTab(QWidget):
                 f"{len(members)} controller{'' if len(members) == 1 else 's'}")
             self.live_layout.addWidget(header)
             for unit, gas in sorted(members):
-                color = theme.GAS_COLORS.get(gas, ZONE_COLORS.get(zone,
+                color = theme.GAS_COLORS.get(gas, zone_colors().get(zone,
                                                                   theme.TEXT))
                 live = LiveRow(unit, gas, color)
                 self.live_layout.addWidget(live)
