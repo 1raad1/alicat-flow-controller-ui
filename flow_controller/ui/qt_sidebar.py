@@ -252,7 +252,7 @@ class FlowRow(QFrame):
     controller's card gives, drawn behind the figures.  The field is the
     card's own field under another roof: a number typed in either appears in
     both, Enter sends it by the card's route, so the ceiling, the ramp and
-    **Set all flows** treat it exactly as they treat the card.
+    Set all flows treat it exactly as they treat the card.
     """
 
     def __init__(self, unit, card, span=None, parent=None):
@@ -306,7 +306,7 @@ class FlowRow(QFrame):
 
     def _send(self):
         if self._card.typed_setpoint() is None:
-            self.entry.setStyleSheet(f'border-color: {theme.DANGER};')
+            self._edge(theme.DANGER)
             return
         self._card.send_typed()
         self._paint_unsent()
@@ -314,8 +314,18 @@ class FlowRow(QFrame):
     def _paint_unsent(self):
         if self._card.typed_setpoint() is None:
             return              # a bad number keeps its red edge
-        self.entry.setStyleSheet(
-            f'border-color: {theme.WARN};' if self._card.has_unsent() else '')
+        self._edge(theme.WARN if self._card.has_unsent() else None)
+
+    def _edge(self, colour):
+        """Colour the field's edge, or give it back to the sheet.
+
+        Asked on every pass of readings, so the widget is only restyled when
+        the answer changes: setting a sheet, even the same one, makes Qt
+        polish the widget again.
+        """
+        sheet = f'border-color: {colour};' if colour else ''
+        if self.entry.styleSheet() != sheet:
+            self.entry.setStyleSheet(sheet)
 
     # -- the reading ----------------------------------------------------
     def set_reading(self, flow, setpoint):

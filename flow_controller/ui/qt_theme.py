@@ -303,6 +303,8 @@ def _chevron(direction, colour):
                 value = f'url("{path.as_posix()}")'
         except Exception:       # no image is a cosmetic loss, never a failure
             value = 'none'
+        if value == 'none':
+            return value        # not remembered, so the next sheet tries again
         _CHEVRONS[key] = value
     return _CHEVRONS[key]
 

@@ -918,6 +918,7 @@ class OptimiserPane(QWidget):
         self.model_worker = None
         self._model_drawn = None    # what the slice on screen was fitted from
         self._model_asked = None    # what the running or last fit was asked for
+        self._stats_shown = None
         self._entries = {}          # trial id -> (what it was drawn from, its entry)
         self._lane_state = None     # what the lane last scrolled to the end for
         self._shown_pending = None
@@ -2304,14 +2305,18 @@ class OptimiserPane(QWidget):
                            symbolPen=None, symbolBrush=theme.TEXT_BRIGHT)
         else:
             self.best_label.setText("No completed tests.")
-        while self.model_stats.count():
-            self._discard(self.model_stats.takeAt(0).widget())
+        stats = None
         if experiment:
             planned = experiment.planned_tests
             stats = [("Lowest NO", f"{best['result']['corrected_no']:.1f} ppm" if completed else "—"),
                      ("At test", f"{best['number']:02d}" if completed else "—"),
                      ("Tests", f"{len(completed)}" + (f" of {planned}" if planned else ""))]
-            self.model_stats.addWidget(_value_grid(stats))
+        if stats != self._stats_shown:
+            self._stats_shown = stats
+            while self.model_stats.count():
+                self._discard(self.model_stats.takeAt(0).widget())
+            if stats:
+                self.model_stats.addWidget(_value_grid(stats))
         names = experiment.config.variable_names if experiment else ()
         if tuple(self.model_axis.itemData(i) for i in range(self.model_axis.count())) != names:
             self.model_axis.blockSignals(True)

@@ -583,6 +583,14 @@ class ShellTests(unittest.TestCase):
         self.assertEqual(row._span, card.bar_scale())
         self.assertGreater(row._span, 37.25)
 
+        # The same readings again restyle nothing.
+        with patch.object(row.entry, 'setStyleSheet') as restyled, \
+                patch.object(card.entry, 'setStyleSheet') as card_restyled:
+            self.session._publish_pass(datetime.now(), samples, list(samples))
+            self.app.processEvents()
+        restyled.assert_not_called()
+        card_restyled.assert_not_called()
+
         # A number typed in the row is the card's number, and is unsent.
         row.entry.setText('3.5')
         row.entry.textEdited.emit('3.5')

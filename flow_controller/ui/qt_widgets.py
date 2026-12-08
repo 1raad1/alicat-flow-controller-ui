@@ -925,7 +925,7 @@ class UnitCard(QFrame):
         row for the same controller is always showing, and passes the figure
         on so that "not sent" is judged against what the controller holds now.
         """
-        if setpoint is None:
+        if setpoint is None or self._held == float(setpoint):
             return
         self._held = float(setpoint)
         if self._touched:
