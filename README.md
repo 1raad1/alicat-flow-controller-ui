@@ -10,7 +10,7 @@
   <img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6">
   <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white">
   <img alt="Qt for Python (PySide6)" src="https://img.shields.io/badge/UI-PySide6%20%2F%20Qt-41CD52?logo=qt&logoColor=white">
-  <img alt="Version 3.0.0" src="https://img.shields.io/badge/version-3.0.0-informational">
+  <img alt="Version 4.0.0" src="https://img.shields.io/badge/version-4.0.0-informational">
 </p>
 
 <p align="center">

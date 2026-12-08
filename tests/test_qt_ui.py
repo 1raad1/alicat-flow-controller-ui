@@ -170,15 +170,16 @@ class QtUiTests(unittest.TestCase):
         self.assertTrue(all(not button.isEnabled()
                             for button in bar.buttons.values()))
 
-    def test_font_settings_are_dropdowns_with_dm_sans_default(self):
+    def test_font_settings_are_dropdowns_with_the_system_face_default(self):
         config = qt_config.defaults()
-        self.assertEqual(config['font']['ui_family'], 'DM Sans')
+        self.assertEqual(config['font']['ui_family'], 'Segoe UI Variable Text')
 
         dialog = SettingsDialog(config)
         pickers = dialog.findChildren(QComboBox)
         self.assertEqual(len(pickers), 2)
         self.assertTrue(all(not picker.isEditable() for picker in pickers))
-        self.assertIn('DM Sans', [picker.currentText() for picker in pickers])
+        self.assertIn('Segoe UI Variable Text',
+                      [picker.currentText() for picker in pickers])
         dialog.close()
 
     def test_standard_is_the_startup_default_and_connection_keeps_it(self):
