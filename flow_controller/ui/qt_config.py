@@ -112,10 +112,10 @@ DEFAULTS = {
         # The user's gas palette.  Its white is left out: it is the colour
         # of the text here and cannot be seen on the light window.
         'gas': {
-            'NH3': '#f28f3b',
+            'NH3': '#c8553d',
             'H2': '#ffd5c2',
             'Air': '#588b8b',
-            'CH4': '#c8553d',
+            'CH4': '#f28f3b',
         },
     },
     'glass': {
@@ -198,10 +198,10 @@ DEFAULTS = {
             # The same four hues.  The peach and the orange are deepened,
             # since a gas name is text and those two do not read on white.
             'gas': {
-                'NH3': '#c9670f',
+                'NH3': '#c8553d',
                 'H2': '#bd7f63',
                 'Air': '#447575',
-                'CH4': '#c8553d',
+                'CH4': '#c9670f',
             },
         },
         'glass': {

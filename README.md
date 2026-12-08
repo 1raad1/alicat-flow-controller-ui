@@ -259,12 +259,12 @@ and its traces in the sequence editor.
 
 | Gas | Dark | Light | Code |
 | --- | --- | --- | --- |
-| NH3 | `#f28f3b` | `#c9670f` | [`qt_config.py:115`](flow_controller/ui/qt_config.py#L115), [`qt_config.py:201`](flow_controller/ui/qt_config.py#L201) |
+| NH3 | `#c8553d` | `#c8553d` | [`qt_config.py:115`](flow_controller/ui/qt_config.py#L115), [`qt_config.py:201`](flow_controller/ui/qt_config.py#L201) |
 | H2 | `#ffd5c2` | `#bd7f63` | |
 | Air | `#588b8b` | `#447575` | |
-| CH4 | `#c8553d` | `#c8553d` | |
+| CH4 | `#f28f3b` | `#c9670f` | |
 
-The light colours of NH3, H2 and Air are deeper shades of the dark ones, because a gas name is text
+The light colours of H2, Air and CH4 are deeper shades of the dark ones, because a gas name is text
 and the paler tones do not read on a light window.
 
 **Layout.** Layout controls for the active tab are in the row under the first. Run status is along
