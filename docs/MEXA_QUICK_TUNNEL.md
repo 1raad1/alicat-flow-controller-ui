@@ -20,7 +20,7 @@ that measurements are suitable for experimental use.
    replacement bridge takes ownership of the COM port.
 2. Copy the analyser bridge's **Shared key**. This authenticates measurements
    and is different from the relay publisher key.
-3. In the flow app's **MEXA analyser** tab, select **Wormhole (temporary hosting
+3. In the flow app's **NO Analyser** tab, select **Wormhole (temporary hosting
    on this PC)**.
    Paste the shared key. Choose whether to save received logs and select a
    folder if logging is on. Live optimiser capture requires receiver logs.

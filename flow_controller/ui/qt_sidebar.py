@@ -778,6 +778,6 @@ class Sidebar(QWidget):
         column.setContentsMargins(theme.PAD_SM + 2, theme.PAD_SM + 2,
                                   theme.PAD_SM + 2, theme.PAD_MD)
         column.setSpacing(theme.PAD_SM - 2)
-        column.addWidget(_text('Stops', 'SideHeading'))
+        column.addWidget(_text('Send and stop', 'SideHeading'))
         column.addWidget(stops)
         return holder

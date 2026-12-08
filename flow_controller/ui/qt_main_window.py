@@ -70,7 +70,8 @@ WINDOW_BUTTON_WIDTH = 46
 #: Icon and short label for each page, in tab order.  The tab widget keeps
 #: the full names; these are what there is room for in the first row.
 NAV = (('plug', 'Connection'), ('gauge', 'Operation'), ('chart', 'Graphs'),
-       ('flask', 'MEXA'), ('camera', 'Camera'), ('sparkles', 'Optimiser'))
+       ('flask', 'NO Analyser'), ('camera', 'Camera'),
+       ('sparkles', 'Bayesian Optimiser'))
 
 
 class WindowButton(QAbstractButton):
@@ -314,12 +315,6 @@ class MainWindow(QMainWindow):
         self._log_button.clicked.connect(self._toggle_logging)
         row.addWidget(self._log_button)
 
-        # Filled in by ``_build_sidebar``, which builds the three safety
-        # buttons together and hands the send button up to this row.
-        self._send_slot = QHBoxLayout()
-        self._send_slot.setContentsMargins(0, 0, 0, 0)
-        row.addLayout(self._send_slot)
-
         # Appearance: light or dark, frosted or opaque, and how frosted.
         mode = QPushButton()
         mode.setObjectName('IconButton')
@@ -462,9 +457,9 @@ class MainWindow(QMainWindow):
         tabs.addTab(self.connection_tab, 'Connection && Assignment')
         tabs.addTab(self.operation_tab, 'Operation && Monitoring')
         tabs.addTab(self.logging_tab, 'Logging && Graphs')
-        tabs.addTab(self.mexa_tab, 'MEXA analyser')
+        tabs.addTab(self.mexa_tab, 'NO Analyser')
         tabs.addTab(self.camera_tab, 'Camera')
-        tabs.addTab(self.optimiser_tab, 'Bayesian optimiser')
+        tabs.addTab(self.optimiser_tab, 'Bayesian Optimiser')
         self.operation_tab.camera_card.settings_requested.connect(
             lambda: tabs.setCurrentWidget(self.camera_tab))
 
@@ -521,18 +516,17 @@ class MainWindow(QMainWindow):
         self.layout_bar.setVisible(getattr(page, 'panel_bar', None) is not None)
 
     def _build_sidebar(self):
-        """The sidebar, and the send button it hands up to the first row.
+        """The sidebar, with the three batch buttons at its foot.
 
-        The three safety buttons are built together by ``SafetyBar`` so they
-        share one arming rule.  The two stops stay in it, at the foot of the
-        sidebar; the send goes to the first row, and asks before it writes.
+        The buttons are built together by ``SafetyBar`` so they share one
+        arming rule, and stay in its order: the send, which asks before it
+        writes, above the two stops.  Each carries its function key.
         """
         stops = SafetyBar(self.session, self._review_send, vertical=True)
         self._safety = stops
         send = stops.buttons['SET ALL FLOWS']
-        stops.layout().removeWidget(send)
-        send.setText('Set all flows')
-        send.setObjectName('TopButton')
+        send.setText(' Set all flows')
+        send.setObjectName('SideSend')
         send.setIcon(qt_icons.icon('send', theme.ON_ACCENT, 13))
         send.setIconSize(QSize(theme.scale(13), theme.scale(13)))
         send.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -540,8 +534,8 @@ class MainWindow(QMainWindow):
         send.setToolTip('Review every setpoint field against what its '
                         'controller holds, then send them together '
                         f"({SAFETY_KEYS['SET ALL FLOWS']}).")
-        self._send_slot.addWidget(send)
         self._send_button = send
+        self._send_hint = self._key_hint(send, 'SET ALL FLOWS', 'accent')
         for key, text, name, icon_color in (
                 ('ZERO FUEL', 'Zero fuel', 'StopFuel', theme.WARN),
                 ('ZERO ALL', 'Zero all', 'StopAll', '#ffffff')):
@@ -553,6 +547,7 @@ class MainWindow(QMainWindow):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setToolTip(
                 f"{button.toolTip().rstrip('.')} ({SAFETY_KEYS[key]}).")
+            self._key_hint(button, key, name)
 
         sidebar = Sidebar(self.session, self.camera, self.operation_tab, stops,
                           row_height=theme.scale(ROW_HEIGHT),
@@ -560,6 +555,23 @@ class MainWindow(QMainWindow):
         sidebar.page_requested.connect(self._show_page)
         self.sidebar = sidebar
         return sidebar
+
+    @staticmethod
+    def _key_hint(button, name, kind):
+        """Write a batch button's function key at its right-hand edge.
+
+        A label inside the button, which lets clicks through.  ``kind`` picks
+        its colour: a faint tone of whatever the button's own text is.
+        """
+        hint = QLabel(SAFETY_KEYS[name], button)
+        hint.setObjectName('KeyHint')
+        hint.setProperty('on', kind)
+        hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        line = QHBoxLayout(button)
+        line.setContentsMargins(0, 0, theme.scale(11), 0)
+        line.addStretch(1)
+        line.addWidget(hint)
+        return hint
 
     def _remember_sidebar(self, *_args):
         self._sidebar_width = self._split.sizes()[0]
@@ -735,8 +747,10 @@ class MainWindow(QMainWindow):
             button.setProperty('variant', variant)
             button.setIcon(qt_icons.icon(
                 'send', theme.ON_ACCENT if unsent else theme.TEXT_BRIGHT, 13))
-            button.style().unpolish(button)
-            button.style().polish(button)
+            self._send_hint.setProperty('on', variant)
+            for widget in (button, self._send_hint):
+                widget.style().unpolish(widget)
+                widget.style().polish(widget)
 
     def _on_optimiser_progress(self, text):
         self._optimiser_text = str(text or '')

@@ -1190,7 +1190,7 @@ class OptimiserPane(QWidget):
                                 "delay is available.")
         self.live = QCheckBox("Live MEXA capture")
         self.live.setToolTip(
-            "Capture NO/O2 automatically from the MEXA network link. Connect in the MEXA analyser tab "
+            "Capture NO/O2 automatically from the MEXA network link. Connect in the NO Analyser tab "
             "with receiver logging enabled. Live capture requires validated, uncorrected dry readings, "
             "with no gaps or alarms. Simulation is excluded.")
         self.live.setChecked(self.controller.live_mode)

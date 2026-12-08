@@ -394,6 +394,43 @@ class ShellTests(unittest.TestCase):
                          glass['frost_alpha'])
         self.assertEqual(theme.frost_alpha(glass, None, 80), 0)
 
+    def test_the_send_sits_above_the_stops_and_each_shows_its_key(self):
+        window = self.window
+        buttons = window._safety.buttons
+        order = ['SET ALL FLOWS', 'ZERO FUEL', 'ZERO ALL']
+        # All three are in the sidebar, in that order from the top.
+        self.assertIs(window._send_button, buttons['SET ALL FLOWS'])
+        tops = []
+        for name in order:
+            button = buttons[name]
+            self.assertTrue(window.sidebar.isAncestorOf(button), name)
+            tops.append(button.mapTo(window, QPoint(0, 0)).y())
+        self.assertEqual(tops, sorted(tops))
+        self.assertLess(tops[0], tops[1])
+
+        for name in order:
+            button = buttons[name]
+            hint = button.findChild(QLabel, 'KeyHint')
+            self.assertEqual(hint.text(), SAFETY_KEYS[name])
+            # At the right-hand edge, clear of the button's own text, and
+            # no obstacle to a click on the button.
+            self.assertGreater(hint.geometry().left(), button.width() * 0.6)
+            self.assertLessEqual(hint.geometry().right(), button.width())
+            self.assertTrue(hint.testAttribute(
+                Qt.WidgetAttribute.WA_TransparentForMouseEvents))
+        with patch.object(window.operation_tab, 'review_send_all') as review:
+            hint = window._send_button.findChild(QLabel, 'KeyHint')
+            QTest.mouseClick(window._send_button, Qt.MouseButton.LeftButton,
+                             pos=hint.geometry().center())
+        review.assert_called_once()
+
+        # The key follows the send button's colour when fields are waiting.
+        self._readings({unit: 2.0 for unit in SELECTION})
+        self.assertEqual(window._send_hint.property('on'), 'plain')
+        window.operation_tab._cards['A'].entry.setText('12.5')
+        self.assertEqual(window._send_button.property('variant'), 'accent')
+        self.assertEqual(window._send_hint.property('on'), 'accent')
+
     def test_the_function_keys_press_the_batch_buttons(self):
         window = self.window
         self.assertEqual(SAFETY_KEYS, {'SET ALL FLOWS': 'F5',

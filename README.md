@@ -187,21 +187,20 @@ before using **Set all flows**.
 | **Connection** | choose serial settings, scan the bus, inspect gas tables, assign roles, connect controllers, check live telemetry |
 | **Operation** | enter set points, set ramps and display scales, start logs, calculate staged targets, run sequences, read the system log |
 | **Graphs** | plot flow, set point, pressure, temperature, set-point error or valve drive, and export the retained history |
-| **MEXA** | connect the analyser stream and configure received-data logging ([Section 2.7](#27-mexa-analyser-link)) |
+| **NO Analyser** | connect the analyser stream and configure received-data logging ([Section 2.7](#27-mexa-analyser-link)) |
 | **Camera** | discover USB cameras, choose the photo folder, control live view and capture ([Camera setup](docs/CAMERA.md)) |
-| **Optimiser** | run a Bayesian campaign: suggest a test, measure it, read the model, the history and the maps ([Section 5](#5-bayesian-optimiser-running-a-campaign)) |
+| **Bayesian Optimiser** | run a Bayesian campaign: suggest a test, measure it, read the model, the history and the maps ([Section 5](#5-bayesian-optimiser-running-a-campaign)) |
 
-**Window.** There is no title bar. The first row holds the tabs, the logging state, **Set all
-flows**, the light or dark button and the minimise, maximise and close buttons. Drag an empty part of that row, or
+**Window.** There is no title bar. The first row holds the tabs, the logging state, the appearance
+button and the minimise, maximise and close buttons. Drag an empty part of that row, or
 the name at the top of the sidebar, to move the window, and drag an edge or a corner to resize it
-([`qt_main_window.py:421`](flow_controller/ui/qt_main_window.py#L421), [`qt_win_frame.py:341`](flow_controller/ui/qt_win_frame.py#L341)). Off Windows
+([`qt_main_window.py:416`](flow_controller/ui/qt_main_window.py#L416), [`qt_win_frame.py:341`](flow_controller/ui/qt_win_frame.py#L341)). Off Windows
 the system's own title bar is kept ([`qt_win_frame.py:138`](flow_controller/ui/qt_win_frame.py#L138)).
 
 | In the first row | Shows | Click to | Code |
 | --- | --- | --- | --- |
-| Logging state | **Not logging**, in amber while monitoring runs with no log open. **REC** and the file name while a log is being written. | start or stop the log | [`qt_main_window.py:693`](flow_controller/ui/qt_main_window.py#L693) |
-| **Set all flows** | the number of set-point fields not yet sent | review and send them ([Section 2.3](#23-controls-and-safety)) | [`qt_main_window.py:726`](flow_controller/ui/qt_main_window.py#L726) |
-| Gear | | open the appearance menu: **Dark**, **Light**, **Opaque window** and **Blur strength** | [`qt_main_window.py:848`](flow_controller/ui/qt_main_window.py#L848) |
+| Logging state | **Not logging**, in amber while monitoring runs with no log open. **REC** and the file name while a log is being written. | start or stop the log | [`qt_main_window.py:705`](flow_controller/ui/qt_main_window.py#L705) |
+| Gear | | open the appearance menu: **Dark**, **Light**, **Opaque window** and **Blur strength** | [`qt_main_window.py:862`](flow_controller/ui/qt_main_window.py#L862) |
 
 **Sidebar.** Drag its right edge to set its width, from 216 to 460 pixels at the default scale
 ([`qt_sidebar.py:39`](flow_controller/ui/qt_sidebar.py#L39)).
@@ -212,7 +211,7 @@ the system's own title bar is kept ([`qt_win_frame.py:138`](flow_controller/ui/q
 | **Sequences** | every saved sequence, newest first, with its duration and keyframe count. Point at a row for its rename and delete buttons, or right-click it ([Section 2.4](#24-sequences)). | [`qt_sidebar.py:105`](flow_controller/ui/qt_sidebar.py#L105) |
 | **Camera** | **Open** shows a small camera view with a **Live view** button. **Camera tab** opens the full controls. | [`qt_sidebar.py:621`](flow_controller/ui/qt_sidebar.py#L621) |
 | **Links** | state of the Alicat bus, the MEXA analyser, the LabVIEW UDP listener and the camera. Click a row to open the tab that manages it. | [`qt_sidebar.py:705`](flow_controller/ui/qt_sidebar.py#L705) |
-| **Stops** | **Zero fuel** and **Zero all** ([Section 2.3](#23-controls-and-safety)) | |
+| **Send and stop** | **Set all flows**, with the number of set-point fields not yet sent, above **Zero fuel** and **Zero all**. Each has its function key at its right-hand edge ([Section 2.3](#23-controls-and-safety)). | [`qt_main_window.py:518`](flow_controller/ui/qt_main_window.py#L518), [`qt_main_window.py:738`](flow_controller/ui/qt_main_window.py#L738) |
 
 **Controller rows.** A row is shaded from its left edge by the flow as a share of the span of the
 bar on the controller's card, with a mark on the lower edge at the set point the controller reports
@@ -232,9 +231,9 @@ behind it. The choices are kept in `ui_theme.json`
 ([`qt_config.py:312`](flow_controller/ui/qt_config.py#L312)). There are no other appearance
 settings. A mode, or **Opaque window**, chosen while controllers are connected, or while
 monitoring, logging or a sequence is running, is saved at once and applied when that stops
-([`qt_main_window.py:958`](flow_controller/ui/qt_main_window.py#L958)). **Blur strength** is
+([`qt_main_window.py:972`](flow_controller/ui/qt_main_window.py#L972)). **Blur strength** is
 applied as the slider is dragged, at any time
-([`qt_main_window.py:931`](flow_controller/ui/qt_main_window.py#L931)).
+([`qt_main_window.py:945`](flow_controller/ui/qt_main_window.py#L945)).
 
 Windows blurs what is behind the window, by one of two methods
 ([`qt_win_frame.py:207`](flow_controller/ui/qt_win_frame.py#L207)). Windows fixes the width of
@@ -251,7 +250,7 @@ same colours, **Opaque window** is ticked and cannot be changed, and there is no
 
 Because the width of the blur is fixed, **Blur strength** $s$, from 0 to 100, sets the tint the
 window lays over the blur: dark in dark mode, pale in light mode, with alpha $a$ on a scale of 0
-to 255 ([`qt_theme.py:141`](flow_controller/ui/qt_theme.py#L141)).
+to 255 ([`qt_theme.py:148`](flow_controller/ui/qt_theme.py#L148)).
 
 ```math
 a=a_0+(a_{100}-a_0)\frac{s}{100}
@@ -289,7 +288,7 @@ and the paler tones do not read on a light window.
 
 **Layout.** Layout controls for the active tab are in the row under the first. Run status is along
 the bottom, with the optimiser's progress while a test is running
-([`qt_main_window.py:741`](flow_controller/ui/qt_main_window.py#L741)). **Controls**, **Sequence** and **Plot controls**
+([`qt_main_window.py:755`](flow_controller/ui/qt_main_window.py#L755)). **Controls**, **Sequence** and **Plot controls**
 fold or reopen their panels without stopping acquisition or a running sequence. Drag a divider to resize, or double-click it to reset the split.
 With a divider focused, the arrow keys resize by 10 pixels, or 50 with Shift
 ([`qt_motion_panels.py:405`](flow_controller/ui/qt_motion_panels.py#L405)), and Enter folds or
@@ -351,8 +350,8 @@ affects the display only. The log keeps its equivalence-ratio columns.
 
 ### 2.3 Controls and safety
 
-These controls are available from every tab. **Set all flows** is in the first row. The two
-stops are at the foot of the sidebar and act at once, with no confirmation.
+These controls are available from every tab, at the foot of the sidebar: **Set all flows**, then
+the two stops under it. The stops act at once, with no confirmation.
 
 | Control | Key | Action | Code |
 | --- | --- | --- | --- |
@@ -360,7 +359,7 @@ stops are at the foot of the sidebar and act at once, with no confirmation.
 | **Zero fuel** | F9 | zero every assigned controller whose gas name, trimmed and ignoring case, is not `Air` | [`safety.py:30`](flow_controller/domain/safety.py#L30) |
 | **Zero all** | F12 | zero every assigned controller | |
 
-A key is a click on its button ([`qt_main_window.py:581`](flow_controller/ui/qt_main_window.py#L581)).
+A key is a click on its button ([`qt_main_window.py:593`](flow_controller/ui/qt_main_window.py#L593)).
 It works on every tab. It does nothing while the buttons are greyed out, and nothing while a
 dialog is open: close the dialog first.
 
@@ -607,14 +606,14 @@ The application listens for two UDP datagrams, read without regard to case
 | `stop` | close the active log; with an armed optimiser test, first complete the delayed NO collection ([Section 4.7](#47-no-response-time-and-window-timing)) | [`session.py:2946`](flow_controller/core/session.py#L2946) |
 
 The listener starts on `127.0.0.1:61557` when the application opens
-([`qt_main_window.py:214`](flow_controller/ui/qt_main_window.py#L214)). Its controls are under
+([`qt_main_window.py:215`](flow_controller/ui/qt_main_window.py#L215)). Its controls are under
 **Operation > Logging & Acquisition**: **LabVIEW UDP host**, **LabVIEW UDP port**
 and one button that changes between **Stop Listener** and **Start Listener**. A listener you have
 stopped stays stopped. Rows are written only while monitoring is running.
 
 ### 2.7 MEXA analyser link
 
-The **MEXA** tab receives the MEXA-584L stream from the bridge on the analyser PC.
+The **NO Analyser** tab receives the MEXA-584L stream from the bridge on the analyser PC.
 
 | Route | Use | Guide |
 | --- | --- | --- |
@@ -2186,7 +2185,7 @@ The tab is described in [Section 5.6](#56-maps-tab).
 
 ## 5. Bayesian optimiser: running a campaign
 
-Open the **Optimiser** tab. The program suggests and records. It never
+Open the **Bayesian Optimiser** tab. The program suggests and records. It never
 sends a flow command: the operator loads each set of targets into the normal fields and applies
 them with the normal controls, so MAX FLOW limits and ramps ([Section 2.3](#23-controls-and-safety))
 still apply. Safe end points do not imply a safe transition between them.
@@ -2402,7 +2401,7 @@ plots each test and the lowest value measured up to it
 4. **Prepare the measurement.** Switch the pilot off. Tick **Pilot off**, which states that it
    stays off throughout the measurement, and **Flows settled**, which states that the burner and
    flows are settled and the analyser is settled or a calibrated delay is available. For live NO
-   and O2, connect the bridge on the **MEXA** tab with **Save received MEXA logs on this PC** on,
+   and O2, connect the bridge on the **NO Analyser** tab with **Save received MEXA logs on this PC** on,
    then tick **Live MEXA capture**. Without live capture, average the analyser's uncorrected dry NO and O2 by hand
    over the window.
 5. **Start a window.** For NO only, click **Start window**

@@ -147,7 +147,7 @@ class MexaTab(QWidget):
         card.add(note("Choose whether to save every received sample to CSV and raw JSONL. "
                       "With this off, the live display still works and the normal flow logger can save "
                       "MEXA values when you start it separately. Live optimiser capture requires receiver logging. "
-                      "Use live capture in the Bayesian optimiser to average each analyser sample once. "
+                      "Use live capture in the Bayesian Optimiser tab to average each analyser sample once. "
                       "No stream reconnection changes burner settings."))
         card.add(note("Choose logging before connecting; disconnect to change it. "
                       "The analyser PC's local logging choice is independent."))

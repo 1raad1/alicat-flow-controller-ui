@@ -52,6 +52,13 @@ def hex_rgb(value):
         return (0, 0, 0)
 
 
+def mix(color, other, share):
+    """``color`` with ``share`` of it kept and the rest ``other``, as hex."""
+    return '#' + ''.join(
+        f'{round(a * share + b * (1 - share)):02x}'
+        for a, b in zip(hex_rgb(color), hex_rgb(other)))
+
+
 def tint(color, alpha):
     """A config colour plus an alpha -> the RGBA tuple the painters want."""
     return hex_rgb(color) + (int(alpha),)
@@ -435,7 +442,6 @@ QLabel[face="mono"] {{ font-family: {FONT_MONO}; }}
     border-color: {rgba(hex_rgb(DANGER_HOVER) + (130,))};
 }}
 #LogButton[state="idle"] {{ color: {TEXT_MUTED}; }}
-#TopButton {{ padding: 5px 11px; font-weight: 500; }}
 
 #SideHeading {{ color: {TEXT_DIM}; font-size: {pt(8)}pt; }}
 #SideMeta {{ color: {TEXT_DIM}; font-size: {pt(8)}pt;
@@ -458,6 +464,18 @@ QLabel[face="mono"] {{ font-family: {FONT_MONO}; }}
 #SideRowSub {{ color: {TEXT_DIM}; font-size: {pt(8)}pt; }}
 #SideRow[on="1"] #SideRowSub {{ color: {INFO}; }}
 #MiniButton {{ padding: 2px 9px; font-size: {pt(8)}pt; }}
+
+/* The send, above the stops and shaped like them. */
+#SideSend {{ text-align: left; padding: 8px 12px; font-weight: 500; }}
+
+/* The function key at the right-hand edge of each of the three, in a faint
+   tone of the button's own text. */
+#KeyHint {{ font-family: {FONT_MONO}; font-size: {pt(8)}pt;
+            color: {TEXT_DIM}; }}
+#KeyHint[on="accent"] {{ color: {mix(ON_ACCENT, ACCENT, 0.6)}; }}
+#KeyHint[on="StopFuel"] {{ color: {mix(WARN, BG, 0.6)}; }}
+#KeyHint[on="StopAll"] {{ color: {mix('#ffffff', STOP, 0.62)}; }}
+#KeyHint:disabled {{ color: rgba(255, 255, 255, 44); }}
 
 /* The two stops.  Zero fuel is an outline, Zero all a filled block: the one
    that shuts everything is the one the eye has to find first. */
