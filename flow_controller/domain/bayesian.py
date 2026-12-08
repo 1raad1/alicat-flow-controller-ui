@@ -2,8 +2,12 @@
 
 No Qt, persistence, serial I/O or actuation. NO optimisation integrates over
 uncertain latent baseline values (Monte Carlo noisy expected improvement).
-Joint NO/pressure mapping instead reduces integrated latent response variance.
+Pressure results never enter the search; response_maps.py fits maps afterwards.
 Parameter bounds and flow ceilings are known constraints, not learned safety.
+
+Throughput is either a thermal input (fixed, or searched) or a searched Stage 1
+inlet bulk velocity, in which case thermal input is a derived result of the
+blend, stage-1 phi, fuel split and velocity rather than an independent input.
 """
 
 from __future__ import annotations
@@ -17,21 +21,31 @@ import warnings
 import numpy as np
 
 from .gas_properties import O2_CORRECTION_AIR_PERCENT
-from .rql import AutoCalcRequest, auto_calc
+from .rql import (AutoCalcRequest, auto_calc, power_for_stage1_velocity,
+                  stage1_bulk_velocity)
 
 
 AIR_O2 = O2_CORRECTION_AIR_PERCENT  # compatibility name: reporting convention
 BASE_VARIABLES = ("h2_fraction", "phi_stage1", "phi_overall")
-OPTIONAL_VARIABLES = ("power_kw", "split_rich")
+OPTIONAL_VARIABLES = ("bulk_velocity", "power_kw", "split_rich")
+THROUGHPUTS = ("power", "bulk_velocity")
+MAX_INLET_AREA_MM2 = 3_141_592.6536  # a 2 m bore; anything larger is a units mistake
 VARIABLE_LABELS = {
     "h2_fraction": "H2 fraction",
     "phi_stage1": "stage-1 phi",
     "phi_overall": "overall phi",
+    "bulk_velocity": "stage-1 inlet bulk velocity",
     "power_kw": "thermal input",
     "split_rich": "stage-1 fuel split",
 }
-# Public compatibility name used by older callers and documentation.
-PARAMETERS = tuple(VARIABLE_LABELS[key] for key in BASE_VARIABLES)
+# Matérn length-scale bounds in normalised 0..1 coordinates (all GP models).
+LENGTH_SCALE_BOUNDS = (.03, 3.0)
+# Convergence diagnostics stored with each model suggestion; they
+# never change which point is suggested.
+LCB_MULTIPLIER = 2.0
+ELSEWHERE_RADIUS = 0.15
+# Baseline fantasies averaged by noisy expected improvement.
+MONTE_CARLO_DRAWS = 128
 
 
 def finite(value, name):
@@ -57,19 +71,21 @@ class SearchConfig:
     optimise_power: bool = False
     optimise_split: bool = False
     candidate_pool_size: int | None = None
-    objective_mode: str = "minimise_no"
-    pressure_metric: str = "rms_pa"
-    mapping_no_weight: float = 0.5
+    throughput: str = "power"
+    inlet_area_mm2: float | None = None
 
     def __post_init__(self):
-        if self.objective_mode not in ("minimise_no", "map_no_pressure"):
-            raise ValueError("Objective mode must be minimise_no or map_no_pressure.")
-        if self.pressure_metric not in ("rms_pa", "peak_abs_pa", "dominant_amplitude_pa"):
-            raise ValueError("Pressure metric must be rms_pa, peak_abs_pa or dominant_amplitude_pa.")
-        weight = finite(self.mapping_no_weight, "Mapping NO weight")
-        if not 0 < weight < 1:
-            raise ValueError("Mapping NO weight must be strictly between 0 and 1 so both responses count.")
-        object.__setattr__(self, "mapping_no_weight", weight)
+        if self.throughput not in THROUGHPUTS:
+            raise ValueError("Throughput must be power or bulk_velocity.")
+        velocity = self.throughput == "bulk_velocity"
+        if self.inlet_area_mm2 is not None or velocity:
+            if self.inlet_area_mm2 is None:
+                raise ValueError("Bulk-velocity limits require the Stage 1 inlet area.")
+            area = finite(self.inlet_area_mm2, "Stage 1 inlet area")
+            if not 0 < area <= MAX_INLET_AREA_MM2:
+                raise ValueError("Stage 1 inlet area must be greater than 0 and at most "
+                                 f"{MAX_INLET_AREA_MM2:g} mm2.")
+            object.__setattr__(self, "inlet_area_mm2", area)
         for name in ("power_kw", "split_rich", "reference_o2", "window_seconds"):
             object.__setattr__(self, name, finite(getattr(self, name), name))
         if self.power_kw <= 0:
@@ -83,7 +99,10 @@ class SearchConfig:
         for name in ("optimise_power", "optimise_split"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"{name} must be true or false.")
-        dimensions = 3 + self.optimise_power + self.optimise_split
+        if velocity and self.optimise_power:
+            raise ValueError("Thermal input follows from bulk velocity, blend, stage-1 phi and "
+                             "fuel split; it cannot also be searched.")
+        dimensions = 3 + velocity + self.optimise_power + self.optimise_split
         if self.initial_points is None:
             object.__setattr__(self, "initial_points", dimensions + 1)
         if (isinstance(self.initial_points, bool)
@@ -125,7 +144,8 @@ class SearchConfig:
     @property
     def variable_names(self):
         names = list(BASE_VARIABLES)
-        enabled = {"power_kw": self.optimise_power, "split_rich": self.optimise_split}
+        enabled = {"bulk_velocity": self.throughput == "bulk_velocity",
+                   "power_kw": self.optimise_power, "split_rich": self.optimise_split}
         names.extend(name for name in OPTIONAL_VARIABLES if enabled[name])
         return tuple(names)
 
@@ -141,8 +161,14 @@ class SearchConfig:
         for name, (lo, hi) in zip(self.variable_names, self.bounds):
             if not lo <= values[name] <= hi:
                 raise ValueError(f"{VARIABLE_LABELS[name]} is outside this experiment's bounds.")
-        values.setdefault("power_kw", self.power_kw)
         values.setdefault("split_rich", self.split_rich)
+        if self.throughput == "bulk_velocity":
+            # Thermal input is a result here, not an input: see rql.py.
+            values["power_kw"] = power_for_stage1_velocity(
+                values["bulk_velocity"], self.inlet_area_mm2, values["h2_fraction"],
+                values["phi_stage1"], values["split_rich"])
+        else:
+            values.setdefault("power_kw", self.power_kw)
         return values
 
     def request(self, point):
@@ -155,6 +181,9 @@ class SearchConfig:
         point = list(window["observed_point"])
         if len(point) != 3:
             raise ValueError("Measured operating point must have three combustion coordinates.")
+        if self.throughput == "bulk_velocity":
+            point.append(finite(stage1_bulk_velocity(window["mean_flows"], self.inlet_area_mm2),
+                                "Measured stage-1 inlet bulk velocity"))
         if self.optimise_power:
             point.append(finite(window["power_kw"], "Measured thermal input"))
         if self.optimise_split:
@@ -212,7 +241,35 @@ def _latent_posterior(gp, baseline, candidates):
     return mean[:n], mean[n:], cov_bb, cov_bc, variance
 
 
-def noisy_expected_improvement(gp, baseline, candidates, rng, draws=128):
+def fit_gp(x, response, sem, scale, seed=0):
+    """Fit the standardised Matérn-5/2 model with fitted white noise.
+
+    ``x`` is in normalised 0..1 coordinates. ``sem`` is the known standard error
+    of each response, in response units (0 where unknown). Returns the fitted
+    model and the centre that was subtracted before dividing by ``scale``.
+    """
+    from sklearn.exceptions import ConvergenceWarning
+    from sklearn.gaussian_process import GaussianProcessRegressor
+    from sklearn.gaussian_process.kernels import ConstantKernel, Matern, WhiteKernel
+
+    centre = float(response.mean())
+    kernel = ConstantKernel(1.0, (1e-3, 1e3)) * Matern(
+        [.3] * x.shape[1], LENGTH_SCALE_BOUNDS, nu=2.5) + WhiteKernel(.01, (1e-6, 1.0))
+    gp = GaussianProcessRegressor(kernel=kernel, alpha=(sem / scale) ** 2 + 1e-8,
+                                 n_restarts_optimizer=1, random_state=seed)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        gp.fit(x, (response - centre) / scale)
+    return gp, centre
+
+
+def latent_prediction(gp, points):
+    """Latent posterior mean and variance at ``points``, in standardised units."""
+    _, mean, _, _, variance = _latent_posterior(gp, np.empty((0, points.shape[1])), points)
+    return mean, variance
+
+
+def noisy_expected_improvement(gp, baseline, candidates, rng, draws=MONTE_CARLO_DRAWS):
     """Integrate conditional analytic EI over posterior baseline fantasies."""
     from scipy.linalg import cho_solve
     from scipy.special import ndtr
@@ -229,157 +286,16 @@ def noisy_expected_improvement(gp, baseline, candidates, rng, draws=128):
     return np.maximum(ei.mean(axis=0), 0), mu_c, np.sqrt(var_c)
 
 
-def _pressure_values(config, completed):
-    values = []
-    dual = None
-    for trial in completed:
-        pressure = trial.get("pressure")
-        current_dual = isinstance(pressure, dict) and "transducers" in pressure
-        if dual is None:
-            dual = current_dual
-        elif dual != current_dual:
-            raise ValueError("Completed mapping trials cannot mix single and dual pressure summaries.")
-        if current_dual:
-            entries = pressure.get("transducers")
-            if (not isinstance(entries, list) or len(entries) != 2
-                    or [item.get("id") for item in entries if isinstance(item, dict)] != ["pressure_1", "pressure_2"]):
-                raise ValueError("Completed mapping trials require pressure_1 and pressure_2 summaries.")
-            row = []
-            for item in entries:
-                metrics = item.get("metrics")
-                if not isinstance(metrics, dict) or "dominant_amplitude_pa" not in metrics:
-                    raise ValueError("Dual pressure mapping requires dominant_amplitude_pa for each transducer.")
-                value = finite(metrics["dominant_amplitude_pa"], "Pressure dominant_amplitude_pa")
-                if value < 0:
-                    raise ValueError("Pressure amplitude must be nonnegative.")
-                row.append(value)
-            values.append(row)
-            continue
-        if not isinstance(pressure, dict) or config.pressure_metric not in pressure:
-            raise ValueError(f"Completed mapping trials require pressure {config.pressure_metric}.")
-        value = finite(pressure[config.pressure_metric], f"Pressure {config.pressure_metric}")
-        if value < 0:
-            raise ValueError("Pressure amplitude must be nonnegative.")
-        values.append(value)
-    return np.asarray(values, dtype=float)
-
-
-def _fit_mapping_models(config, completed, seed):
-    """Independent, standardized latent response models with fitted white noise.
-
-    NO's supplied SEM contributes known observation variance. Pressure summaries
-    have no inferred SEM: pressure observation noise is fitted from the data.
-    """
-    from sklearn.exceptions import ConvergenceWarning
-    from sklearn.gaussian_process import GaussianProcessRegressor
-    from sklearn.gaussian_process.kernels import ConstantKernel, Matern, WhiteKernel
-    from threadpoolctl import threadpool_limits
-
-    bounds = np.asarray(config.bounds)
-    x = np.asarray([config.observed_vector(t["window"]) for t in completed])
-    x = (x - bounds[:, 0]) / (bounds[:, 1] - bounds[:, 0])
-    no = np.asarray([finite(t["result"]["corrected_no"], "Corrected NO") for t in completed])
-    pressure = _pressure_values(config, completed)
-    errors = np.asarray([0 if t["result"].get("corrected_sem") is None
-                         else finite(t["result"]["corrected_sem"], "Corrected NO SEM")
-                         for t in completed])
-    if np.any(errors < 0):
-        raise ValueError("Corrected NO SEM must be nonnegative.")
-    models = []
-    responses = [(no, errors)]
-    if pressure.ndim == 2:
-        responses.extend((pressure[:, index], np.zeros(len(completed))) for index in range(2))
-    else:
-        responses.append((pressure, np.zeros(len(completed))))
-    for response, sem in responses:
-        centre, scale = float(response.mean()), float(response.std())
-        # Use actual response units even below 1 Pa; a unit-size floor would
-        # change the acquisition when the same pressure data are rescaled.
-        if scale == 0:
-            scale = max(abs(centre), 1.0)
-        kernel = ConstantKernel(1.0, (1e-3, 1e3)) * Matern(
-            [.3] * config.dimensions, (.03, 3.0), nu=2.5) + WhiteKernel(.01, (1e-6, 1.0))
-        gp = GaussianProcessRegressor(kernel=kernel, alpha=(sem / scale) ** 2 + 1e-8,
-                                     n_restarts_optimizer=1, random_state=seed)
-        with threadpool_limits(limits=1), warnings.catch_warnings():
-            warnings.simplefilter("ignore", ConvergenceWarning)
-            gp.fit(x, (response - centre) / scale)
-        models.append((gp, centre, scale))
-    return models
-
-
-def integrated_variance_reduction(gp, reference, candidates):
-    """Fractional reduction in mean reference latent variance from one sample.
-
-    Conditional GP covariance is independent of the as-yet-unobserved response.
-    Future observation variance includes fitted white noise, never latent-only
-    noise-free precision. Reference locations are fixed across all candidates.
-    """
-    _, mean, covariance, cross, variance = _latent_posterior(gp, reference, candidates)
-    reference_variance = max(float(np.maximum(np.diag(covariance), 0).mean()), 1e-12)
-    observation_variance = variance + float(gp.kernel_.k2.noise_level) + 1e-8
-    reduction = np.mean(cross ** 2, axis=0) / observation_variance
-    return np.maximum(reduction / reference_variance, 0), mean, np.sqrt(variance)
-
-
-def _mapping_model_metadata(model, units):
-    gp, centre, scale = model
-    return {
-        "fitted_kernel": str(gp.kernel_),
-        "signal_variance": float(gp.kernel_.k1.k1.constant_value),
-        "matern_length_scales": np.atleast_1d(gp.kernel_.k1.k2.length_scale).astype(float).tolist(),
-        "white_noise_level": float(gp.kernel_.k2.noise_level),
-        "response_centre": centre, "response_scale": scale, "response_units": units,
-    }
-
-
-def predict_mapping(config, trials, points):
-    """Predict latent means and SDs in ppm/Pa at bounded feasible slice points.
-
-    Uses deterministic model fits (seed 0); no candidate selection or actuation.
-    Flow ceilings are campaign-specific and are applied by the slice caller.
-    """
-    from threadpoolctl import threadpool_limits
-    if config.objective_mode != "map_no_pressure":
-        raise ValueError("Mapping predictions require map_no_pressure mode.")
-    completed = [trial for trial in trials if trial["status"] == "completed"]
-    if len(completed) < config.initial_points:
-        raise ValueError("Mapping predictions require the completed initial design.")
-    points = list(points)
-    for point in points:
-        config.targets(point)
-    pressure_values = _pressure_values(config, completed)
-    dual = pressure_values.ndim == 2
-    result = ({"no_mean": [], "no_sd": [], "pressure_1_mean": [], "pressure_1_sd": [],
-               "pressure_2_mean": [], "pressure_2_sd": []} if dual else
-              {"no_mean": [], "no_sd": [], "pressure_mean": [], "pressure_sd": []})
-    if not points:
-        return result
-    bounds = np.asarray(config.bounds)
-    x = (np.asarray(points, dtype=float) - bounds[:, 0]) / (bounds[:, 1] - bounds[:, 0])
-    with threadpool_limits(limits=1):
-        models = _fit_mapping_models(config, completed, seed=0)
-        names = ("no", "pressure_1", "pressure_2") if dual else ("no", "pressure")
-        for name, (gp, centre, scale) in zip(names, models):
-            _, mean, _, _, variance = _latent_posterior(gp, np.empty((0, config.dimensions)), x)
-            result[name + "_mean"] = (mean * scale + centre).tolist()
-            result[name + "_sd"] = (np.sqrt(variance) * scale).tolist()
-    return result
-
-
 def suggest(config, trials, limits=None, seed=0, pool_size=None):
     """Return a feasible suggestion, never a flow command.
 
     Initial design uses space-filling maximin selection from a Sobol pool.
-    Later calls use Matérn-5/2 GPs with fitted residual observation noise:
-    NEI for NO minimisation, or integrated variance reduction for joint mapping.
+    Later calls use a Matérn-5/2 GP with fitted residual observation noise and
+    noisy expected improvement of corrected NO. Pressure results are not read.
     Rejected/invalid points are excluded from the candidate pool, not given
     fabricated zero emissions. Repeats are explicit operator actions.
     """
     from scipy.stats import qmc
-    from sklearn.exceptions import ConvergenceWarning
-    from sklearn.gaussian_process import GaussianProcessRegressor
-    from sklearn.gaussian_process.kernels import ConstantKernel, Matern, WhiteKernel
     from threadpoolctl import threadpool_limits
 
     rng = np.random.default_rng(seed)
@@ -390,18 +306,8 @@ def suggest(config, trials, limits=None, seed=0, pool_size=None):
     pool = qmc.Sobol(dimensions, scramble=True, seed=seed).random_base2(
         int(math.ceil(math.log2(pool_size))))
     sobol_count = len(pool)
-    mapping = config.objective_mode == "map_no_pressure"
     completed = [t for t in trials if t["status"] == "completed"]
-    dual_mapping = False
-    if mapping:
-        pressure_values = _pressure_values(config, completed)
-        dual_mapping = pressure_values.ndim == 2
-        # Keep quadrature locations independent of response values and of the
-        # exclusion of previous trial locations from the suggestion pool.
-        reference = np.asarray([candidate for candidate in pool
-            if all(config.targets(lower + candidate * span).get(role, 0) <= ceiling
-                   for role, ceiling in (limits or {}).items())])[:256]
-    if completed and not mapping:
+    if completed:
         best = min(completed, key=lambda t: t["result"]["corrected_no"])
         centre = (np.asarray(best["point"]) - lower) / span
         pool = np.vstack((pool, np.clip(
@@ -420,18 +326,13 @@ def suggest(config, trials, limits=None, seed=0, pool_size=None):
     if not feasible:
         raise ValueError("No candidate in this sampling pool fits the current flow ceilings. Review bounds and limits.")
     pool = np.asarray(feasible)
+    observed = [config.observed_vector(trial["window"]) for trial in completed]
     training_payload = [{
         "id": trial.get("id"),
-        "observed": config.observed_vector(trial["window"]),
+        "observed": vector,
         "corrected_no": trial["result"]["corrected_no"],
         "corrected_sem": trial["result"].get("corrected_sem"),
-    } for trial in completed]
-    if mapping:
-        effective_pressure_metric = "dominant_amplitude_pa" if dual_mapping else config.pressure_metric
-        for payload, trial in zip(training_payload, completed):
-            payload.update(pressure=trial["pressure"], pressure_metric=effective_pressure_metric)
-    hash_payload = ({"pressure_metric": effective_pressure_metric, "trials": training_payload}
-                    if mapping else training_payload)
+    } for trial, vector in zip(completed, observed)]
     provenance = {
         "algorithm_version": "fcbo-sobol-maximin-v1",
         "seed": int(seed),
@@ -443,13 +344,9 @@ def suggest(config, trials, limits=None, seed=0, pool_size=None):
                                for role, value in (limits or {}).items()},
         "training_trial_count": len(completed),
         "training_data_sha256": hashlib.sha256(json.dumps(
-            hash_payload, sort_keys=True, allow_nan=False,
+            training_payload, sort_keys=True, allow_nan=False,
             separators=(",", ":")).encode("utf-8")).hexdigest(),
     }
-    if mapping:
-        provenance.update(objective_mode=config.objective_mode,
-                          pressure_metric=effective_pressure_metric,
-                          mapping_no_weight=config.mapping_no_weight)
     if len(completed) < config.initial_points:
         if len(tried):
             scores = np.linalg.norm(pool[:, None, :] - tried[None, :, :], axis=2).min(axis=1)
@@ -459,72 +356,29 @@ def suggest(config, trials, limits=None, seed=0, pool_size=None):
         return {"point": (lower + pool[index] * span).tolist(),
                 "method": "Space-filling initial design", **provenance}
 
-    if mapping:
-        with threadpool_limits(limits=1):
-            models = _fit_mapping_models(config, completed, seed)
-            no_score, no_mean, no_sd = integrated_variance_reduction(models[0][0], reference, pool)
-            pressure_results = [integrated_variance_reduction(model[0], reference, pool)
-                                for model in models[1:]]
-        weight = config.mapping_no_weight
-        pressure_score = sum(item[0] for item in pressure_results) / len(pressure_results)
-        score = weight * no_score + (1 - weight) * pressure_score
-        index = int(np.argmax(score))
-        _, no_centre, no_scale = models[0]
-        response = {
-            **provenance,
-            "point": (lower + pool[index] * span).tolist(),
-            "method": "Bayesian NO/pressure integrated variance reduction",
-            "algorithm_version": "fcbo-matern52-no-pressure-ivr-v1",
-            "predicted_no": float(no_mean[index] * no_scale + no_centre),
-            "latent_sd": float(no_sd[index] * no_scale),
-            "mapping_score": float(score[index]),
-            "mapping_no_score": float(no_score[index]),
-            "mapping_pressure_score": float(pressure_score[index]),
-            "mapping_reference_count": len(reference),
-            "no_model": _mapping_model_metadata(models[0], "ppm"),
-        }
-        if len(models) == 2:
-            pressure_mean, pressure_sd = pressure_results[0][1:]
-            _, pressure_centre, pressure_scale = models[1]
-            response.update(
-                predicted_pressure_pa=float(pressure_mean[index] * pressure_scale + pressure_centre),
-                pressure_latent_sd_pa=float(pressure_sd[index] * pressure_scale),
-                pressure_model=_mapping_model_metadata(models[1], "Pa"))
-        else:
-            response["method"] = "Bayesian NO/two-pressure integrated variance reduction"
-            predictions = []
-            for number, (model, values) in enumerate(zip(models[1:], pressure_results), 1):
-                mean, sd = values[1], values[2]
-                _, centre, scale = model
-                predicted = float(mean[index] * scale + centre)
-                uncertainty = float(sd[index] * scale)
-                predictions.append((predicted, uncertainty))
-                response[f"predicted_pressure_{number}_pa"] = predicted
-                response[f"pressure_{number}_latent_sd_pa"] = uncertainty
-                response[f"pressure_{number}_model"] = _mapping_model_metadata(model, "Pa")
-                response[f"mapping_pressure_{number}_score"] = float(values[0][index])
-            worst = max(range(2), key=lambda item: predictions[item][0])
-            response["predicted_pressure_pa"] = predictions[worst][0]
-            response["pressure_latent_sd_pa"] = predictions[worst][1]
-            response["pressure_model"] = response[f"pressure_{worst + 1}_model"]
-            response["algorithm_version"] = "fcbo-matern52-no-dual-pressure-ivr-v1"
-        return response
-
-    x = np.array([config.observed_vector(t["window"]) for t in completed])
-    x = (x - lower) / span
+    x = (np.array(observed) - lower) / span
     y = np.array([t["result"]["corrected_no"] for t in completed])
-    centre, scale = float(y.mean()), max(float(y.std()), 1.0)
-    errors = np.array([t["result"].get("corrected_sem") or 0 for t in completed]) / scale
-    kernel = ConstantKernel(1.0, (1e-3, 1e3)) * Matern(
-        [.3] * dimensions, (.03, 3.0), nu=2.5) + WhiteKernel(.01, (1e-6, 1.0))
-    gp = GaussianProcessRegressor(kernel=kernel, alpha=errors ** 2 + 1e-8,
-                                 n_restarts_optimizer=1, random_state=seed)
-    with threadpool_limits(limits=1), warnings.catch_warnings():
-        warnings.simplefilter("ignore", ConvergenceWarning)
-        gp.fit(x, (y - centre) / scale)
-        acquisition, mean, std = noisy_expected_improvement(gp, np.unique(x, axis=0), pool, rng)
+    scale = max(float(y.std()), 1.0)
+    errors = np.array([t["result"].get("corrected_sem") or 0 for t in completed])
+    tested = np.unique(x, axis=0)
+    with threadpool_limits(limits=1):
+        gp, centre = fit_gp(x, y, errors, scale, seed)
+        acquisition, mean, std = noisy_expected_improvement(gp, tested, pool, rng)
+        # Convergence diagnostics only: computed after the acquisition, with no
+        # further use of rng, so they cannot change the suggested point.
+        tested_mean, _ = latent_prediction(gp, tested)
     index = int(np.argmax(acquisition))
+    best_index = int(np.argmin(tested_mean))
+    best_location = tested[best_index]
+    elsewhere = np.max(np.abs(pool - best_location[None, :]), axis=1) > ELSEWHERE_RADIUS
+    lower_bound = (mean - LCB_MULTIPLIER * std) * scale + centre
     provenance.update({
+        "best_model_no": float(tested_mean[best_index] * scale + centre),
+        "best_model_point": (lower + best_location * span).tolist(),
+        "lowest_lcb_elsewhere": float(lower_bound[elsewhere].min()) if elsewhere.any() else None,
+        "lcb_multiplier": LCB_MULTIPLIER,
+        "elsewhere_radius": ELSEWHERE_RADIUS,
+        "noise_sd_ppm": float(math.sqrt(float(gp.kernel_.k2.noise_level)) * scale),
         "algorithm_version": "fcbo-matern52-nei-v1",
         "fitted_kernel": str(gp.kernel_),
         "signal_variance": float(gp.kernel_.k1.k1.constant_value),
@@ -533,7 +387,7 @@ def suggest(config, trials, limits=None, seed=0, pool_size=None):
         "white_noise_level": float(gp.kernel_.k2.noise_level),
         "response_centre_ppm": centre,
         "response_scale_ppm": scale,
-        "monte_carlo_draws": 128,
+        "monte_carlo_draws": MONTE_CARLO_DRAWS,
     })
     return {"point": (lower + pool[index] * span).tolist(),
             "method": "Bayesian noisy expected improvement",

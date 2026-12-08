@@ -15,6 +15,10 @@ import uuid
 import numpy as np
 
 from ..domain.bayesian import SearchConfig, corrected_no, finite
+from ..domain.convergence import (DEFAULT_CONSECUTIVE, DEFAULT_MIN_IMPROVEMENT_PPM,
+                                  assess_convergence, default_min_tests,
+                                  validate_convergence_settings)
+from ..domain.rql import stage1_bulk_velocity
 from ..domain.pressure import validate_pressure_summary, pressure_signature
 from ..domain.tdms_capture import validate_tdms_source
 from ..domain.combustion import CombustionCalculator
@@ -23,8 +27,13 @@ from ..domain.roles import ROLES
 from mexa_bridge.records import CHANNEL_FIELDS, PROTOCOL, epoch, number
 
 
-SCHEMA = 4
-SUPPORTED_SCHEMAS = (1, 2, 3, SCHEMA)
+SCHEMA = 6  # 6: one objective (minimise NO); the mapping settings left the config and the plan
+SUPPORTED_SCHEMAS = (1, 2, 3, 4, 5, SCHEMA)
+# Settings of the removed Map NO + pressure mode. Older files still carry them;
+# they are read past, and a campaign that used that mode continues as Minimise NO.
+LEGACY_CONFIG_KEYS = frozenset({"objective_mode", "pressure_metric", "mapping_no_weight",
+                                "pressure_acquisition"})
+LEGACY_PLAN_KEYS = frozenset({"gain_fraction"})
 MAX_TRIALS = 500
 MAX_EXPERIMENT_BYTES = 50_000_000
 FLOW_REL_TOL = .03
@@ -34,10 +43,68 @@ MAX_RESPONSE_SAMPLES = 4000
 MAX_STORED_FLOW = 1_000_000.0
 RESPONSE_ROLES = frozenset(key for key, _label in ROLES)
 CONDITION_LOG_SCHEMA = 1
+MAX_PLAN_EXTENSIONS = 100
+MAX_EXTENSION_DETAIL = 2000
+PLAN_KEYS = frozenset({"planned_tests", "min_tests", "min_improvement_ppm", "consecutive",
+                       "extensions"})
+EXTENSION_KEYS = frozenset({"at", "from", "to", "completed", "state", "detail"})
+# Completed tests copied from another campaign file as training data.
+IMPORT_METHOD = "Imported from an earlier campaign"
+IMPORT_KEYS = frozenset({"experiment_id", "trial_id", "trial_number", "file", "file_sha256",
+                         "imported_at", "source_point", "source_variable_names",
+                         "source_reference_o2", "source_method"})
 
 
 def now_iso():
     return datetime.now(timezone.utc).isoformat()
+
+
+def default_plan(config):
+    return {"planned_tests": None, "min_tests": default_min_tests(config),
+            "min_improvement_ppm": DEFAULT_MIN_IMPROVEMENT_PPM,
+            "consecutive": DEFAULT_CONSECUTIVE, "extensions": []}
+
+
+def validate_plan(plan, config):
+    """Check a campaign plan object; ``planned_tests`` None means open-ended."""
+    if not isinstance(plan, dict):
+        raise ValueError("Invalid campaign plan.")
+    unknown = set(plan) - PLAN_KEYS
+    if unknown:
+        raise ValueError(f"Unknown campaign plan field: {sorted(unknown)[0]}.")
+    if set(plan) != PLAN_KEYS:
+        raise ValueError("Incomplete campaign plan.")
+    planned = plan["planned_tests"]
+    if planned is not None and (type(planned) is not int
+                                or not config.initial_points <= planned <= MAX_TRIALS):
+        raise ValueError(
+            f"Planned completed tests must be a whole number from {config.initial_points} "
+            f"(the initial space-filling points) to {MAX_TRIALS}, or blank for no plan.")
+    if plan["min_tests"] is None:
+        raise ValueError("Incomplete campaign plan.")
+    settings = validate_convergence_settings(
+        config, min_improvement_ppm=plan["min_improvement_ppm"],
+        consecutive=plan["consecutive"], min_tests=plan["min_tests"])
+    if planned is not None and planned < settings["min_tests"]:
+        raise ValueError(
+            f"Planned completed tests ({planned}) cannot be fewer than the minimum completed "
+            f"tests before convergence ({settings['min_tests']}).")
+    extensions = plan["extensions"]
+    if not isinstance(extensions, list) or len(extensions) > MAX_PLAN_EXTENSIONS:
+        raise ValueError("Invalid campaign plan extension list.")
+    for item in extensions:
+        if not isinstance(item, dict) or set(item) != EXTENSION_KEYS:
+            raise ValueError("Invalid campaign plan extension record.")
+        if type(item["to"]) is not int or not 1 <= item["to"] <= MAX_TRIALS:
+            raise ValueError("Invalid campaign plan extension target.")
+        if item["from"] is not None and type(item["from"]) is not int:
+            raise ValueError("Invalid campaign plan extension start.")
+        if type(item["completed"]) is not int or item["completed"] < 0:
+            raise ValueError("Invalid campaign plan extension completed count.")
+        if not all(isinstance(item[key], str) for key in ("at", "state", "detail")):
+            raise ValueError("Invalid campaign plan extension text.")
+        if len(item["detail"]) > MAX_EXTENSION_DETAIL:
+            raise ValueError("Campaign plan extension detail is too long.")
 
 
 def atomic_save(path, data):
@@ -61,21 +128,28 @@ class Experiment:
     def __init__(self, path, data):
         self.path = Path(path)
         self.data = data
-        self.config = SearchConfig(**data["config"])
+        self.config = SearchConfig(**{key: value for key, value in data["config"].items()
+                                      if key not in LEGACY_CONFIG_KEYS})
 
     @classmethod
-    def create(cls, path, config):
+    def create(cls, path, config, *, planned_tests=None, min_tests=None,
+               min_improvement_ppm=DEFAULT_MIN_IMPROVEMENT_PPM,
+               consecutive=DEFAULT_CONSECUTIVE):
         path = Path(path)
         if path.exists():
             raise ValueError("That experiment file already exists. Open it or choose a new name.")
+        settings = validate_convergence_settings(
+            config, min_improvement_ppm=min_improvement_ppm, consecutive=consecutive,
+            min_tests=min_tests)
+        plan = {"planned_tests": planned_tests, **settings, "extensions": []}
+        validate_plan(plan, config)
         data = {"schema": SCHEMA, "id": str(uuid.uuid4()), "created_at": now_iso(),
                 "config": config.to_dict(), "trials": [],
                 "analyser_response": {"conditions": {"A": None, "B": None},
                                       "runs": [], "selected_run_id": None},
-                "objective": ("map corrected dry NO and two pressure spectral amplitudes"
-                              if config.objective_mode == "map_no_pressure" else
-                              "dry NO ppm corrected to fixed O2; not total NOx"),
-                "pilot": "off during measurements"}
+                "objective": "dry NO ppm corrected to fixed O2; not total NOx",
+                "pilot": "off during measurements",
+                "plan": plan}
         atomic_save(path, data)
         return cls(path, data)
 
@@ -92,10 +166,13 @@ class Experiment:
             if data.get("tdms_source") is not None:
                 validate_tdms_source(data["tdms_source"], require_folder=False)
             validate_analyser_response(data.get("analyser_response"))
+            if data.get("plan") is not None:
+                validate_plan(experiment.plan, experiment.config)
             trials = data["trials"]
             if not isinstance(trials, list) or len(trials) > MAX_TRIALS:
                 raise ValueError("Invalid trial list.")
             identifiers = set()
+            origins = set()
             pending = 0
             for index, trial in enumerate(trials, 1):
                 if (not isinstance(trial.get("id"), str) or not trial["id"]
@@ -112,15 +189,28 @@ class Experiment:
                                                or not 1 <= len(trial["capture_id"]) <= 128):
                     raise ValueError("Invalid pressure capture ID.")
                 pending += trial["status"] == "pending"
+                origin = trial.get("imported_from")
+                if origin is not None:
+                    validate_import_record(origin)
+                    key = (origin["experiment_id"], origin["trial_id"])
+                    if trial["status"] != "completed" or key in origins:
+                        raise ValueError("Invalid or duplicate imported test.")
+                    origins.add(key)
+                    if not np.allclose(trial["point"], experiment._imported_point(trial["window"]),
+                                       atol=1e-9, rtol=1e-9):
+                        raise ValueError("Imported test point does not match its measured flows.")
+                # An imported window keeps its own campaign's targets and
+                # response calibration, so neither is checked against this one.
+                requested = None if origin is not None else trial["point"]
                 if trial.get("window") is not None:
-                    validate_window(trial["window"], experiment.config, trial["point"])
+                    validate_window(trial["window"], experiment.config, requested)
                     run_id = trial["window"].get("response_run_id")
                     response = data.get("analyser_response") or {}
-                    if run_id is not None and not any(
+                    if origin is None and run_id is not None and not any(
                             run.get("id") == run_id for run in response.get("runs", [])):
                         raise ValueError("Measurement window refers to an unknown analyser-response run.")
                 if trial["status"] == "completed":
-                    validate_window(trial["window"], experiment.config, trial["point"])
+                    validate_window(trial["window"], experiment.config, requested)
                     result = trial["result"]
                     if not isinstance(result.get("notes", ""), str):
                         raise ValueError("Invalid result notes.")
@@ -132,8 +222,6 @@ class Experiment:
                     if result.get("corrected_sem") != sem:
                         raise ValueError("Stored NO uncertainty does not match raw readings.")
                     validate_mexa_result(trial["window"], result)
-                    if experiment.config.objective_mode == "map_no_pressure" and not trial.get("pressure"):
-                        raise ValueError("Completed mapping tests require a pressure result.")
                 if trial.get("pressure") is not None:
                     experiment._validate_pressure(trial["pressure"], trial)
                 if trial.get("condition_log") is not None:
@@ -152,8 +240,70 @@ class Experiment:
     def pending(self):
         return next((t for t in self.trials if t["status"] == "pending"), None)
 
+    @property
+    def plan(self):
+        """The campaign plan; files without one are open-ended with default settings."""
+        plan = self.data.get("plan")
+        if plan is None:
+            return default_plan(self.config)
+        if not isinstance(plan, dict):
+            raise ValueError("Invalid campaign plan.")
+        return deepcopy({key: value for key, value in plan.items() if key not in LEGACY_PLAN_KEYS})
+
+    @property
+    def planned_tests(self):
+        return self.plan["planned_tests"]
+
+    @property
+    def completed_count(self):
+        """Completed tests run in this campaign; imported tests do not count towards the plan."""
+        return sum(trial["status"] == "completed" and not trial.get("imported_from")
+                   for trial in self.trials)
+
+    @property
+    def imported_count(self):
+        return sum(bool(trial.get("imported_from")) for trial in self.trials)
+
+    @property
+    def plan_reached(self):
+        planned = self.planned_tests
+        return planned is not None and self.completed_count >= planned
+
+    def convergence(self):
+        plan = self.plan
+        return assess_convergence(
+            self.config, self.trials, min_improvement_ppm=plan["min_improvement_ppm"],
+            consecutive=plan["consecutive"], min_tests=plan["min_tests"])
+
+    def extend_plan(self, additional):
+        """Raise the planned completed-test count and record why; returns the new total."""
+        if type(additional) is not int or additional < 1:
+            raise ValueError("Tests to add must be a whole number of at least 1.")
+        plan = self.plan
+        completed = self.completed_count
+        base = max(plan["planned_tests"] or 0, completed)
+        new = base + additional
+        if new > MAX_TRIALS:
+            raise ValueError(f"The plan cannot exceed the {MAX_TRIALS}-test limit of one campaign "
+                             f"({completed} tests completed). Start a new campaign.")
+        assessment = self.convergence()
+        plan["extensions"].append({"at": now_iso(), "from": plan["planned_tests"], "to": new,
+                                   "completed": completed, "state": assessment["state"],
+                                   "detail": assessment["detail"][:MAX_EXTENSION_DETAIL]})
+        plan["planned_tests"] = new
+        validate_plan(plan, self.config)
+        data = deepcopy(self.data)
+        data["plan"] = plan
+        self._commit(data)
+        return new
+
     def _commit(self, data):
         data["schema"] = SCHEMA
+        data["config"] = {key: value for key, value in data["config"].items()
+                          if key not in LEGACY_CONFIG_KEYS}
+        if isinstance(data.get("plan"), dict):
+            data["plan"] = {key: value for key, value in data["plan"].items()
+                            if key not in LEGACY_PLAN_KEYS}
         atomic_save(self.path, data)
         self.data = data
 
@@ -292,10 +442,13 @@ class Experiment:
         trial.pop("pressure", None)
         self._commit(data)
 
-    def _validate_pressure(self, payload, trial):
+    def _validate_pressure(self, payload, trial, data=None):
+        data = self.data if data is None else data
         summary = validate_pressure_summary(payload)
-        for key, expected in (("experiment_id", self.data["id"]),
-                              ("trial_id", trial["id"]),
+        # An imported test keeps the pressure summary of the acquisition that made it.
+        origin = trial.get("imported_from") or {}
+        for key, expected in (("experiment_id", origin.get("experiment_id", data["id"])),
+                              ("trial_id", origin.get("trial_id", trial["id"])),
                               ("capture_id", trial.get("capture_id"))):
             if summary[key] != expected:
                 raise ValueError(f"Pressure {key} does not match this acquisition.")
@@ -323,7 +476,7 @@ class Experiment:
                              "(2 s boundary tolerance). Check clocks and analyser delay.")
         if summary["sample_count"] / summary["sample_rate_hz"] < minimum - 1e-6:
             raise ValueError("Pressure recording is shorter than the campaign measurement window.")
-        signature = self.data.get("pressure_signature")
+        signature = data.get("pressure_signature")
         if signature is not None and signature != pressure_signature(summary):
             raise ValueError("Pressure channel, calibration or analysis settings differ from this campaign. "
                              "Use the established settings or create a new campaign.")
@@ -352,8 +505,6 @@ class Experiment:
 
     def complete(self, no_ppm, o2_percent, no_sem=None, notes="", *, from_mexa=False):
         data, trial = self._pending_copy()
-        if self.config.objective_mode == "map_no_pressure" and not trial.get("pressure"):
-            raise ValueError("Import a valid pressure result before completing a mapping test.")
         validate_window(trial["window"], self.config, trial["point"])
         if bool(trial["window"].get("mexa")) != from_mexa:
             raise ValueError("Use the saved MEXA means for a live window, or manual inputs for a manual window")
@@ -370,6 +521,104 @@ class Experiment:
         trial["condition_log"] = build_condition_log(trial, data, self.config)
         self._commit(data)
         return value
+
+    def _imported_point(self, window):
+        """Measured coordinates of a window, as this campaign's operating point."""
+        observed = self.config.observed_vector(window)
+        return [min(max(value, lower), upper)
+                for value, (lower, upper) in zip(observed, self.config.bounds)]
+
+    def import_trials(self, path):
+        """Copy the completed tests of another campaign file in as training data.
+
+        Each test keeps its saved flow window and raw NO/O2. Its operating point
+        becomes the measured one in this campaign's variables and its NO is
+        corrected again to this campaign's reference O2. A test that this campaign
+        could not have recorded itself is skipped: outside the limits, a different
+        fixed power or fuel split, or a window shorter than this campaign's. Its
+        pressure summary is kept when it fits this campaign and dropped otherwise.
+
+        Returns ``(imported, skipped)``: the new trials, and one
+        ``(source test number, reason)`` pair per skipped test.
+        """
+        if self.pending:
+            raise ValueError("Complete or mark the pending test invalid before importing earlier tests.")
+        path = Path(path)
+        if path.resolve() == self.path.resolve():
+            raise ValueError("A campaign cannot import its own tests.")
+        source = Experiment.load(path)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        data = deepcopy(self.data)
+        known = {(data["id"], trial["id"]) for trial in data["trials"]}
+        known.update((trial["imported_from"]["experiment_id"], trial["imported_from"]["trial_id"])
+                     for trial in data["trials"] if trial.get("imported_from"))
+        stamp = now_iso()
+        imported, skipped, new_ids = [], [], {}
+        for original in source.trials:
+            if original["status"] != "completed":
+                continue
+            origin = original.get("imported_from") or {}
+            identity = (origin.get("experiment_id", source.data["id"]),
+                        origin.get("trial_id", original["id"]))
+            try:
+                if identity in known:
+                    raise ValueError("This test is already in this campaign.")
+                if len(data["trials"]) >= MAX_TRIALS:
+                    raise ValueError("This campaign has reached its 500-test limit.")
+                window = deepcopy(original["window"])
+                validate_window(window, self.config)
+                if (not self.config.optimise_split and abs(
+                        observed_split(window["mean_flows"]) / self.config.split_rich - 1) > .03):
+                    raise ValueError("Measured stage-1 fuel split differs from this campaign's "
+                                     "fixed split by more than 3%.")
+                point = self._imported_point(window)
+                self.config.request(point)
+                previous = original["result"]
+                value, sem = corrected_no(previous["no_ppm"], previous["o2_percent"],
+                                          self.config.reference_o2, previous.get("no_sem"))
+                result = dict(deepcopy(previous), corrected_no=value, corrected_sem=sem)
+                validate_mexa_result(window, result)
+                trial = {
+                    "id": str(uuid.uuid4()), "number": len(data["trials"]) + 1,
+                    "method": IMPORT_METHOD, "point": point, "status": "completed",
+                    "created_at": original.get("created_at", stamp),
+                    "window": window, "result": result,
+                    "capture_id": original.get("capture_id") or str(uuid.uuid4()),
+                    "imported_from": {
+                        "experiment_id": identity[0], "trial_id": identity[1],
+                        "trial_number": original["number"], "file": path.name,
+                        "file_sha256": digest, "imported_at": stamp,
+                        "source_point": list(original["point"]),
+                        "source_variable_names": list(source.config.variable_names),
+                        "source_reference_o2": source.config.reference_o2,
+                        "source_method": original["method"]},
+                }
+                validate_import_record(trial["imported_from"])
+                if original.get("repeat_of") in new_ids:
+                    trial["repeat_of"] = new_ids[original["repeat_of"]]
+                signature = data.get("pressure_signature")
+                pressure = original.get("pressure")
+                if pressure:
+                    # The search does not use pressure: keep it only when it fits this campaign.
+                    try:
+                        trial["pressure"] = self._validate_pressure(pressure, trial, data)
+                    except ValueError:
+                        pass
+                if trial.get("pressure"):
+                    signature = signature or pressure_signature(trial["pressure"])
+                trial["condition_log"] = build_condition_log(trial, data, self.config)
+            except (ValueError, KeyError, TypeError) as exc:
+                skipped.append((original["number"], str(exc)))
+                continue
+            if signature is not None:
+                data["pressure_signature"] = signature
+            data["trials"].append(trial)
+            known.add(identity)
+            new_ids[original["id"]] = trial["id"]
+            imported.append(trial)
+        if imported:
+            self._commit(data)
+        return imported, skipped
 
     def invalidate(self, reason):
         if not str(reason).strip():
@@ -410,21 +659,25 @@ class Experiment:
                       "mexa_received_start", "mexa_received_end", "mexa_states_seen_json",
                       "mexa_alarms_seen_json", "mexa_warnings_seen_json",
                       "response_calibration_json", "condition_log_json",
-                      "objective_mode", "pressure_metric", "capture_id", "pressure_rms_pa",
+                      "capture_id", "pressure_rms_pa",
                       "pressure_peak_abs_pa", "pressure_dominant_amplitude_pa", "pressure_dominant_frequency_hz",
                       "pressure_rms_window_sd_pa", "pressure_start", "pressure_end",
                       "pressure_1_label", "pressure_1_dominant_amplitude_pa", "pressure_1_dominant_frequency_hz",
                       "pressure_2_label", "pressure_2_dominant_amplitude_pa", "pressure_2_dominant_frequency_hz",
-                      "pressure_raw_file", "pressure_summary_json", "mapping_score",
-                      "suggested_pressure_pa", "suggested_pressure_sd_pa",
-                      "suggested_pressure_1_pa", "suggested_pressure_1_sd_pa",
-                      "suggested_pressure_2_pa", "suggested_pressure_2_sd_pa"]
+                      "pressure_raw_file", "pressure_summary_json",
+                      "throughput", "inlet_area_mm2", "bulk_velocity_m_s",
+                      "observed_bulk_velocity_m_s",
+                      "pressure_1_rms_pa", "pressure_2_rms_pa",
+                      "imported_from_file", "imported_from_test",
+                      "imported_from_experiment_id", "imported_from_trial_id"]
+            velocity_mode = self.config.throughput == "bulk_velocity"
             writer = csv.DictWriter(handle, fieldnames=fields)
             writer.writeheader()
             for t in self.trials:
                 result, window = t.get("result") or {}, t.get("window") or {}
                 mexa = window.get("mexa") or {}
                 condition = t.get("condition_log") or {}
+                origin = t.get("imported_from") or {}
                 pressure = t.get("pressure") or {}
                 pressure_channels = {item.get("id"): item for item in pressure.get("transducers", [])
                                      if isinstance(item, dict)}
@@ -505,8 +758,6 @@ class Experiment:
                     "response_calibration_json": compact_json(
                         condition.get("response_calibration")),
                     "condition_log_json": compact_json(condition),
-                    "objective_mode": self.config.objective_mode,
-                    "pressure_metric": self.config.pressure_metric,
                     "capture_id": t.get("capture_id"),
                     "pressure_rms_pa": pressure.get("rms_pa"),
                     "pressure_peak_abs_pa": pressure.get("peak_abs_pa"),
@@ -522,13 +773,19 @@ class Experiment:
                     "pressure_2_dominant_frequency_hz": pressure_2_metrics.get("dominant_frequency_hz"),
                     "pressure_raw_file": csv_text(pressure.get("raw_file", "")),
                     "pressure_summary_json": compact_json(pressure or None),
-                    "mapping_score": t.get("mapping_score"),
-                    "suggested_pressure_pa": t.get("predicted_pressure_pa"),
-                    "suggested_pressure_sd_pa": t.get("pressure_latent_sd_pa"),
-                    "suggested_pressure_1_pa": t.get("predicted_pressure_1_pa"),
-                    "suggested_pressure_1_sd_pa": t.get("pressure_1_latent_sd_pa"),
-                    "suggested_pressure_2_pa": t.get("predicted_pressure_2_pa"),
-                    "suggested_pressure_2_sd_pa": t.get("pressure_2_latent_sd_pa"),
+                    "throughput": self.config.throughput,
+                    "inlet_area_mm2": self.config.inlet_area_mm2,
+                    "bulk_velocity_m_s": (
+                        self.config.values(t["point"])["bulk_velocity"] if velocity_mode else None),
+                    "observed_bulk_velocity_m_s": (
+                        stage1_bulk_velocity(window["mean_flows"], self.config.inlet_area_mm2)
+                        if velocity_mode and window.get("mean_flows") else None),
+                    "pressure_1_rms_pa": pressure_1_metrics.get("rms_pa"),
+                    "pressure_2_rms_pa": pressure_2_metrics.get("rms_pa"),
+                    "imported_from_file": origin.get("file"),
+                    "imported_from_test": origin.get("trial_number"),
+                    "imported_from_experiment_id": origin.get("experiment_id"),
+                    "imported_from_trial_id": origin.get("trial_id"),
                 })
 
 
@@ -627,7 +884,9 @@ def build_condition_log(trial, data, config):
     result = trial.get("result")
     window = trial.get("window")
     logged_at = (result or {}).get("recorded_at") or trial.get("invalidated_at")
-    response_run_id = (window or {}).get("response_run_id")
+    # An imported window names a response calibration held by its own campaign file.
+    response_run_id = (None if trial.get("imported_from") is not None
+                       else (window or {}).get("response_run_id"))
     suggestion_exclusions = {
         "id", "number", "status", "created_at", "window", "result",
         "condition_log", "reason", "invalidated_at", "pressure", "capture_id",
@@ -662,6 +921,26 @@ def build_condition_log(trial, data, config):
     _bounded_json(record, "Condition log", max_depth=12, max_items=5000,
                   max_bytes=100_000)
     return record
+
+
+def validate_import_record(record):
+    """Check the provenance stored with a test imported from another campaign."""
+    if not isinstance(record, dict) or set(record) != IMPORT_KEYS:
+        raise ValueError("Invalid imported-test record.")
+    _bounded_json(record, "Imported-test record", max_depth=3, max_items=100, max_bytes=10_000)
+    names, point = record["source_variable_names"], record["source_point"]
+    if (any(not isinstance(record[key], str) or not record[key]
+            for key in ("experiment_id", "trial_id", "file", "file_sha256"))
+            or not isinstance(record["source_method"], str)
+            or type(record["trial_number"]) is not int or record["trial_number"] < 1
+            or not isinstance(names, list) or not isinstance(point, list)
+            or len(names) != len(point) or not 3 <= len(point) <= 6
+            or any(not isinstance(name, str) for name in names)):
+        raise ValueError("Invalid imported-test record.")
+    _iso_timestamp(record["imported_at"], "Imported-at")
+    _stored_number(record["source_reference_o2"], "Source reference O2")
+    for value in point:
+        _stored_number(value, "Source coordinate")
 
 
 def validate_condition_log(trial, data, config):
@@ -893,7 +1172,9 @@ def validate_window(window, config, requested_point=None):
     for value, (lower, upper) in zip(window["observed_point"], config.bounds[:3]):
         if not lower - 1e-10 <= finite(value, "Measured coordinate") <= upper + 1e-10:
             raise ValueError("Measured operating point is outside the campaign bounds.")
-    if (not config.optimise_power
+    # With a searched bulk velocity the thermal input differs at every point;
+    # the measured velocity is checked against its own bounds further down.
+    if (config.throughput == "power" and not config.optimise_power
             and abs(finite(window["power_kw"], "Measured power") / config.power_kw - 1) > .03):
         raise ValueError("Measured thermal input differs from the experiment by more than 3%.")
     if (type(window["samples"]) is not int or window["samples"] < 3

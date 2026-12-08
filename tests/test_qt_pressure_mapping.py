@@ -1,4 +1,4 @@
-"""Focused offscreen checks for mapping configuration and the operator workflow."""
+"""Focused offscreen checks for the after-the-fact maps and the operator workflow."""
 
 from copy import deepcopy
 from dataclasses import replace
@@ -102,10 +102,32 @@ class QtPressureMappingTests(unittest.TestCase):
     publish = qt_base.QtOptimiserTests.publish
 
     def mapping_campaign(self):
-        config = replace(self.settings, objective_mode="map_no_pressure")
+        config = self.settings
         self.controller.create(Path(self.directory.name) / "mapping.fcbo.json", config)
         self.controller.experiment.add_trial({"point": [.3, 1.2, .7], "method": "test"})
         return config
+
+    def load_trials(self, trials):
+        for number, trial in enumerate(trials, 1):
+            trial.update(id=f"synthetic-{number}", number=number, method="Synthetic fixture")
+        self.controller.experiment.data["trials"] = trials
+
+    def calculate_maps(self, pane):
+        loop = QEventLoop()
+        timer = QTimer()
+        timer.setSingleShot(True)
+        timer.timeout.connect(loop.quit)
+        pane._refresh_maps()
+        worker = pane.map_worker
+        worker.finished.connect(loop.quit)
+        timer.start(15000)
+        loop.exec()
+        timer.stop()
+        self.assertIsNone(pane.map_worker, "Real map prediction exceeded 15 seconds")
+        self.assertIsNotNone(pane._map_result, pane.map_status.text())
+
+    def visible_plots(self, pane):
+        return [index for index, plot in enumerate(pane.map_plots) if not plot.isHidden()]
 
     def window(self):
         self.controller.start_window(True, True)
@@ -118,52 +140,28 @@ class QtPressureMappingTests(unittest.TestCase):
         self.addCleanup(pane.close)
         return pane
 
-    def test_mapping_config_roundtrip_and_legacy_default(self):
-        config = replace(self.settings, objective_mode="map_no_pressure",
-                         pressure_metric="dominant_amplitude_pa", mapping_no_weight=.7,
-                         reference_o2=12, window_seconds=45)
+    def test_config_roundtrip_and_removed_mapping_controls(self):
+        config = replace(self.settings, reference_o2=12, window_seconds=45)
         dialog = ExperimentDialog(config)
         self.addCleanup(dialog.close)
         dialog.approved.setChecked(True)
         dialog.accept()
         self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
         self.assertEqual(dialog.config, config)
-        legacy = ExperimentDialog(self.settings)
-        self.addCleanup(legacy.close)
-        self.assertEqual(legacy.objective_mode.currentData(), "minimise_no")
-        self.assertFalse(legacy.pressure_metric.isEnabled())
-        self.assertFalse(legacy.entries["mapping_weight"].isEnabled())
-        old_mapping = ExperimentDialog(replace(
-            self.settings, objective_mode="map_no_pressure", pressure_metric="peak_abs_pa"))
-        self.addCleanup(old_mapping.close)
-        self.assertTrue(old_mapping.pressure_metric.isEnabled())
-        self.assertEqual(old_mapping.pressure_metric.currentData(), "peak_abs_pa")
-        new_mapping = ExperimentDialog(replace(
-            self.settings, objective_mode="map_no_pressure", pressure_metric="peak_abs_pa"),
-            dual_pressure=True)
-        self.addCleanup(new_mapping.close)
-        self.assertFalse(new_mapping.pressure_metric.isEnabled())
-        self.assertEqual(new_mapping.pressure_metric.currentData(), "dominant_amplitude_pa")
+        for name in ("objective_mode", "pressure_metric", "pressure_acquisition"):
+            self.assertFalse(hasattr(dialog, name), name)
+        self.assertNotIn("mapping_weight", dialog.entries)
 
-    def test_mapping_weight_rejects_endpoints(self):
-        for weight in ("0", "1"):
-            dialog = ExperimentDialog(replace(self.settings, objective_mode="map_no_pressure"))
-            self.addCleanup(dialog.close)
-            dialog.entries["mapping_weight"].setText(weight)
-            dialog.approved.setChecked(True)
-            dialog.accept()
-            self.assertIsNone(dialog.config)
-            self.assertIn("weight", dialog.error.text().lower())
-
-    def test_pressure_gate_summary_and_busy_state(self):
+    def test_pressure_is_optional_and_import_follows_the_saved_window(self):
         self.mapping_campaign()
         pane = self.pane()
         self.assertFalse(pane.pressure_import_button.isEnabled())
-        self.assertFalse(pane.start_button.isEnabled())
+        self.assertTrue(pane.start_button.isEnabled())
         self.assertIn("Arm LabVIEW trigger", pane.start_button.toolTip())
         self.window()
         pane.refresh()
-        self.assertFalse(pane.save_button.isEnabled())
+        self.assertTrue(pane.save_button.isEnabled())
+        self.assertIn("Pressure is optional", pane.pressure_label.text())
         self.assertFalse(pane.pressure_import_button.isEnabled())
         self.controller.experiment.pending["window"]["labview_capture"] = {"start": "fixture"}
         pane.refresh()
@@ -244,14 +242,15 @@ class QtPressureMappingTests(unittest.TestCase):
         fit_threads = []
         captured = []
 
-        def predict(settings, observations, points):
+        def predict(settings, observations, points, metric):
             fit_threads.append(threading.get_ident())
             captured.append(points.copy())
+            self.assertEqual(metric, "rms_pa")
             return {"no_mean": np.arange(len(points)), "no_sd": np.full(len(points), 2),
                     "pressure_mean": np.arange(len(points)) / 2,
                     "pressure_sd": np.full(len(points), 3)}
 
-        with patch("flow_controller.domain.bayesian.predict_mapping", side_effect=predict):
+        with patch("flow_controller.domain.response_maps.predict_maps", side_effect=predict):
             pane._refresh_maps()
             deadline = time.monotonic() + 5
             while pane.map_worker is not None and time.monotonic() < deadline:
@@ -270,36 +269,79 @@ class QtPressureMappingTests(unittest.TestCase):
         pane.map_x.setCurrentIndex((pane.map_x.currentIndex() + 1) % config.dimensions)
         self.assertIsNone(pane.map_images[0].image)
 
-    def test_real_gp_predictions_reach_both_map_images(self):
+    def test_real_gp_predictions_reach_no_and_pressure_map_images(self):
         from tests.test_pressure_mapping import config, response_data
-        settings = config()
-        self.controller.create(Path(self.directory.name) / "real-map.fcbo.json", settings)
-        trials = response_data()
-        for number, trial in enumerate(trials, 1):
-            trial.update(id=f"synthetic-{number}", number=number, method="Synthetic fixture")
-        self.controller.experiment.data["trials"] = trials
+        self.controller.create(Path(self.directory.name) / "real-map.fcbo.json", config())
+        self.load_trials(response_data())
         pane = self.pane()
         self.assertTrue(pane.map_refresh_button.isEnabled())
-        loop = QEventLoop()
-        timer = QTimer()
-        timer.setSingleShot(True)
-        timer.timeout.connect(loop.quit)
-        pane._refresh_maps()
-        worker = pane.map_worker
-        worker.finished.connect(loop.quit)
-        timer.start(15000)
-        loop.exec()
-        timer.stop()
-        self.assertIsNone(pane.map_worker, "Real mapping prediction exceeded 15 seconds")
-        self.assertIsNotNone(pane._map_result, pane.map_status.text())
+        self.calculate_maps(pane)
+        self.assertEqual(self.visible_plots(pane), [0, 1])
         for image in pane.map_images[:2]:
             self.assertEqual(image.image.shape, (20, 20))
             self.assertTrue(np.isfinite(image.image).all())
             self.assertGreater(float(np.ptp(image.image)), 0)
+        self.assertIn("Pressure maps use the 8 of 8 completed tests", pane.map_status.text())
         pane.map_uncertainty.setChecked(True)
         for image in pane.map_images[:2]:
             self.assertTrue(np.isfinite(image.image).all())
             self.assertTrue((image.image >= 0).all())
+
+    def test_real_gp_dual_pressure_reaches_four_response_images(self):
+        from tests.test_pressure_mapping import config, dual_response_data
+        self.controller.create(Path(self.directory.name) / "dual-map.fcbo.json", config())
+        trials = dual_response_data()
+        for trial in trials:
+            for number, item in enumerate(trial["pressure"]["transducers"], 1):
+                item["label"] = ("Combustor", "Plenum")[number - 1]
+        self.load_trials(trials)
+        pane = self.pane()
+        self.calculate_maps(pane)
+        self.assertEqual(self.visible_plots(pane), [0, 1, 2, 3])
+        for image in pane.map_images[:4]:
+            self.assertEqual(image.image.shape, (20, 20))
+            self.assertTrue(np.isfinite(image.image).all())
+        titles = [plot.getPlotItem().titleLabel.text for plot in pane.map_plots[:4]]
+        self.assertIn("Combustor", titles[1])
+        self.assertIn("Plenum", titles[2])
+        self.assertIn("Larger of the two transducers", titles[3])
+
+    def test_maps_without_any_pressure_draw_no_and_explain_the_missing_pressure_maps(self):
+        from tests.test_pressure_mapping import config, response_data, without_pressure
+        self.controller.create(Path(self.directory.name) / "no-pressure.fcbo.json", config())
+        self.load_trials(without_pressure(response_data()))
+        pane = self.pane()
+        self.assertTrue(pane.map_refresh_button.isEnabled())
+        self.assertEqual(self.visible_plots(pane), [0])
+        self.calculate_maps(pane)
+        self.assertEqual(self.visible_plots(pane), [0])
+        self.assertEqual(pane.map_images[0].image.shape, (20, 20))
+        self.assertTrue(np.isfinite(pane.map_images[0].image).all())
+        self.assertIn("No pressure maps: 0 of 8 completed tests have a pressure result and 4 are needed.",
+                      pane.map_status.text())
+
+    def test_map_metric_choices_and_refresh_gate_follow_the_completed_design(self):
+        config = self.mapping_campaign()
+        pane = self.pane()
+        self.assertEqual([pane.map_metric.itemData(i) for i in range(pane.map_metric.count())],
+                         ["rms_pa", "peak_abs_pa", "dominant_amplitude_pa"])
+        self.assertEqual(pane.map_metric.currentData(), "rms_pa")
+        self.assertFalse(pane.map_refresh_button.isEnabled())
+        window = self.window()
+        points = [[.2, 1.1, .55], [.6, 1.5, .8], [.4, 1.3, .7], [.3, 1.2, .6]]
+        trials = []
+        for number, point in enumerate(points, 1):
+            trial = deepcopy(self.controller.experiment.pending)
+            trial.update(id=f"trial-{number}", number=number, status="completed", point=point,
+                         result={"corrected_no": 100 + number}, window=deepcopy(window))
+            trial.pop("pressure", None)
+            trials.append(trial)
+        self.controller.experiment.data["trials"] = trials[:config.initial_points - 1]
+        pane.refresh()
+        self.assertFalse(pane.map_refresh_button.isEnabled())
+        self.controller.experiment.data["trials"] = trials
+        pane.refresh()
+        self.assertTrue(pane.map_refresh_button.isEnabled())
 
     def test_tdms_source_inspection_excludes_spectra_and_requires_calibration(self):
         dialog = TdmsSourceDialog(dual=False)
@@ -468,11 +510,12 @@ class QtPressureMappingTests(unittest.TestCase):
         trial = self.controller.experiment.pending
         trial.update(status="completed", result={"corrected_no": 42}, pressure=pressure)
         pane.refresh()
-        self.assertIn("Combustor 8 Pa RMS", pane.history.item(0).text())
-        self.assertIn("Plenum 24 Pa RMS", pane.history.item(0).text())
+        self.assertIn("Combustor 10 Pa", pane.history.item(0).text())
+        self.assertIn("Plenum 30 Pa", pane.history.item(0).text())
+        self.assertNotIn("larger", pane.history.item(0).text())
         self.assertEqual(len(pane.outcome_plot.listDataItems()), 2)
 
-    def test_dual_map_render_uses_three_stable_response_keys(self):
+    def test_dual_map_render_uses_four_stable_response_keys(self):
         self.mapping_campaign()
         pane = self.pane()
         context = {
@@ -485,16 +528,19 @@ class QtPressureMappingTests(unittest.TestCase):
             ],
         }
         result = {}
-        for key, value in (("no", 1), ("pressure_1", 2), ("pressure_2", 3)):
+        for key, value in (("no", 1), ("pressure_1", 2), ("pressure_2", 3), ("pressure_larger", 4)):
             result[f"{key}_mean"] = np.full(400, value)
             result[f"{key}_sd"] = np.full(400, value + 10)
         pane._map_result = (result, context)
         pane._draw_maps()
-        self.assertEqual([float(image.image[0, 0]) for image in pane.map_images], [1, 2, 3])
+        self.assertEqual([float(image.image[0, 0]) for image in pane.map_images[:4]], [1, 2, 3, 4])
+        self.assertTrue(all(image.image is None for image in pane.map_images[4:]))
+        self.assertEqual(self.visible_plots(pane), [0, 1, 2, 3])
         self.assertIn("Combustor", pane.map_plots[1].getPlotItem().titleLabel.text)
         self.assertIn("Plenum", pane.map_plots[2].getPlotItem().titleLabel.text)
+        self.assertIn("Larger of the two transducers", pane.map_plots[3].getPlotItem().titleLabel.text)
         pane.map_uncertainty.setChecked(True)
-        self.assertEqual([float(image.image[0, 0]) for image in pane.map_images], [11, 12, 13])
+        self.assertEqual([float(image.image[0, 0]) for image in pane.map_images[:4]], [11, 12, 13, 14])
 
     def test_source_settings_and_legacy_tail_controls(self):
         pane = self.pane()
@@ -505,9 +551,9 @@ class QtPressureMappingTests(unittest.TestCase):
             self.assertIn("converted / pressure", pane.tdms_source_label.text())
             self.assertTrue(pane.tdms_source_button.isEnabled())
             self.controller.start_window(True, True)
-            with patch.object(type(self.controller), "legacy_capture_active",
+            with patch.object(type(self.controller), "trigger_capture_active",
                               new_callable=unittest.mock.PropertyMock, create=True, return_value=True), \
-                    patch.object(type(self.controller), "legacy_collecting_after_stop",
+                    patch.object(type(self.controller), "trigger_collecting_after_stop",
                                  new_callable=unittest.mock.PropertyMock, create=True, return_value=True), \
                     patch.object(type(self.controller), "labview_tail_remaining_s",
                                  new_callable=unittest.mock.PropertyMock, create=True, return_value=12.5):
