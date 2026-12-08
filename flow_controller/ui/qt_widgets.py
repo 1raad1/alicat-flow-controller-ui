@@ -3,12 +3,13 @@
 These are ordinary widgets with a ``paintEvent``, so they get anti-aliasing,
 hover state, layout participation and high-DPI scaling.
 
-The surfaces are frosted glass.  Qt stylesheets have no ``backdrop-filter``, so
-the effect is assembled by hand: ``GlassBackdrop`` paints one soft, grainy
-wallpaper at the root of the window, and every panel above it is a translucent
-rim-lit sheet drawn by ``paint_glass``.  Because the wallpaper is already a
-smooth blur of colour, no per-panel blur pass is needed — which matters, since
-this UI repaints live readings several times a second.
+The surfaces are sheets over one window background.  ``GlassBackdrop`` is that
+background: left unpainted when the window is frosted, so the system's blur of
+whatever is behind the window shows, and one plain colour when it is opaque.
+Every panel above it is a translucent sheet with a hairline edge, drawn by
+``paint_glass``.  The blur is the system's, done once for the whole window, so
+no panel pays for it -- which matters, since this UI repaints live readings
+several times a second.
 
 Note the ``=None`` defaults on every colour, radius and size parameter.  Theme
 values must be read *inside* the call, never captured in a default argument:
@@ -18,14 +19,11 @@ stale copy of the old palette.
 
 from __future__ import annotations
 
-import random
-
 from PySide6.QtCore import (
     QEasingCurve, QPropertyAnimation, QRectF, Qt, Signal,
 )
 from PySide6.QtGui import (
-    QBrush, QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath,
-    QPen, QPixmap, QRadialGradient,
+    QBrush, QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen,
 )
 from PySide6.QtWidgets import (
     QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
@@ -68,6 +66,14 @@ def label(text, *, color=None, size=9, bold=False, monospace=False,
     if object_name:
         widget.setObjectName(object_name)
     widget.setFont(mono(size, bold) if monospace else ui_font(size, bold))
+    # The size and the face are also given as properties, which the theme's
+    # sheet selects on.  ``setFont`` alone loses both: the sheet's blanket
+    # ``QWidget`` rule names a family and a size, and a sheet rule outranks a
+    # font set in code -- so every label came out in the interface face at the
+    # base size whatever it had asked for.
+    widget.setProperty('pt', int(round(size)))
+    if monospace:
+        widget.setProperty('face', 'mono')
     widget.setStyleSheet(
         f"color: {color or theme.TEXT}; background: transparent;")
     return widget
@@ -125,38 +131,21 @@ def divider():
     line = QFrame()
     line.setFrameShape(QFrame.Shape.HLine)
     line.setFixedHeight(1)
-    line.setStyleSheet('background-color: rgba(255, 255, 255, 20);'
-                       ' border: none;')
+    line.setStyleSheet(theme.in_mode(
+        'background-color: rgba(255, 255, 255, 24); border: none;'))
     return line
 
 
 # ---------------------------------------------------------------------- #
 #  Glass                                                                  #
 # ---------------------------------------------------------------------- #
-_GRAIN = None
-
-
-def grain_tile(size=128):
-    """A cached tile of white noise — what makes a translucent sheet read as
-    *frosted* rather than merely see-through."""
-    global _GRAIN
-    if _GRAIN is None:
-        data = random.randbytes(size * size)
-        image = QImage(data, size, size, size,
-                       QImage.Format.Format_Grayscale8)
-        # copy() detaches from the Python buffer, which is about to be freed.
-        _GRAIN = QPixmap.fromImage(image.copy())
-    return _GRAIN
-
-
 def paint_glass(widget, *, radius=None, tint=None, rim=None, rim_high=None,
                 sheen=True, painter=None):
-    """Draw one frosted sheet filling ``widget``.
+    """Draw one sheet filling ``widget``.
 
-    Three layers, in order: a translucent body tint, a top-down sheen so the
-    face catches light, and a rim that is bright at the top-left and fades away
-    to the bottom-right.  The rim is what actually sells the effect — a flat
-    border reads as a box, a graded one reads as an edge.
+    A translucent body tint and a one-pixel rim.  The rim and the optional
+    sheen are gradients, so a theme can light the edge from the top-left; with
+    the defaults all three rim values are equal and it is a plain hairline.
     """
     radius = theme.RADIUS_CARD if radius is None else radius
     tint = theme.GLASS_TINT if tint is None else tint
@@ -173,11 +162,11 @@ def paint_glass(widget, *, radius=None, tint=None, rim=None, rim_high=None,
 
     painter.fillPath(path, QColor(*tint))
 
-    if sheen:
+    if sheen and theme.GLASS_SHEEN[3] > 0:
         gradient = QLinearGradient(rect.topLeft(), rect.bottomLeft())
         gradient.setColorAt(0.0, QColor(*theme.GLASS_SHEEN))
-        gradient.setColorAt(0.35, QColor(255, 255, 255, 5))
-        gradient.setColorAt(1.0, QColor(255, 255, 255, 0))
+        gradient.setColorAt(0.35, QColor(*theme.veil(5)))
+        gradient.setColorAt(1.0, QColor(*theme.veil(0)))
         painter.fillPath(path, QBrush(gradient))
 
     edge = QLinearGradient(rect.topLeft(), rect.bottomRight())
@@ -194,66 +183,38 @@ def paint_glass(widget, *, radius=None, tint=None, rim=None, rim_high=None,
 
 
 class GlassBackdrop(QWidget):
-    """The wallpaper every glass panel sits on.
+    """What every sheet sits on: the window's one background.
 
-    A dark base gradient, a few very dim colour blobs and a grain overlay,
-    rendered once into a pixmap and reused until the window resizes.  The blobs
-    are what the glass has to refract; without them translucency is invisible.
+    ``see_through`` is for the main window only.  When the theme is frosted it
+    paints nothing at all, and the system's blur of whatever is behind the
+    window is what shows.  Everywhere else -- the opaque look, and dialogs in
+    either look, which have no blur behind them -- it is one plain colour.
+
+    The decision is read from the theme at paint time rather than kept, so
+    switching the look in Settings changes a window that is already open.
     """
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, see_through=False):
         super().__init__(parent)
-        self._cache = None
+        self._see_through = see_through
         self.setAutoFillBackground(False)
 
-    def resizeEvent(self, event):
-        self._cache = None
-        super().resizeEvent(event)
-
     def paintEvent(self, _event):
-        if self._cache is None or self._cache.size() != self.size():
-            self._cache = self._render()
-        QPainter(self).drawPixmap(0, 0, self._cache)
-
-    def _render(self):
-        width, height = max(self.width(), 1), max(self.height(), 1)
-        pixmap = QPixmap(width, height)
-        pixmap.fill(QColor(theme.BG))
-        painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        top, middle, bottom = theme.BACKDROP_BASE
-        base = QLinearGradient(0, 0, width * 0.4, height)
-        base.setColorAt(0.0, QColor(top))
-        base.setColorAt(0.55, QColor(middle))
-        base.setColorAt(1.0, QColor(bottom))
-        painter.fillRect(0, 0, width, height, base)
-
-        span = max(width, height)
-        for x, y, extent, color, alpha in theme.BACKDROP_BLOBS:
-            blob = QRadialGradient(width * x, height * y, span * extent)
-            inner, outer = QColor(color), QColor(color)
-            inner.setAlpha(int(alpha))
-            outer.setAlpha(0)
-            blob.setColorAt(0.0, inner)
-            blob.setColorAt(1.0, outer)
-            painter.fillRect(0, 0, width, height, blob)
-
-        if theme.GRAIN_OPACITY > 0:
-            painter.setOpacity(theme.GRAIN_OPACITY)
-            painter.setCompositionMode(
-                QPainter.CompositionMode.CompositionMode_Overlay)
-            painter.fillRect(0, 0, width, height, QBrush(grain_tile()))
+        frosted = self._see_through and theme.FROSTED
+        if frosted and theme.FROST_TINT is None:
+            return
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(*theme.FROST_TINT) if frosted
+                         else QColor(theme.BG))
         painter.end()
-        return pixmap
 
 
 class GlassBar(QWidget):
-    """Chrome that spans the full width — title bar, status bar.
+    """Chrome that spans the full width -- the top row, the status bar.
 
-    Square, denser than a card, and separated by a single hairline rather than
-    a full rim, so it reads as the frame of the window instead of one more
-    floating panel.
+    No sheet of its own by default: it is the window's surface with a single
+    hairline to separate it, so it reads as the frame rather than as one more
+    floating panel.  ``tint_bar`` in the config can smoke it.
     """
 
     def __init__(self, edge='bottom', parent=None):
@@ -263,15 +224,10 @@ class GlassBar(QWidget):
     def paintEvent(self, _event):
         painter = QPainter(self)
         rect = self.rect()
-        painter.fillRect(rect, QColor(*theme.GLASS_TINT_BAR))
-
-        sheen = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-        sheen.setColorAt(0.0, QColor(255, 255, 255, 12))
-        sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
-        painter.fillRect(rect, QBrush(sheen))
-
+        if theme.GLASS_TINT_BAR[3] > 0:
+            painter.fillRect(rect, QColor(*theme.GLASS_TINT_BAR))
         if self._edge is not None:
-            painter.setPen(QPen(QColor(255, 255, 255, 20), 1))
+            painter.setPen(QPen(QColor(*theme.GLASS_RIM), 1))
             y = rect.bottom() if self._edge == 'bottom' else rect.top()
             painter.drawLine(rect.left(), y, rect.right(), y)
         painter.end()
@@ -473,8 +429,8 @@ class StageHeader(QWidget):
 
         self._rule = QFrame()
         self._rule.setFixedHeight(1)
-        self._rule.setStyleSheet('background-color: rgba(255, 255, 255, 22);'
-                                 ' border: none;')
+        self._rule.setStyleSheet(theme.in_mode(
+            'background-color: rgba(255, 255, 255, 22); border: none;'))
         self._rule.setSizePolicy(QSizePolicy.Policy.Expanding,
                                  QSizePolicy.Policy.Fixed)
         layout.addWidget(self._rule, 1)
@@ -531,9 +487,9 @@ class FlowBar(QWidget):
 
         track = QPainterPath()
         track.addRoundedRect(rect, radius, radius)
-        painter.fillPath(track, QColor(0, 0, 0, 110))
+        painter.fillPath(track, QColor(*theme.well(110)))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor(255, 255, 255, 16), 1))
+        painter.setPen(QPen(QColor(*theme.veil(16)), 1))
         painter.drawPath(track)
 
         width = rect.width()
@@ -578,6 +534,9 @@ class UnitCard(QFrame):
     fact, and it fights the rim that makes the sheet read as glass.
     """
 
+    #: Width of one reading column in the wide row, before scaling.
+    READING_WIDTH = 102
+
     #: ``object`` rather than ``str`` because a unit id is whatever the caller
     #: addresses controllers by -- a device letter on the rig, a number in the
     #: layout spike -- and coercing it here would hand back a key that no
@@ -591,6 +550,8 @@ class UnitCard(QFrame):
     max_flow_requested = Signal(object, float)
     #: Unit and whether the operator has turned this line's ramping off.
     ramp_off_requested = Signal(object, bool)
+    #: The setpoint field started, or stopped, holding something unsent.
+    unsent_changed = Signal()
 
     def __init__(self, unit, gas_name, color, full_scale, caption=None,
                  declared_scale=None, declared_ramp=None,
@@ -598,7 +559,18 @@ class UnitCard(QFrame):
                  compact=False, parent=None):
         super().__init__(parent)
         self._unit = unit
+        self._gas_name = gas_name
         self._compact = bool(compact)
+        #: The setpoint the controller last reported, or ``None`` before it
+        #: has answered.  What the field is compared against.
+        self._held = None
+        #: Whether the field has been changed since it was last sent.  The
+        #: field opens at ``0`` whatever the controller holds, so difference
+        #: alone cannot mean "typed and not sent".
+        self._touched = False
+        self._unsent = False
+        #: Whether temperature is drawn under pressure rather than beside it.
+        self._stacked = False
         self._full_scale = full_scale
         #: The operator's own figure for this meter, or ``None`` to keep
         #: scaling the bar from what the run has asked for.
@@ -787,6 +759,7 @@ class UnitCard(QFrame):
         flow_holder.setMinimumWidth(theme.scale(150))
 
         self._readings = {}
+        self._reading_holders = {}
         reading_holders = []
         for key, caption, suffix in (('setpoint', 'SP', 'SLPM'),
                                      ('pressure', 'PRESS', 'psia'),
@@ -798,7 +771,8 @@ class UnitCard(QFrame):
                 0,
                 theme.PAD_XS if self._compact else theme.PAD_MD + 2)
             block.setSpacing(3)
-            block.addWidget(label(caption, color=theme.TEXT_DIM, size=7))
+            caption_label = label(caption, color=theme.TEXT_DIM, size=7)
+            block.addWidget(caption_label)
             value_row = QHBoxLayout()
             value_row.setSpacing(4)
             value_row.setContentsMargins(0, 0, 0, 0)
@@ -808,11 +782,28 @@ class UnitCard(QFrame):
             value_row.addWidget(label(suffix, color=theme.TEXT_DIM, size=7))
             value_row.addStretch(1)
             block.addLayout(value_row)
+            if key == 'pressure' and not self._compact:
+                # A second line for temperature, used where the column is too
+                # narrow for a full row (see ``set_stacked``).  The units say
+                # which figure is which, so the caption gives up its line.
+                self._pressure_caption = caption_label
+                self._temp_under = QWidget()
+                under_row = QHBoxLayout(self._temp_under)
+                under_row.setSpacing(4)
+                under_row.setContentsMargins(0, 0, 0, 0)
+                self._temp_twin = label('0.00', color=theme.TEXT_MUTED,
+                                        size=10, monospace=True)
+                under_row.addWidget(self._temp_twin)
+                under_row.addWidget(label('°C', color=theme.TEXT_DIM, size=7))
+                under_row.addStretch(1)
+                self._temp_under.hide()
+                block.addWidget(self._temp_under)
             holder = QWidget()
             holder.setLayout(block)
             if not self._compact:
-                holder.setFixedWidth(theme.scale(102))
+                holder.setFixedWidth(theme.scale(self.READING_WIDTH))
             reading_holders.append(holder)
+            self._reading_holders[key] = holder
             self._readings[key] = value
 
         entry_block = QVBoxLayout()
@@ -822,8 +813,9 @@ class UnitCard(QFrame):
             0,
             theme.PAD_XS if self._compact else theme.PAD_MD)
         entry_block.setSpacing(theme.PAD_XS + 1)
-        entry_block.addWidget(label('SETPOINT', color=theme.AMBER, size=7,
-                                    bold=True))
+        self._entry_caption = label('SETPOINT', color=theme.TEXT_DIM, size=7,
+                                    bold=True)
+        entry_block.addWidget(self._entry_caption)
         entry_row = QHBoxLayout()
         entry_row.setSpacing(6)
         entry_row.setContentsMargins(0, 0, 0, 0)
@@ -831,6 +823,9 @@ class UnitCard(QFrame):
         self.entry.setFixedWidth(theme.scale(76))
         self.entry.setAlignment(Qt.AlignmentFlag.AlignRight)
         self.entry.returnPressed.connect(self._emit_setpoint)
+        # ``textChanged`` rather than ``textEdited``: a target written into
+        # the field by Calculate is as unsent as one typed there.
+        self.entry.textChanged.connect(self._on_entry_changed)
         entry_row.addWidget(self.entry)
         send = QPushButton('Set')
         send.setProperty('variant', 'accent')
@@ -904,7 +899,7 @@ class UnitCard(QFrame):
         super().leaveEvent(event)
 
     def paintEvent(self, _event):
-        rim = (255, 255, 255, 44) if self._hover else theme.GLASS_RIM
+        rim = theme.veil(44) if self._hover else theme.GLASS_RIM
         paint_glass(self, radius=theme.RADIUS_PANEL,
                     tint=theme.GLASS_TINT_SOFT, rim=rim)
 
@@ -915,8 +910,103 @@ class UnitCard(QFrame):
         except ValueError:
             self.entry.setStyleSheet(f"border-color: {theme.DANGER};")
             return
-        self.entry.setStyleSheet('')
+        self._touched = False
+        self._paint_unsent()
         self.setpoint_requested.emit(self._unit, value)
+
+    def send_typed(self):
+        """Send the number in the field, as the card's own Set button does."""
+        self._emit_setpoint()
+
+    def note_held(self, setpoint):
+        """Record the set point the controller reports without redrawing.
+
+        The card is only repainted while its page is showing.  The sidebar
+        row for the same controller is always showing, and passes the figure
+        on so that "not sent" is judged against what the controller holds now.
+        """
+        if setpoint is None or self._held == float(setpoint):
+            return
+        self._held = float(setpoint)
+        if self._touched:
+            self._paint_unsent()
+
+    # -- a row that is too wide for its column --------------------------
+    def can_stack(self):
+        """Whether this card is the single wide row that can be narrowed."""
+        return not self._compact
+
+    def is_stacked(self):
+        return self._stacked
+
+    def stacking_saves(self):
+        """How many pixels narrower the row is with temperature stacked."""
+        return theme.scale(self.READING_WIDTH)
+
+    def set_stacked(self, stacked):
+        """Draw temperature under pressure instead of in its own column.
+
+        Nothing is dropped: the row gives up one column of width and still
+        shows every reading, so the setpoint field stays on screen in a
+        column too narrow for the full row.
+        """
+        stacked = bool(stacked)
+        if self._compact or stacked == self._stacked:
+            return
+        self._stacked = stacked
+        self._reading_holders['temp'].setVisible(not stacked)
+        self._pressure_caption.setVisible(not stacked)
+        self._temp_under.setVisible(stacked)
+
+    # -- typed is not sent ----------------------------------------------
+    def title(self):
+        """The gas and the line under it, as the card shows them."""
+        return self._gas_name, self._caption.text()
+
+    def typed_setpoint(self):
+        """The number in the field, or ``None`` when it is not a number."""
+        try:
+            return float(self.entry.text())
+        except ValueError:
+            return None
+
+    def held_setpoint(self):
+        """The setpoint the controller last reported, or ``None``."""
+        return self._held
+
+    def has_unsent(self):
+        """Whether the field holds a value the controller has not been sent.
+
+        True only for a field changed since the last send whose number is not
+        the one the controller reports.  A field that is not a number counts:
+        it is something the operator typed that has gone nowhere.
+        """
+        if not self._touched:
+            return False
+        typed = self.typed_setpoint()
+        if typed is None or self._held is None:
+            return True
+        return abs(typed - self._held) > 5e-4
+
+    def _on_entry_changed(self, _text):
+        self._touched = True
+        self._paint_unsent()
+
+    def _paint_unsent(self):
+        unsent = self.has_unsent()
+        if self.typed_setpoint() is not None:
+            # An amber edge while unsent; a bad number keeps the red one
+            # ``_emit_setpoint`` gave it until it is corrected.
+            self.entry.setStyleSheet(
+                f'border-color: {theme.WARN};' if unsent else '')
+        if unsent == self._unsent:
+            return
+        self._unsent = unsent
+        self._entry_caption.setText('NOT SENT' if unsent else 'SETPOINT')
+        self._entry_caption.setStyleSheet(
+            f"color: {theme.WARN if unsent else theme.TEXT_DIM};"
+            ' background: transparent;')
+        self.unsent_changed.emit()
 
     def _emit_full_scale(self, value):
         if self._scale_guard:
@@ -1030,9 +1120,15 @@ class UnitCard(QFrame):
         plausible number in front of the operator with nothing behind it.
         """
         self._flow.setText(_reading(flow, 3, 7))
+        if setpoint is not None:
+            self._held = float(setpoint)
+            if self._touched:
+                self._paint_unsent()
         self._readings['setpoint'].setText(_reading(setpoint, 3, 7))
         self._readings['pressure'].setText(_reading(pressure, 3, 7))
         self._readings['temp'].setText(_reading(temp, 2, 6))
+        if not self._compact:
+            self._temp_twin.setText(self._readings['temp'].text())
         self._bar.set_state(float(flow or 0.0), float(setpoint or 0.0),
                             self.bar_scale())
         setpoint = float(setpoint or 0.0)
@@ -1073,7 +1169,7 @@ class MetricTile(QFrame):
 
     def paintEvent(self, _event):
         paint_glass(self, radius=theme.RADIUS_TILE, tint=theme.GLASS_INSET,
-                    rim=(255, 255, 255, 18), rim_high=(255, 255, 255, 38))
+                    rim=theme.veil(18), rim_high=theme.veil(38))
 
     def set_value(self, text):
         self.value.setText(text)

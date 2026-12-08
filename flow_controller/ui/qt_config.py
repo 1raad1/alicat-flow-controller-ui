@@ -26,35 +26,36 @@ from pathlib import Path
 #  by key, and anything the file does not mention keeps the value here.  #
 # --------------------------------------------------------------------- #
 DEFAULTS = {
+    # 'dark' or 'light'.  The one appearance choice the window offers.  The
+    # values below are the dark look; ``light`` further down lists what the
+    # light look changes.
+    'mode': 'dark',
     'font': {
         # Split family from fallback so the settings dialog can drive the
-        # family with an installed-font dropdown while the fallback chain —
-        # which is CSS syntax, not a font name — stays hand-edited.
-        # Two faces, chosen for two jobs.  The interface asks for DM Sans: a
-        # humanist face reads faster than a code face at label sizes, which is
-        # most of what the chrome is.  The readings keep a monospace face,
-        # because a column of setpoints that does not line up digit-under-digit
-        # is a column you have to read rather than scan.  The families after
-        # the first are tried in order, so an install without the first choice
-        # lands on something of the same shape rather than on whatever Qt
-        # decides is closest.
-        'ui_family': 'DM Sans',
-        'ui_fallback': ("'Avenir', 'Avenir Next', 'Nunito Sans', "
-                        "'Century Gothic', 'Segoe UI Variable Text', "
-                        "'Segoe UI', sans-serif"),
-        'mono_family': 'JetBrains Mono',
-        'mono_fallback': ("'Cascadia Mono', 'Cascadia Code', 'Consolas', "
+        # family with an installed-font dropdown while the fallback chain --
+        # which is CSS syntax, not a font name -- stays hand-edited.
+        # Two faces, chosen for two jobs.  The interface uses the Windows 11
+        # system face, so the app sits with the rest of the desktop and needs
+        # no font installed.  The readings keep a monospace face, because a
+        # column of setpoints that does not line up digit-under-digit is a
+        # column you have to read rather than scan.  The families after the
+        # first are tried in order.
+        'ui_family': 'Segoe UI Variable Text',
+        'ui_fallback': ("'Segoe UI Variable', 'Segoe UI', 'DM Sans', "
+                        "'Avenir Next', 'Nunito Sans', sans-serif"),
+        'mono_family': 'Cascadia Mono',
+        'mono_fallback': ("'Cascadia Code', 'JetBrains Mono', 'Consolas', "
                           "'DejaVu Sans Mono', monospace"),
         # Base UI point size.  Everything else scales from it, so this one
         # number moves the whole interface.
         'size': 10,
     },
     'radius': {
-        'card': 13,
+        'card': 12,
         'panel': 10,
         'tile': 8,
-        'control': 7,     # buttons
-        'input': 6,       # line edits, combos
+        'control': 8,     # buttons
+        'input': 7,       # line edits, combos
     },
     'spacing': {
         'xs': 4, 'sm': 8, 'md': 12, 'lg': 16, 'xl': 22,
@@ -63,72 +64,164 @@ DEFAULTS = {
         'field_gap': 10,  # between rows of controls inside a card
     },
     'colors': {
-        'bg': '#0d0d0c',
-        'bg_panel': '#181714',
-        'bg_card': '#1c1c1a',
-        'bg_card_alt': '#22221f',
-        'border': '#3a3a34',
-        'border_soft': '#292925',
+        # The window when it is opaque, and the solid surfaces (dialogs,
+        # menus, plots) in either look.
+        'bg': '#171b21',
+        'bg_panel': '#12161b',
+        'bg_card': '#1b2027',
+        'bg_card_alt': '#222831',
+        'border': '#3a404a',
+        'border_soft': '#2b3038',
 
-        'text': '#ded8c9',
-        'text_bright': '#f4eee1',
-        'text_muted': '#96968f',
-        'text_dim': '#63635c',
+        'text': '#e4e6e9',
+        'text_bright': '#f5f5f5',
+        'text_muted': '#b1b5bb',
+        'text_dim': '#8c9199',
 
-        'accent': '#f25d38',
-        'accent_hover': '#ff6f4a',
-        'accent_pressed': '#d94a28',
-        'on_accent': '#1a0d08',      # text drawn on top of an accent fill
+        # The accent family is the user's palette: #950101 for fills and
+        # #3d0000 for the pressed and soft tones.  ``accent_strong`` is the
+        # fill that has to read as "on" against the sheet (a ticked box, a
+        # progress bar) and ``accent_line`` the tone for a one-pixel stroke,
+        # which the fill colour is too dark for on a dark sheet.
+        'accent': '#950101',
+        'accent_hover': '#b10a0a',
+        'accent_pressed': '#3d0000',
+        'accent_soft': '#3d0000',
+        'accent_strong': '#950101',
+        'accent_line': '#c93030',
+        'on_accent': '#ffffff',      # text drawn on top of an accent fill
+        # Pure red is kept for the stops and used for nothing else.
+        'stop': '#ff0000',
+        'stop_hover': '#ff3a3a',
 
-        'ok': '#4ade80',
-        'info': '#60a5fa',
-        'warn': '#fbbf24',
+        'ok': '#3ddc97',
+        'info': '#e0a8a8',
+        'warn': '#f2b84b',
         'amber': '#e08a2b',
-        'danger': '#b91c1c',
-        'danger_hover': '#dc2626',
+        'danger': '#d9432f',
+        'danger_hover': '#e85c48',
+        'danger_text': '#ff9c8f',    # red words on the window, not on red
+        'sky': '#7dd3fc',
+        'leaf': '#4ade80',
+        'gold': '#fbbf24',
+        'slate': '#94a3b8',
         'teal': '#4ecdc4',
         'phi_stage': '#fb923c',
         'phi_global': '#34d399',
 
+        # The user's gas palette.  Its white is left out: it is the colour
+        # of the text here and cannot be seen on the light window.
         'gas': {
-            'NH3': '#f25d38',
-            'H2': '#4ade80',
-            'Air': '#60a5fa',
-            'CH4': '#facc15',
+            'NH3': '#c8553d',
+            'H2': '#ffd5c2',
+            'Air': '#588b8b',
+            'CH4': '#f28f3b',
         },
     },
     'glass': {
-        # Body tints.  The colour is the sheet, the alpha is how much of the
-        # backdrop comes through it.  Alphas are 0-255.
-        'tint': '#191815',        'tint_alpha': 148,   # top-level cards
-        'tint_soft': '#21201c',   'tint_soft_alpha': 118,  # nested panels
-        'tint_bar': '#12110e',    'tint_bar_alpha': 186,   # title/status bars
-        'inset_alpha': 13,        # tiles: glass sitting on glass
+        # The window is frosted wherever Windows can blur what is behind it,
+        # and every surface is a sheet over that blur.  Where it cannot (see
+        # ``qt_win_frame.frost_method``) the window is painted in ``bg`` and
+        # the sheets are a lift of ``sheet`` over it.
 
-        # The rim is what sells the effect — bright at the top-left, gone by
-        # the bottom-right.  A flat border reads as a box.
-        'rim': 22,
-        'rim_high': 58,
-        'rim_low': 8,
-        'sheen': 15,              # light falling down the front face
+        # Sheet tints when frosted.  The colour is the sheet, the alpha is
+        # how much of the blur comes through it.  Alphas are 0-255.
+        'tint': '#090b0f',        'tint_alpha': 104,   # top-level cards
+        'tint_soft': '#090b0f',   'tint_soft_alpha': 104,  # controller cards
+        'tint_bar': '#090b0f',    'tint_bar_alpha': 0,     # top row, status
+        # Laid over the whole window where Windows supplies a blur and no
+        # tint of its own (Windows 10): without it the desktop shows through
+        # at full strength and nothing on top of it can be read.
+        'frost': '#14171c',       'frost_alpha': 208,
+        # Sheets when not frosted.
+        'sheet': '#ffffff',       'opaque_alpha': 13,
 
-        # Grain is what makes translucency read as *frosted* rather than
-        # merely see-through.  0 disables it.
-        'grain': 0.07,
+        # ``ink`` draws rims, hairlines and hover fills; ``well`` fills the
+        # sunken things -- entry fields, bar tracks.  ``well_gain`` scales
+        # the alphas the code asks for, because a white well on a light sheet
+        # needs more of itself than a black one on a dark sheet.
+        'ink': '#ffffff',
+        'well': '#000000',        'well_gain': 1.0,
+        'inset_alpha': 10,        # tiles: a sheet sitting on a sheet
 
-        # The painted wallpaper the glass refracts.  Without it, translucency
-        # is invisible.  Blobs are [x, y, extent, colour, alpha] with x/y/
-        # extent as fractions of the window.
-        'backdrop_base': ['#17160f', '#100f0e', '#08080a'],
-        'backdrop_blobs': [
-            [0.13, -0.08, 0.62, '#f25d38', 58],
-            [0.97, 0.12, 0.56, '#3b7cc4', 54],
-            [0.55, 1.08, 0.66, '#2f8d7e', 44],
-            [-0.06, 0.80, 0.50, '#6b47c0', 40],
-            [0.72, 0.44, 0.34, '#c04a7a', 22],
-        ],
+        # One flat hairline round every sheet.  Raise ``rim_high`` above
+        # ``rim_low`` for an edge that is lit from the top-left.
+        'rim': 24,
+        'rim_high': 24,
+        'rim_low': 24,
+        'sheen': 0,               # light falling down the front face
+    },
+    # What light mode changes.  Merged over everything above when ``mode`` is
+    # 'light'; a key not listed here keeps its dark value.
+    'light': {
+        'colors': {
+            'bg': '#eef0f3',
+            'bg_panel': '#e4e7eb',
+            'bg_card': '#ffffff',
+            'bg_card_alt': '#f4f5f7',
+            'border': '#c3c8d0',
+            'border_soft': '#d9dde2',
+
+            'text': '#1f2329',
+            'text_bright': '#0b0d10',
+            'text_muted': '#4a525c',
+            'text_dim': '#69717b',
+
+            # The user's light palette: #bbd5da for fills, #dff1f1 for the
+            # soft tone.  Both are pale, so text on them is dark and the
+            # strong and line tones are a deeper shade of the same hue.
+            'accent': '#bbd5da',
+            'accent_hover': '#a8c8cf',
+            'accent_pressed': '#93b8c0',
+            'accent_soft': '#dff1f1',
+            'accent_strong': '#4f8591',
+            'accent_line': '#4f8591',
+            'on_accent': '#10262b',
+            'stop': '#ff0000',
+            'stop_hover': '#e00000',
+
+            'ok': '#12915c',
+            'info': '#3f7480',
+            'warn': '#9a6200',
+            'amber': '#b0620f',
+            'danger': '#d1341f',
+            'danger_hover': '#e04a36',
+            'danger_text': '#b3261a',
+            'sky': '#0369a1',
+            'leaf': '#15803d',
+            'gold': '#a16207',
+            'slate': '#64748b',
+            'teal': '#0f8a84',
+            'phi_stage': '#c2570c',
+            'phi_global': '#0f8f63',
+
+            # The same four hues.  The peach and the orange are deepened,
+            # since a gas name is text and those two do not read on white.
+            'gas': {
+                'NH3': '#c8553d',
+                'H2': '#bd7f63',
+                'Air': '#447575',
+                'CH4': '#c9670f',
+            },
+        },
+        'glass': {
+            'tint': '#ffffff',        'tint_alpha': 112,
+            'tint_soft': '#ffffff',   'tint_soft_alpha': 138,
+            'tint_bar': '#ffffff',    'tint_bar_alpha': 0,
+            'frost': '#eef0f3',       'frost_alpha': 200,
+            'sheet': '#ffffff',       'opaque_alpha': 170,
+            'ink': '#000000',
+            'well': '#ffffff',        'well_gain': 1.7,
+            'inset_alpha': 9,
+            'rim': 30,
+            'rim_high': 30,
+            'rim_low': 30,
+            'sheen': 0,
+        },
     },
 }
+
+MODES = ('dark', 'light')
 
 ENV_VAR = 'FLOW_CONTROLLER_UI_CONFIG'
 FILENAME = 'ui_theme.json'
@@ -187,6 +280,41 @@ def load(config_path=None):
     except (OSError, ValueError) as exc:
         return defaults(), f'{target.name}: {exc}'
     return merge(DEFAULTS, raw), None
+
+
+def resolved(config):
+    """``config`` with the light look laid over it when its mode is light.
+
+    This is what the theme is built from.  The ``light`` section stays in
+    the result, unused, so the same dict can be resolved again.
+    """
+    if config.get('mode') != 'light':
+        return config
+    result = copy.deepcopy(config)
+    for section, changes in config.get('light', {}).items():
+        if isinstance(result.get(section), dict):
+            result[section] = merge(result[section], changes)
+    return result
+
+
+def save_mode(mode, config_path=None):
+    """Record light or dark in the file, leaving the rest of it alone.
+
+    Returns an error string, or None.  A file that cannot be read is
+    replaced: it was not being used anyway.
+    """
+    target = Path(config_path) if config_path else path()
+    raw = {}
+    if target.exists():
+        try:
+            with target.open('r', encoding='utf-8') as handle:
+                raw = json.load(handle)
+        except (OSError, ValueError):
+            raw = {}
+        if not isinstance(raw, dict):
+            raw = {}
+    raw['mode'] = mode if mode in MODES else MODES[0]
+    return save(raw, target)
 
 
 def save(config, config_path=None):

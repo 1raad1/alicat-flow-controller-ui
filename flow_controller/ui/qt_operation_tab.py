@@ -22,10 +22,10 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog,
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog,
                                QFrame, QGridLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QListWidget, QListWidgetItem,
+                               QLineEdit,
                                QInputDialog, QMenu, QMessageBox, QPlainTextEdit,
                                QPushButton, QScrollArea, QSizePolicy, QSpinBox,
                                QVBoxLayout, QWidget, QWidgetAction)
@@ -41,7 +41,6 @@ from ..domain import roles, rql
 from ..domain.graphing import auto_bar_span
 from . import qt_theme as theme
 from ..core.optimiser_controller import OptimiserController
-from .qt_optimiser import OptimiserPane
 from .qt_motion_panels import MotionSplitter
 from .qt_sequence_panel import SequencePanel
 from .qt_widgets import (Card, MetricTile, StageHeader, UnitCard,
@@ -114,90 +113,6 @@ def _sequence_stem(value):
         raise ValueError(f"'{name}' is reserved by Windows.")
     return name
 
-class SavedSequenceRow(QWidget):
-    """One entry in the quick list: a name that loads, and three actions.
-
-    The list used to load and run from the same click, which put an
-    irreversible action -- writing the opening setpoints and starting the clock
-    -- behind the only gesture there was.  An operator who wanted to *look* at
-    what they recorded yesterday had to run it to see it.  So the row is split:
-    the name loads the sequence into the panel and stops there, ▶ is the
-    one-click start, ✎ renames it, and ✕ removes the file.  The actions are
-    deliberately small and deliberately separate from the name.
-
-    Deleting is here rather than behind a right-click menu because a folder
-    that only ever grows is a folder nobody prunes: after a week of trials the
-    twenty most recent are all called some variation of the same thing, and the
-    list stops being worth reading.  It asks first -- see
-    :meth:`OperationTab._delete_saved` -- since nothing else in the app removes
-    a file the operator made.
-    """
-
-    play = Signal()
-    rename = Signal()
-    remove = Signal()
-
-    def __init__(self, name, parent=None):
-        super().__init__(parent)
-        line = QHBoxLayout(self)
-        line.setContentsMargins(0, 1, theme.PAD_XS, 1)
-        line.setSpacing(theme.PAD_SM)
-
-        self._name = name
-        self._label = QLabel(name)
-        # Ignored horizontally so the label takes whatever the row has left
-        # rather than asking for the width of the untruncated name.  With a
-        # size hint in play, eliding in resizeEvent would shrink the hint,
-        # win back the space, un-elide, and oscillate.
-        self._label.setSizePolicy(QSizePolicy.Policy.Ignored,
-                                  QSizePolicy.Policy.Preferred)
-        line.addWidget(self._label, 1)
-
-        self._buttons = []
-        for text, object_name, tip, signal in (
-                ('▶', 'RowPlay',
-                 'Load and run this sequence once, from the top.', self.play),
-                ('✎', 'RowRename',
-                 'Rename this saved sequence.', self.rename),
-                ('✕', 'RowDelete',
-                 'Delete this sequence file.  You will be asked first.',
-                 self.remove)):
-            button = QPushButton(text)
-            button.setObjectName(object_name)
-            button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.setFixedWidth(theme.scale(24))
-            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            button.setToolTip(tip)
-            button.clicked.connect(signal.emit)
-            line.addWidget(button)
-            self._buttons.append(button)
-        self._line = line
-
-    def sizeHint(self):
-        """Ask for the height, and for almost none of the width.
-
-        The list gives every row the width of the widest hint it is offered,
-        and this one has no horizontal scrollbar.  Hinting at the width of the
-        untruncated name would therefore push the button off the right-hand
-        edge, where it is still there, still clickable, and impossible to see.
-        Ask small and the view stretches the row to the viewport instead.
-        """
-        return QSize(theme.scale(48), super().sizeHint().height())
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        # Measured off the row, not off the label: at this point the layout
-        # has not necessarily placed its children yet, so the label's own
-        # width can still be the one it had before the resize -- which would
-        # elide a name that fits perfectly well.
-        margins = self._line.contentsMargins()
-        room = (self.width() - margins.left() - margins.right()
-                - self._line.spacing() * len(self._buttons)
-                - sum(button.width() for button in self._buttons))
-        self._label.setText(self._label.fontMetrics().elidedText(
-            self._name, Qt.TextElideMode.ElideMiddle, max(24, room)))
-
-
 UNAVAILABLE_NOTE = ('This assignment does not cover the RQL roles, so targets '
                     'cannot be calculated from power and φ. Set flows '
                     'directly on the controller cards.')
@@ -220,14 +135,21 @@ class SafetyBar(QWidget):
     it is mounted by the main window rather than by the tab: an emergency
     control that is only reachable from the tab you happen to be on is not an
     emergency control.
+
+    ``vertical`` stacks the buttons for the sidebar.  The window then lifts
+    the send button out into its top row and leaves the two stops here, so
+    all three keep the one handler and the one arming rule wherever they sit.
     """
 
-    def __init__(self, session, send_all, parent=None):
+    def __init__(self, session, send_all, parent=None, *, vertical=False):
         super().__init__(parent)
         self.session = session
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(theme.PAD_MD, theme.PAD_XS,
-                                  theme.PAD_LG, theme.PAD_XS)
+        layout = QVBoxLayout(self) if vertical else QHBoxLayout(self)
+        if vertical:
+            layout.setContentsMargins(0, 0, 0, 0)
+        else:
+            layout.setContentsMargins(theme.PAD_MD, theme.PAD_XS,
+                                      theme.PAD_LG, theme.PAD_XS)
         layout.setSpacing(theme.PAD_SM)
 
         self.buttons = {}
@@ -261,6 +183,104 @@ class SafetyBar(QWidget):
 
 
 # ---------------------------------------------------------------------- #
+#  Review before sending                                                  #
+# ---------------------------------------------------------------------- #
+class SendReviewDialog(QDialog):
+    """What Set all flows is about to write, one line per controller.
+
+    Typed is not sent, and the batch button sends every field at once -- so
+    after a ZERO ALL, for instance, it would put every line back to whatever
+    its field still says.  This puts the two columns side by side first: what
+    each controller holds now, and what its field would make it.
+
+    ``rows`` is a list of ``(gas, caption, colour, held, typed)``.  ``held`` is
+    ``None`` for a controller that has not reported a setpoint, and ``typed``
+    is ``None`` for a field that is not a number, which is not sent.
+    """
+
+    def __init__(self, rows, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle('Set all flows')
+        self.setModal(True)
+        #: Whether Send was pressed.  Read instead of ``exec``'s return value,
+        #: which is a plain number that does not compare equal to the enum.
+        self.confirmed = False
+        sendable = [row for row in rows if row[4] is not None]
+        count = len(sendable)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(theme.PAD_XL, theme.PAD_LG,
+                                 theme.PAD_XL, theme.PAD_LG)
+        outer.setSpacing(theme.PAD_MD)
+        outer.addWidget(label(
+            f"Send {count} setpoint{'' if count == 1 else 's'}?",
+            color=theme.TEXT_BRIGHT, size=13, bold=True))
+        note = label('Nothing has been sent yet. Each controller still holds '
+                     'the value on the left.', color=theme.TEXT_MUTED, size=9)
+        note.setWordWrap(True)
+        outer.addWidget(note)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(theme.PAD_LG)
+        grid.setVerticalSpacing(theme.PAD_SM)
+        right = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        for line, (gas, caption, color, held, typed) in enumerate(rows):
+            name = QHBoxLayout()
+            name.setSpacing(theme.PAD_SM)
+            name.addWidget(label(gas, color=color, size=10, bold=True))
+            name.addWidget(label(caption, color=theme.TEXT_DIM, size=8,
+                                 monospace=True))
+            name.addStretch(1)
+            grid.addLayout(name, line, 0)
+            grid.addWidget(label('—' if held is None else f'{held:.3f}',
+                                 color=theme.TEXT_MUTED, size=10,
+                                 monospace=True), line, 1, right)
+            grid.addWidget(label('→', color=theme.TEXT_DIM, size=10), line, 2)
+            if typed is None:
+                grid.addWidget(label('not a number', color=theme.DANGER_HOVER,
+                                     size=10), line, 3, right)
+                grid.addWidget(label('not sent', color=theme.DANGER_HOVER,
+                                     size=8), line, 4)
+                continue
+            changed = held is None or abs(typed - held) > 5e-4
+            grid.addWidget(label(
+                f'{typed:.3f}', size=10, bold=changed, monospace=True,
+                color=theme.TEXT_BRIGHT if changed else theme.TEXT_MUTED),
+                line, 3, right)
+            if held is None:
+                delta, tone = 'SLPM', theme.TEXT_DIM
+            elif changed:
+                delta, tone = f'{typed - held:+.3f} SLPM', theme.WARN
+            else:
+                delta, tone = 'unchanged', theme.TEXT_DIM
+            grid.addWidget(label(delta, color=tone, size=8, monospace=True),
+                           line, 4)
+        grid.setColumnStretch(0, 1)
+        outer.addLayout(grid)
+
+        buttons = QHBoxLayout()
+        buttons.setSpacing(theme.PAD_SM)
+        cancel = QPushButton('Cancel')
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(cancel)
+        buttons.addStretch(1)
+        self.send_button = QPushButton(
+            f"Send {count} setpoint{'' if count == 1 else 's'}")
+        self.send_button.setProperty('variant', 'accent')
+        self.send_button.setDefault(True)
+        self.send_button.setEnabled(bool(sendable))
+        self.send_button.clicked.connect(self._confirm)
+        buttons.addWidget(self.send_button)
+        outer.addSpacing(theme.PAD_XS)
+        outer.addLayout(buttons)
+        self.setMinimumWidth(theme.scale(520))
+
+    def _confirm(self):
+        self.confirmed = True
+        self.accept()
+
+
+# ---------------------------------------------------------------------- #
 #  Operation tab                                                          #
 # ---------------------------------------------------------------------- #
 class OperationTab(QWidget):
@@ -269,6 +289,12 @@ class OperationTab(QWidget):
     #: Emitted when the operator asks for a log file that does not resolve,
     #: so the window can put it in the status bar rather than a dialog.
     status = Signal(str)
+    #: How many setpoint fields hold a value that has not been sent.
+    unsent_changed = Signal(int)
+    #: The saved-sequence folder has been re-read.
+    saved_changed = Signal()
+    #: The controller cards have been rebuilt from the assignment.
+    cards_changed = Signal()
 
     def __init__(self, session, parent=None, *, optimiser=None, camera=None):
         super().__init__(parent)
@@ -349,7 +375,6 @@ class OperationTab(QWidget):
         # operator hunting for a refresh, and the list must not offer a second
         # run while one is already going out.
         session.sequence_saved.connect(lambda _path: self._refresh_saved())
-        session.sequence_state_changed.connect(self._on_sequence_state)
         session.combustion_changed.connect(
             lambda _prefs: self._apply_combustion_prefs())
 
@@ -397,10 +422,6 @@ class OperationTab(QWidget):
         bar.addWidget(self.monitor_btn)
         return holder
 
-    def _on_sequence_state(self, state):
-        """Grey the quick-play list while a recording or replay owns the clock."""
-        self.saved_list.setEnabled(state == SEQ_IDLE)
-
     def _toggle_sequence(self, shown):
         self._split.set_panel_collapsed(1, not shown)
 
@@ -417,6 +438,9 @@ class OperationTab(QWidget):
         self.controls_panel_btn.toggled.connect(
             lambda shown: self._columns_splitter.set_panel_collapsed(0, not shown))
         self.sequence_panel_btn = QPushButton('Sequence')
+        # The one switch for the record and replay panel, under the name
+        # the rest of the module has always used for it.
+        self.sequence_btn = self.sequence_panel_btn
         self.sequence_panel_btn.setCheckable(True)
         self.sequence_panel_btn.setToolTip('Show or fold the record / replay panel')
         self.sequence_panel_btn.toggled.connect(self._toggle_sequence)
@@ -456,12 +480,9 @@ class OperationTab(QWidget):
     def _panel_collapsed(self, index, collapsed):
         if index != 1:
             return
-        for button in (self.sequence_btn, self.sequence_panel_btn):
-            button.blockSignals(True)
-            button.setChecked(not collapsed)
-            button.blockSignals(False)
-        self.sequence_btn.setText('▸  Record / replay' if collapsed
-                                  else '▾  Record / replay')
+        self.sequence_panel_btn.blockSignals(True)
+        self.sequence_panel_btn.setChecked(not collapsed)
+        self.sequence_panel_btn.blockSignals(False)
         if not collapsed:
             # Refresh whichever way the panel opens: button, keyboard or drag.
             self._refresh_saved()
@@ -521,16 +542,18 @@ class OperationTab(QWidget):
         column.addWidget(self._card_logging())
         self._autocalc_card = self._card_autocalc()
         column.addWidget(self._autocalc_card)
-        self._sequence_card = self._card_sequence()
-        column.addWidget(self._sequence_card)
-        self.optimiser_pane = OptimiserPane(self.optimiser)
-        column.addWidget(self.optimiser_pane)
+        # Saved sequences are listed in the window's sidebar, which reads
+        # them from here.
+        self._refresh_saved()
         column.addWidget(self._card_syslog())
         column.addStretch(1)
         scroll.setWidget(holder)
         # Wide enough that the fixed-width entry fields never force a clip;
-        # the splitter can still be dragged wider.
-        scroll.setMinimumWidth(holder.sizeHint().width() + 26)
+        # the splitter can still be dragged wider.  The layout's minimum, not
+        # its preferred width: the sidebar took a share of the window, and
+        # this column asking for its comfortable width as well left the
+        # controller cards beside it too little to show their readings.
+        scroll.setMinimumWidth(holder.minimumSizeHint().width() + 26)
         return scroll
 
     # -- logging --------------------------------------------------------- #
@@ -589,7 +612,8 @@ class OperationTab(QWidget):
         initial_host = udp.host if udp.listening else '127.0.0.1'
         initial_port = udp.port if udp.listening else 61557
         grid, entries = field_grid([('LabVIEW UDP host', initial_host),
-                                    ('LabVIEW UDP port', initial_port)], width=96)
+                                    ('LabVIEW UDP port', initial_port)],
+                                   columns=1, width=96)
         self.udp_host = entries['LabVIEW UDP host']
         self.udp_port = entries['LabVIEW UDP port']
         card.add_layout(grid)
@@ -757,56 +781,55 @@ class OperationTab(QWidget):
         self.status.emit(
             f'{len(self._cards)} controller setpoint(s) queued together.')
 
+    def unsent_count(self):
+        """How many setpoint fields hold something that has not been sent."""
+        return sum(1 for card in self._cards.values() if card.has_unsent())
+
+    def _announce_unsent(self):
+        self.unsent_changed.emit(self.unsent_count())
+
+    def review_send_all(self):
+        """Show what Set all flows would write, and send it if confirmed.
+
+        Returns whether anything was sent.  ``send_all`` stays the plain,
+        immediate batch write; this is the reviewed way in to it, and it is
+        what the window's button calls.
+        """
+        if not self._cards:
+            self.status.emit('No controllers are assigned, so there is '
+                             'nothing to send.')
+            return False
+        # The cards are only repainted while this page is showing, so what
+        # each controller holds is read again here rather than trusted.
+        self._refresh_readings(force=True)
+        rows = []
+        differs = False
+        for card in self._cards.values():
+            gas, caption = card.title()
+            held, typed = card.held_setpoint(), card.typed_setpoint()
+            if typed is None or held is None or abs(typed - held) > 5e-4:
+                differs = True
+            rows.append((gas, caption, card._accent.name(), held, typed))
+        if not differs:
+            self.status.emit('Every setpoint field already matches what its '
+                             'controller holds — nothing to send.')
+            return False
+        dialog = SendReviewDialog(rows, self)
+        dialog.exec()
+        if not dialog.confirmed:
+            return False
+        self.send_all()
+        return True
+
     # -- sequence --------------------------------------------------------- #
-    def _card_sequence(self):
-        card = Card(
-            'Sequences', index=None,
-            help_text=('Record commanded setpoints while monitoring, edit '
-                       'them, then replay or repeat the sequence. Click a '
-                       'saved name to load it without changing flows. '
-                       '▶ loads and runs it once after checking the opening '
-                       'flows. A mismatch requires review. ✎ renames the file. '
-                       '✕ deletes it after confirmation.'))
-        self.sequence_btn = QPushButton('▸  Record / replay')
-        self.sequence_btn.setCheckable(True)
-        self.sequence_btn.setProperty('variant', 'quiet')
-        self.sequence_btn.toggled.connect(self._toggle_sequence)
-        card.add(self.sequence_btn)
-
-        card.add(divider())
-        card.add(label('Saved sequences · Click a name to load',
-                       color=theme.TEXT_DIM, size=7, bold=True))
-        self.saved_list = QListWidget()
-        self.saved_list.setFixedHeight(theme.scale(104))
-        # Elided rather than wrapped or scrolled sideways: this column has no
-        # horizontal scrollbar, and a long timestamped filename must not be able
-        # to widen it.
-        self.saved_list.setTextElideMode(Qt.TextElideMode.ElideMiddle)
-        self.saved_list.setWordWrap(False)
-        self.saved_list.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.saved_list.setSizePolicy(QSizePolicy.Policy.Ignored,
-                                      QSizePolicy.Policy.Fixed)
-        # Rows carry a widget with a button at their right-hand end, and the
-        # default Fixed mode lays them out once at whatever width the list
-        # happened to have then.  Adjust re-lays them on every resize, which is
-        # what keeps that button inside a column the splitter can narrow.
-        self.saved_list.setResizeMode(QListWidget.ResizeMode.Adjust)
-        self.saved_list.itemClicked.connect(self._on_saved_clicked)
-        card.add(self.saved_list)
-
-        self._refresh_saved()
-        return card
-
     def _refresh_saved(self):
-        """Re-read the sequence folder, newest first.
+        """Re-read the sequence folder, newest first, and say it changed.
 
         Cheap enough to do on every relevant event rather than watching the
         directory: it is one ``glob`` of a folder holding a handful of files,
         and a list that quietly disagrees with the disk is worse than a
         ``glob``.
         """
-        self.saved_list.clear()
         try:
             paths = sorted(Path(self.session.sequence_dir).glob('*.fcseq.json'),
                            key=lambda path: path.stat().st_mtime, reverse=True)
@@ -814,47 +837,39 @@ class OperationTab(QWidget):
             # No folder yet, or one we cannot read.  Nothing has been saved that
             # we could offer, which is not an error worth a dialog.
             paths = []
-        for path in paths[:20]:
-            name = path.name[:-len('.fcseq.json')]
-            item = QListWidgetItem()
-            item.setData(Qt.ItemDataRole.UserRole, str(path))
-            item.setToolTip(f'{path}\n\nClick the name to load it. ▶ loads '
-                            'and runs it once, from the top. ✎ renames it. '
-                            '✕ deletes it.')
-            widget = SavedSequenceRow(name)
-            widget.play.connect(
-                lambda chosen=str(path): self._play_saved(chosen))
-            widget.rename.connect(
-                lambda chosen=str(path): self._rename_saved(chosen))
-            widget.remove.connect(
-                lambda chosen=str(path): self._delete_saved(chosen))
-            item.setSizeHint(widget.sizeHint())
-            self.saved_list.addItem(item)
-            self.saved_list.setItemWidget(item, widget)
-        if not paths:
-            note = QListWidgetItem('No saved sequences yet')
-            note.setFlags(Qt.ItemFlag.NoItemFlags)
-            self.saved_list.addItem(note)
+        self._saved_paths = [str(path) for path in paths[:20]]
+        self.saved_changed.emit()
 
-    def _on_saved_clicked(self, item):
-        """Load one saved sequence into the panel.  Nothing moves.
+    def saved_paths(self):
+        """The files the quick list is showing, newest first."""
+        return list(getattr(self, '_saved_paths', ()))
 
-        Loading and running used to be the same click, which meant the list
-        could only be browsed by running things.  Opening it here writes no
-        setpoints and starts no clock: it puts the curve on screen, where it
-        can be read, edited, and started from the panel's own transport.
-        """
-        path = item.data(Qt.ItemDataRole.UserRole)
-        if not path:
-            return
+    def open_saved(self, path):
+        """Load one saved sequence into the editor.  Nothing moves."""
+        return self._open_saved(path)
+
+    def play_saved(self, path):
+        """Load one saved sequence and run it once, after the usual checks."""
+        return self._play_saved(path)
+
+    def rename_saved(self, path):
+        """Ask for a new name for one saved sequence."""
+        return self._rename_saved(path)
+
+    def delete_saved(self, path):
+        """Delete one saved sequence, once the operator confirms."""
+        return self._delete_saved(path)
+
+    def _open_saved(self, path):
         if not self._load_saved(path):
-            return
+            return False
         # Shown, because a sequence that has been loaded and is nowhere to be
         # seen is indistinguishable from a click that did nothing.
         self.sequence_btn.setChecked(True)
         self.status.emit(f"Loaded '{self.session.sequence.name}' — press "
                          'Replay on the panel, or ▶ beside its name, to '
                          'run it.')
+        return True
 
     def _load_saved(self, path):
         """Read the file onto the session, or say what stopped it."""
@@ -874,17 +889,17 @@ class OperationTab(QWidget):
         burner rather than a transition.
         """
         if not self._load_saved(path):
-            return
+            return False
         sequence = self.session.sequence
         flows = {track.key: self.session.flow_for_role(track.key)
                  for track in sequence.tracks}
         mismatches = opening_mismatches(sequence, flows)
         if mismatches and not self._confirm_start(sequence, mismatches):
-            return
+            return False
         # Shown before it runs: a sequence started from a one-line list still
         # deserves the timeline, the curves and the Stop button.
         self.sequence_btn.setChecked(True)
-        self.sequence_panel.request_replay(repeats=1)
+        return bool(self.sequence_panel.request_replay(repeats=1))
 
     def _rename_saved(self, path):
         """Ask for a new saved-sequence name, then rename file and metadata."""
@@ -1048,6 +1063,16 @@ class OperationTab(QWidget):
         # layout answers the shortfall by compressing every widget that will
         # allow it, which clips the setpoint entries rather than whitespace.
         scroll = self._scroll_column()
+        # Sideways too, where the window is too narrow for a full controller
+        # row: a reading that has to be scrolled to is still there, and one
+        # cut off by the edge of the column is not.
+        scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        # Before it comes to scrolling, the rows give up a column: see
+        # ``_fit_cards``.
+        self._cards_scroll = scroll
+        self._cards_full_width = None
+        scroll.viewport().installEventFilter(self)
         holder = QWidget()
         column = QVBoxLayout(holder)
         column.setContentsMargins(theme.PAD_SM + 2, theme.PAD_LG,
@@ -1125,8 +1150,8 @@ class OperationTab(QWidget):
                 # should not have to be told which is which.
                 separator = QWidget()
                 separator.setFixedWidth(1)
-                separator.setStyleSheet(
-                    'background-color: rgba(255, 255, 255, 24);')
+                separator.setStyleSheet(theme.in_mode(
+                    'background-color: rgba(255, 255, 255, 24);'))
                 strip.addSpacing(theme.PAD_XS)
                 strip.addWidget(separator)
                 strip.addSpacing(theme.PAD_XS)
@@ -1192,11 +1217,18 @@ class OperationTab(QWidget):
         heading.addWidget(label(title, color=theme.TEXT_BRIGHT, size=9, bold=True,
                                 object_name='CombustionGroupTitle'))
         if subtitle:
-            heading.addWidget(label(
-                subtitle, color=theme.TEXT_MUTED, size=7,
-                object_name='CombustionGroupSubtitle'))
-        heading.addStretch(1)
+            # Free to break over two lines, so the longest subtitle does not
+            # set the narrowest the three groups can be drawn side by side.
+            note = label(subtitle, color=theme.TEXT_MUTED, size=7,
+                         object_name='CombustionGroupSubtitle')
+            note.setWordWrap(True)
+            heading.addWidget(note, 1)
+        else:
+            heading.addStretch(1)
         layout.addLayout(heading)
+        # The tiles sit on the bottom edge, so they stay level across the
+        # groups when one heading has broken onto a second line.
+        layout.addStretch(1)
 
         layout.addLayout(self._tile_strip(specs, self._combustion, size=12))
         return group
@@ -1504,7 +1536,7 @@ class OperationTab(QWidget):
         for view, button in self._cards_view_buttons.items():
             active = view == self._cards_view
             button.setChecked(active)
-            button.setProperty('variant', 'accent' if active else 'quiet')
+            button.setProperty('variant', 'chosen' if active else 'quiet')
             button.style().unpolish(button)
             button.style().polish(button)
 
@@ -1532,7 +1564,8 @@ class OperationTab(QWidget):
         # typed and has not sent yet, and losing it because they switched
         # mode or moved somebody else's zone would cost them the reading of
         # the number, which is the part that takes care.
-        pending = {unit: card.entry.text() for unit, card in self._cards.items()}
+        pending = {unit: (card.entry.text(), card._touched)
+                   for unit, card in self._cards.items()}
         while self._cards_layout.count():
             item = self._cards_layout.takeAt(0)
             widget = item.widget()
@@ -1542,11 +1575,14 @@ class OperationTab(QWidget):
         self._cards = {}
         self._card_keys = {}
         self._stage_headers = {}
+        self._card_groups = []
 
         metas = self.session.track_metas()
         self._empty_note.setVisible(not metas)
         self._cards_holder.setVisible(bool(metas))
         if not metas:
+            self._announce_unsent()
+            self.cards_changed.emit()
             return
 
         by_key = {meta.key: meta for meta in metas}
@@ -1568,6 +1604,7 @@ class OperationTab(QWidget):
         for title, group in groups:
             if not group:
                 continue
+            self._card_groups.append((title, [meta.unit for meta in group]))
             header = StageHeader(title)
             self._cards_layout.addWidget(header, layout_row, 0, 1, 2)
             layout_row += 1
@@ -1583,11 +1620,30 @@ class OperationTab(QWidget):
                     card = self._add_card(meta)
                     self._cards_layout.addWidget(card, layout_row, 0, 1, 2)
                     layout_row += 1
-        for unit, text in pending.items():
+        for unit, (text, touched) in pending.items():
             card = self._cards.get(unit)
             if card is not None:
                 card.entry.setText(text)
+                # A value that had already been sent is not unsent again just
+                # because the card showing it was rebuilt.
+                card._touched = touched
+                card._paint_unsent()
         self._refresh_readings(force=True)
+        self._announce_unsent()
+        # New cards are full rows, and are measured once they are laid out.
+        self._cards_full_width = None
+        QTimer.singleShot(0, self._fit_cards)
+        self.cards_changed.emit()
+
+    def card_groups(self):
+        """The cards as the page groups them: ``[(title, [(unit, card)])]``.
+
+        One group per burner stage in staged mode and a single group
+        otherwise, in the order the page draws them.
+        """
+        return [(title, [(unit, self._cards[unit]) for unit in units
+                         if unit in self._cards])
+                for title, units in getattr(self, '_card_groups', [])]
 
     def _add_card(self, meta, *, compact=False):
         color = theme.GAS_COLORS.get(meta.gas, theme.TEXT)
@@ -1609,6 +1665,7 @@ class OperationTab(QWidget):
                         compact=compact)
         card.setToolTip(f'{meta.label} — unit {meta.unit}')
         card.setpoint_requested.connect(self._on_setpoint)
+        card.unsent_changed.connect(self._announce_unsent)
         card.full_scale_requested.connect(self._on_full_scale)
         card.ramp_rate_requested.connect(self._on_ramp_rate)
         card.max_flow_requested.connect(self._on_max_flow)
@@ -1697,6 +1754,64 @@ class OperationTab(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self._refresh_readings(force=True)
+        self._fit_cards()
+
+    def eventFilter(self, watched, event):
+        if (event.type() == QEvent.Type.Resize
+                and watched is self._cards_scroll.viewport()):
+            self._fit_cards()
+        return super().eventFilter(watched, event)
+
+    def _fit_cards(self):
+        """Narrow the controller rows where a full one will not fit.
+
+        A full row is wider than the column on a laptop-sized screen once the
+        sidebar has its share.  Each row then draws temperature under
+        pressure, which saves a column and keeps the setpoint field in view;
+        only a column narrower than that scrolls sideways.
+        """
+        cards = [card for card in self._cards.values() if card.can_stack()]
+        if not cards:
+            return
+        stacked = cards[0].is_stacked()
+        needed = self._cards_scroll.widget().minimumSizeHint().width()
+        if stacked:
+            # Measured as full rows whenever they are full rows; while they
+            # are narrowed, the full width is this much more.
+            needed = self._cards_full_width or (
+                needed + cards[0].stacking_saves())
+        else:
+            self._cards_full_width = needed
+        narrow = self._cards_scroll.viewport().width() < needed
+        if narrow != stacked:
+            for card in cards:
+                card.set_stacked(narrow)
+
+    def bar_span(self, unit, flow, setpoint):
+        """The span this controller's flow is drawn against, kept up to date.
+
+        The bar spans a round figure above the largest thing this line has
+        been asked for, stored target included.  Spanning the peak exactly is
+        what made every meter read full: the first reading of a fresh session
+        is its own peak, so the bar was pegged before the rig had done
+        anything.  The sidebar's row asks too, because it is drawn while this
+        page is not and must not shade against a span that stopped growing
+        when the page was left.
+        """
+        card = self._cards.get(unit)
+        if card is None:
+            return 1.0
+        key = self._card_keys[unit]
+        peak = max(self._peaks.get(unit, 0.0), float(setpoint or 0.0),
+                   float(flow or 0.0),
+                   float(self.session.target_flows.get(key, 0.0)))
+        if peak > self._peaks.get(unit, 0.0):
+            self._peaks[unit] = peak
+            span = auto_bar_span(peak)
+            if span != self._scales.get(unit):
+                self._scales[unit] = span
+                card.set_scale(span)
+        return card.bar_scale()
 
     def _refresh_readings(self, force=False):
         samples = self.session.live_samples()
@@ -1712,20 +1827,7 @@ class OperationTab(QWidget):
             # the card, so it can say "no answer" instead of drawing the same
             # zero a closed controller would report.
             flows[key] = float(flow or 0.0)
-            # The bar spans a round figure above the largest thing this line has
-            # been asked for, stored target included.  Spanning the peak exactly
-            # is what made every meter read full: the first reading of a fresh
-            # session is its own peak, so the bar was pegged before the rig had
-            # done anything.
-            peak = max(self._peaks.get(unit, 0.0), float(setpoint or 0.0),
-                       flows[key],
-                       float(self.session.target_flows.get(key, 0.0)))
-            if peak > self._peaks.get(unit, 0.0):
-                self._peaks[unit] = peak
-                span = auto_bar_span(peak)
-                if span != self._scales.get(unit):
-                    self._scales[unit] = span
-                    card.set_scale(span)
+            self.bar_span(unit, flow, setpoint)
             card.update_readings(flow, setpoint, sample.get('press'),
                                  sample.get('temp'), live=live)
 
@@ -1752,7 +1854,7 @@ class OperationTab(QWidget):
         staged = mode == MODE_STAGED
         for value, button in self._mode_buttons.items():
             button.setChecked(value == mode)
-            button.setProperty('variant', 'accent' if value == mode else None)
+            button.setProperty('variant', 'chosen' if value == mode else None)
             # A QSS selector keyed on a property does not re-evaluate on its
             # own when the property changes.
             button.style().unpolish(button)
@@ -1767,7 +1869,6 @@ class OperationTab(QWidget):
         # workspace rather than the next numbered instruction, so its title
         # deliberately has no badge in either operating mode.
         self._autocalc_card.set_index(1 if staged else None)
-        self._sequence_card.set_index(None)
         self._rebuild_cards()
 
     def _on_connection(self, connected):

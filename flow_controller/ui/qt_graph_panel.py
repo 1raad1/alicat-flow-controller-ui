@@ -66,7 +66,7 @@ class GraphHistory:
         self._meta[unit] = {'label': label, 'color': color}
 
     def unit_meta(self, unit):
-        return self._meta.get(unit, {'label': f'Unit {unit}', 'color': '#efe9dc'})
+        return self._meta.get(unit, {'label': f'Unit {unit}', 'color': theme.TEXT})
 
     def set_series(self, unit, metric, values):
         self._series[(unit, metric)] = values
