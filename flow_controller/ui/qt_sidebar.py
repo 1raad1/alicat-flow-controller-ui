@@ -15,12 +15,14 @@ does.
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPainterPath
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
-    QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QScrollArea,
+    QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from .. import APP_VERSION
@@ -101,22 +103,30 @@ class _ElidedLabel(QLabel):
 
 
 class SequenceRow(QFrame):
-    """One saved sequence: a button that runs it, and a name that opens it."""
+    """One saved sequence: a button that runs it, and a name that opens it.
+
+    Rename and delete show while the row is pointed at, and are on its
+    right-click menu with the other two actions.
+    """
 
     run = Signal(str)
     stop = Signal()
     opened = Signal(str)
+    rename = Signal(str)
+    remove = Signal(str)
 
     def __init__(self, path, summary, parent=None):
         super().__init__(parent)
         self.path = str(path)
         self._summary = summary
         self._running = False
+        self._idle = True
         self.setObjectName('SideRow')
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         name = Path(path).name[:-len(SEQUENCE_SUFFIX)]
         self.setToolTip(f'{path}\n\nClick the name to open it in the editor '
-                        'without changing any flow. ▶ loads and runs it once.')
+                        'without changing any flow. ▶ loads and runs it once. '
+                        'Right-click to rename or delete it.')
 
         line = QHBoxLayout(self)
         line.setContentsMargins(theme.PAD_XS + 2, theme.PAD_XS + 2,
@@ -139,7 +149,60 @@ class SequenceRow(QFrame):
         words.addWidget(self.name)
         words.addWidget(self.sub)
         line.addLayout(words, 1)
+
+        self._tools = QWidget()
+        tools = QHBoxLayout(self._tools)
+        tools.setContentsMargins(0, 0, 0, 0)
+        tools.setSpacing(2)
+        self.rename_button = self._tool(
+            'pencil', 'Rename this sequence', self.rename)
+        self.delete_button = self._tool(
+            'trash', 'Delete this sequence', self.remove, danger=True)
+        tools.addWidget(self.rename_button)
+        tools.addWidget(self.delete_button)
+        self._tools.hide()
+        line.addWidget(self._tools)
         self._paint_button()
+
+    def _tool(self, icon, tip, signal, danger=False):
+        button = QPushButton()
+        button.setObjectName('RowTool')
+        if danger:
+            button.setProperty('danger', '1')
+        button.setFixedSize(theme.scale(22), theme.scale(22))
+        button.setIconSize(QSize(theme.scale(13), theme.scale(13)))
+        button.setIcon(qt_icons.icon(icon, theme.TEXT_MUTED, 13))
+        button.setToolTip(tip)
+        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        button.clicked.connect(lambda: signal.emit(self.path))
+        return button
+
+    def enterEvent(self, event):
+        self._tools.setVisible(not self._running)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._tools.hide()
+        super().leaveEvent(event)
+
+    def contextMenuEvent(self, event):
+        menu = QMenu(self)
+        opening = menu.addAction('Open in the editor')
+        opening.triggered.connect(lambda: self.opened.emit(self.path))
+        if self._running:
+            menu.addAction('Stop').triggered.connect(self.stop.emit)
+        else:
+            running = menu.addAction('Run once')
+            running.setEnabled(self._idle)
+            running.triggered.connect(lambda: self.run.emit(self.path))
+        menu.addSeparator()
+        for text, signal in (('Rename…', self.rename),
+                             ('Delete…', self.remove)):
+            action = menu.addAction(text)
+            action.setEnabled(self._idle)
+            action.triggered.connect(
+                lambda _checked=False, chosen=signal: chosen.emit(self.path))
+        menu.exec(event.globalPos())
 
     def _clicked(self):
         if self._running:
@@ -171,13 +234,140 @@ class SequenceRow(QFrame):
                 widget.style().unpolish(widget)
                 widget.style().polish(widget)
             self._paint_button()
+        self._idle = bool(idle)
         self.button.setEnabled(running or idle)
+        for tool in (self.rename_button, self.delete_button):
+            tool.setEnabled(self._idle)
+        if running:
+            self._tools.hide()
         self.sub.set_full_text(progress if running and progress
                                else self._summary)
 
 
+class FlowRow(QFrame):
+    """One controller in the sidebar: unit, gas, live flow and set point.
+
+    The row is shaded from the left by the flow as a share of the meter's
+    span, with a mark at the set point -- the reading the bar on the
+    controller's card gives, drawn behind the figures.  The field is the
+    card's own field under another roof: a number typed in either appears in
+    both, Enter sends it by the card's route, so the ceiling, the ramp and
+    Set all flows treat it exactly as they treat the card.
+    """
+
+    def __init__(self, unit, card, span=None, parent=None):
+        super().__init__(parent)
+        self.unit = unit
+        self._card = card
+        self._span_for = span or (lambda _flow, _setpoint: card.bar_scale())
+        gas, caption = card.title()
+        self._colour = QColor(theme.GAS_COLORS.get(gas, theme.TEXT))
+        self._flow = None
+        self._setpoint = None
+        self._span = 1.0
+        self.setToolTip(f'{gas} · {caption}')
+
+        line = QHBoxLayout(self)
+        line.setContentsMargins(theme.PAD_SM, 3, 3, 3)
+        line.setSpacing(theme.PAD_SM)
+        line.addWidget(_text(str(unit), 'SideFlowId'))
+        name = _text(gas, 'SideFlowGas')
+        name.setStyleSheet(f'color: {self._colour.name()};')
+        line.addWidget(name)
+        line.addStretch(1)
+        self.reading = _text('—', 'SideFlowValue')
+        self.reading.setAlignment(Qt.AlignmentFlag.AlignRight
+                                  | Qt.AlignmentFlag.AlignVCenter)
+        line.addWidget(self.reading)
+        self.entry = QLineEdit(card.entry.text())
+        self.entry.setObjectName('SideFlowEntry')
+        self.entry.setAlignment(Qt.AlignmentFlag.AlignRight
+                                | Qt.AlignmentFlag.AlignVCenter)
+        self.entry.setFixedWidth(theme.scale(62))
+        self.entry.setAccessibleName(f'Set point for unit {unit}, {gas}')
+        self.entry.setToolTip('Set point in SLPM. Enter sends it.')
+        line.addWidget(self.entry)
+
+        self.entry.textEdited.connect(self._typed)
+        self.entry.returnPressed.connect(self._send)
+        card.entry.textChanged.connect(self._card_typed)
+        card.unsent_changed.connect(self._paint_unsent)
+        self._paint_unsent()
+
+    # -- the field ------------------------------------------------------
+    def _typed(self, text):
+        self._card.entry.setText(text)
+        self._paint_unsent()
+
+    def _card_typed(self, text):
+        if self.entry.text() != text:
+            self.entry.setText(text)
+        self._paint_unsent()
+
+    def _send(self):
+        if self._card.typed_setpoint() is None:
+            self._edge(theme.DANGER)
+            return
+        self._card.send_typed()
+        self._paint_unsent()
+
+    def _paint_unsent(self):
+        if self._card.typed_setpoint() is None:
+            return              # a bad number keeps its red edge
+        self._edge(theme.WARN if self._card.has_unsent() else None)
+
+    def _edge(self, colour):
+        """Colour the field's edge, or give it back to the sheet.
+
+        Asked on every pass of readings, so the widget is only restyled when
+        the answer changes: setting a sheet, even the same one, makes Qt
+        polish the widget again.
+        """
+        sheet = f'border-color: {colour};' if colour else ''
+        if self.entry.styleSheet() != sheet:
+            self.entry.setStyleSheet(sheet)
+
+    # -- the reading ----------------------------------------------------
+    def set_reading(self, flow, setpoint):
+        """Show one pass.  ``None`` means the controller did not answer."""
+        self._card.note_held(setpoint)
+        text = '—' if flow is None else f'{float(flow):.2f}'
+        if self.reading.text() != text:
+            self.reading.setText(text)
+        span = max(self._span_for(flow, setpoint), float(flow or 0.0),
+                   float(setpoint or 0.0))
+        if (flow, setpoint, span) != (self._flow, self._setpoint, self._span):
+            self._flow, self._setpoint, self._span = flow, setpoint, span
+            self.update()
+        self._paint_unsent()
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect())
+        shape = QPainterPath()
+        shape.addRoundedRect(rect, theme.RADIUS_CONTROL, theme.RADIUS_CONTROL)
+        painter.fillPath(shape, QColor(*theme.veil(11)))
+        painter.setClipPath(shape)
+        # The shading stops short of the field, which is a control of its
+        # own and should not look part filled.
+        track = max(1.0, self.entry.geometry().left() - 4.0)
+        flow = float(self._flow or 0.0)
+        if flow > 0:
+            width = track * min(1.0, flow / self._span)
+            fill = QColor(self._colour)
+            fill.setAlpha(64 if theme.DARK else 58)
+            # No line down the leading edge: it would cross the figure.
+            painter.fillRect(QRectF(0, 0, width, rect.height()), fill)
+        setpoint = float(self._setpoint or 0.0)
+        if setpoint > 0:
+            x = track * min(1.0, setpoint / self._span)
+            painter.fillRect(QRectF(max(0.0, x - 1.5), rect.height() - 4,
+                                    1.5, 4), QColor(theme.TEXT_BRIGHT))
+
+
 class Sidebar(QWidget):
-    """Brand, saved sequences, camera, links and the stops."""
+    """Brand, controllers, saved sequences, camera, links and the stops."""
 
     #: ``'operation'``, ``'camera'``, ``'connection'`` or ``'mexa'``.
     page_requested = Signal(str)
@@ -203,6 +393,7 @@ class Sidebar(QWidget):
         inner = QVBoxLayout(middle)
         inner.setContentsMargins(theme.PAD_SM, 0, theme.PAD_SM, theme.PAD_SM)
         inner.setSpacing(0)
+        inner.addWidget(self._build_flows())
         self._count = _text('', 'SideMeta')
         inner.addWidget(_heading('Sequences', self._count))
         self._list = QVBoxLayout()
@@ -229,6 +420,9 @@ class Sidebar(QWidget):
         # widget does, and a rebuild of the window leaves nothing calling
         # into a sidebar that has been thrown away.
         operation_tab.saved_changed.connect(self.refresh_sequences)
+        operation_tab.cards_changed.connect(self.refresh_flows)
+        session.samples_updated.connect(self._paint_flows)
+        session.connection_changed.connect(self._paint_flows)
         session.sequence_state_changed.connect(self._on_sequence_state)
         session.sequence_progress.connect(self._on_sequence_progress)
         session.sequence_changed.connect(self._on_sequence_changed)
@@ -240,6 +434,7 @@ class Sidebar(QWidget):
         camera.previewing_changed.connect(self._on_camera)
         camera.busy_changed.connect(self._on_camera)
 
+        self.refresh_flows()
         self.refresh_sequences()
         self._paint_links()
         self._on_camera()
@@ -261,6 +456,62 @@ class Sidebar(QWidget):
         line.addStretch(1)
         line.addWidget(_text(f'v{APP_VERSION}', 'TitleSub'))
         return brand
+
+    # ------------------------------------------------------------------ #
+    #  Controllers                                                        #
+    # ------------------------------------------------------------------ #
+    def _build_flows(self):
+        """The assigned controllers, shown while the bus is connected."""
+        box = QWidget()
+        column = QVBoxLayout(box)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        column.addWidget(_heading('Controllers', _text('SLPM', 'SideMeta')))
+        self._flow_list = QVBoxLayout()
+        self._flow_list.setContentsMargins(0, 0, 0, 0)
+        self._flow_list.setSpacing(2)
+        column.addLayout(self._flow_list)
+        self._flows_box = box
+        self._flow_rows = {}
+        return box
+
+    def refresh_flows(self):
+        """Rebuild the rows from the Operation page's cards.
+
+        Grouped as that page groups them: under a heading per burner stage
+        in staged mode, and as one plain list otherwise.
+        """
+        while self._flow_list.count():
+            widget = self._flow_list.takeAt(0).widget()
+            if widget is not None:
+                widget.hide()
+                widget.deleteLater()
+        self._flow_rows = {}
+        groups = self.operation_tab.card_groups()
+        for title, cards in groups:
+            if len(groups) > 1:
+                self._flow_list.addWidget(_text(title.upper(), 'SideGroup'))
+            for unit, card in cards:
+                row = FlowRow(unit, card, span=partial(
+                    self.operation_tab.bar_span, unit))
+                self._flow_list.addWidget(row)
+                self._flow_rows[unit] = row
+        self._paint_flows()
+
+    def flow_rows(self):
+        """The rows by unit, for the window and the tests."""
+        return dict(self._flow_rows)
+
+    def _paint_flows(self, *_args):
+        shown = bool(self._flow_rows) and bool(
+            self.session.controllers_connected)
+        self._flows_box.setVisible(shown)
+        if not shown:
+            return
+        samples = self.session.live_samples()
+        for unit, row in self._flow_rows.items():
+            sample = samples.get(unit) or {}
+            row.set_reading(sample.get('flow'), sample.get('sp'))
 
     # ------------------------------------------------------------------ #
     #  Saved sequences                                                    #
@@ -304,6 +555,8 @@ class Sidebar(QWidget):
             row.run.connect(self._run)
             row.stop.connect(self._stop)
             row.opened.connect(self._open)
+            row.rename.connect(self.operation_tab.rename_saved)
+            row.remove.connect(self.operation_tab.delete_saved)
             self._list.addWidget(row)
             self._rows.append(row)
         if not paths:

@@ -100,7 +100,7 @@ class _MotionHandle(QSplitterHandle):
     def paintEvent(self, event):
         super().paintEvent(event)
         active = self._pressed or self.underMouse() or self.hasFocus()
-        color = QColor(qt_theme.ACCENT if active else qt_theme.TEXT_DIM)
+        color = QColor(qt_theme.ACCENT_LINE if active else qt_theme.TEXT_DIM)
         color.setAlpha(190 if active else 105)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)

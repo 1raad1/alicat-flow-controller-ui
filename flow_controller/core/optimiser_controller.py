@@ -111,7 +111,6 @@ class OptimiserController(QObject):
         self._clock = clock
         self.live_mode = False
         self.draft = {}
-        self.expanded = False
         self.last_message = "Bayesian suggestions never send commands; the response test requires confirmation."
         self.response = AnalyserResponseController(session, self, self)
         session.samples_updated.connect(self._sample)

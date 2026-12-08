@@ -238,8 +238,8 @@ class TimelineStrip(QWidget):
 
         track = QPainterPath()
         track.addRoundedRect(rect, radius, radius)
-        painter.fillPath(track, QColor(0, 0, 0, 110))
-        painter.setPen(QPen(QColor(255, 255, 255, 18), 1))
+        painter.fillPath(track, QColor(*theme.well(110)))
+        painter.setPen(QPen(QColor(*theme.veil(18)), 1))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(track)
 
@@ -260,7 +260,7 @@ class TimelineStrip(QWidget):
                 color = QColor(theme.WARN)
                 color.setAlpha(150)
             else:
-                color = QColor(theme.ACCENT if self._state == SEQ_REPLAYING
+                color = QColor(theme.ACCENT_LINE if self._state == SEQ_REPLAYING
                                else theme.TEXT_DIM)
                 color.setAlpha(150 if self._state == SEQ_REPLAYING else 70)
             painter.fillRect(filled, color)
@@ -612,7 +612,7 @@ class CurveEditor(pg.PlotWidget):
             [frame.value for frame in frames],
             brush=[pg.mkBrush(
                 color if frame.interp == LINEAR else
-                QColor(theme.ACCENT) if frame.interp == SMOOTH else
+                QColor(theme.ACCENT_LINE) if frame.interp == SMOOTH else
                 QColor(theme.TEXT_BRIGHT))
                    for frame in frames],
             pen=[pg.mkPen(theme.WARN if index in selected else theme.BG,

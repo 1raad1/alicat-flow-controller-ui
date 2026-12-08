@@ -22,7 +22,7 @@ from flow_controller.core.session import FlowSession, MODE_STAGED
 from flow_controller.domain.bayesian import SearchConfig
 from mexa_bridge.protocol import simulated_cycle
 from mexa_bridge.records import ReceivedSample, make_packet
-from flow_controller.ui.qt_operation_tab import OperationTab
+from flow_controller.ui.qt_optimiser import OptimiserPane
 
 
 class QtAnalyserResponseTests(unittest.TestCase):
@@ -291,9 +291,8 @@ class QtAnalyserResponseTests(unittest.TestCase):
     def test_response_ui_exists_and_confirmation_refusal_sends_nothing(self):
         self.conditions()
         self.mexa(0)
-        tab = OperationTab(self.session, optimiser=self.controller)
-        self.addCleanup(tab.close)
-        pane = tab.optimiser_pane
+        pane = OptimiserPane(self.controller)
+        self.addCleanup(pane.close)
         self.assertGreaterEqual(pane.tabs.indexOf(pane.response_start_button.parentWidget()), -1)
         self.assertEqual(set(pane.response_store_buttons), {"A", "B"})
         self.assertEqual(pane.response_start_button.text(), "Start A → B response test")

@@ -165,24 +165,71 @@ def transparency_enabled():
         return True
 
 
-def can_frost():
-    """Whether a frosted window is possible on this machine at all.
+#: Windows 11 22H2: the first build with a system backdrop a window can ask
+#: for.  Before it, back to the first Windows 10, the blur is asked for
+#: through the accent policy instead.
+BACKDROP_BUILD = 22621
+ACCENT_BUILD = 10240
 
-    The system backdrop this relies on arrived in Windows 11 22H2 (build
-    22621).  On anything older the request is accepted and nothing is drawn,
-    which would leave a see-through window with nothing behind it.
+WCA_ACCENT_POLICY = 19
+ACCENT_DISABLED = 0
+ACCENT_ENABLE_BLURBEHIND = 3
+
+
+class _AccentPolicy(ctypes.Structure):
+    _fields_ = [('state', ctypes.c_int), ('flags', ctypes.c_int),
+                ('gradient', ctypes.c_uint), ('animation', ctypes.c_int)]
+
+
+class _CompositionData(ctypes.Structure):
+    _fields_ = [('attribute', ctypes.c_int),
+                ('data', ctypes.POINTER(_AccentPolicy)),
+                ('size', ctypes.c_size_t)]
+
+
+def frost_method():
+    """How this machine blurs what is behind a window, or ``None``.
+
+    ``'backdrop'`` is the acrylic system backdrop of Windows 11 22H2 and
+    later, which brings its own tint.  ``'accent'`` is the blur-behind accent
+    of Windows 10 and the first Windows 11, which is a blur and nothing else:
+    the window has to lay its own tint over it (see ``qt_theme.FROST_TINT``).
+    Plain blur is used there rather than the acrylic accent, which makes a
+    window lag behind the mouse while it is dragged on Windows 10.
     """
-    if not is_native():
-        return False
-    return sys.getwindowsversion().build >= 22621 and transparency_enabled()
+    if not is_native() or not transparency_enabled():
+        return None
+    build = sys.getwindowsversion().build
+    if build >= BACKDROP_BUILD:
+        return 'backdrop'
+    if build >= ACCENT_BUILD:
+        return 'accent'
+    return None
 
 
-def set_backdrop(widget, frosted):
-    """Put Windows' acrylic backdrop behind ``widget``'s window, or remove it.
+def can_frost():
+    """Whether a frosted window is possible on this machine at all."""
+    return frost_method() is not None
+
+
+def _set_accent(hwnd, enabled):
+    policy = _AccentPolicy(
+        ACCENT_ENABLE_BLURBEHIND if enabled else ACCENT_DISABLED, 0, 0, 0)
+    data = _CompositionData(WCA_ACCENT_POLICY, ctypes.pointer(policy),
+                            ctypes.sizeof(policy))
+    call = _user32.SetWindowCompositionAttribute
+    call.argtypes = [wintypes.HWND, ctypes.POINTER(_CompositionData)]
+    call.restype = ctypes.c_int
+    return bool(call(hwnd, ctypes.byref(data)))
+
+
+def set_backdrop(widget, frosted, dark=True, method=None):
+    """Blur what is behind ``widget``'s window, or stop blurring it.
 
     Only has an effect on a window created with a translucent background: the
-    backdrop shows through whatever the window leaves unpainted.  Returns
-    whether the request was made.
+    blur shows through whatever the window leaves unpainted.  ``dark`` picks
+    the dark or the light acrylic where Windows supplies the tint.  ``method``
+    is ``frost_method()`` unless given.  Returns whether a request was made.
     """
     if not is_native(widget):
         return False
@@ -191,15 +238,21 @@ def set_backdrop(widget, frosted):
     dwm.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD,
                                           ctypes.c_void_p, wintypes.DWORD]
     dwm.DwmExtendFrameIntoClientArea.argtypes = [wintypes.HWND, ctypes.c_void_p]
-    dark = ctypes.c_int(1)
+    flag = ctypes.c_int(1 if dark else 0)
     dwm.DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE,
-                              ctypes.byref(dark), ctypes.sizeof(dark))
-    if frosted:
+                              ctypes.byref(flag), ctypes.sizeof(flag))
+    method = frost_method() if method is None else method
+    if method == 'accent' or (
+            method is None
+            and sys.getwindowsversion().build < BACKDROP_BUILD):
+        return _set_accent(hwnd, bool(frosted) and method == 'accent')
+    blurred = bool(frosted) and method == 'backdrop'
+    if blurred:
         # A margin of -1 on every side is "the whole window is frame", which is
         # what lets the backdrop reach the client area.
         margins = _Margins(-1, -1, -1, -1)
         dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(margins))
-    kind = ctypes.c_int(DWMSBT_ACRYLIC if frosted else DWMSBT_NONE)
+    kind = ctypes.c_int(DWMSBT_ACRYLIC if blurred else DWMSBT_NONE)
     dwm.DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE,
                               ctypes.byref(kind), ctypes.sizeof(kind))
     return True

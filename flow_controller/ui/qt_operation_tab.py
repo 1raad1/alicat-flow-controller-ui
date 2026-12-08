@@ -25,7 +25,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog,
                                QFrame, QGridLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QListWidget, QListWidgetItem,
+                               QLineEdit,
                                QInputDialog, QMenu, QMessageBox, QPlainTextEdit,
                                QPushButton, QScrollArea, QSizePolicy, QSpinBox,
                                QVBoxLayout, QWidget, QWidgetAction)
@@ -41,7 +41,6 @@ from ..domain import roles, rql
 from ..domain.graphing import auto_bar_span
 from . import qt_theme as theme
 from ..core.optimiser_controller import OptimiserController
-from .qt_optimiser import OptimiserPane
 from .qt_motion_panels import MotionSplitter
 from .qt_sequence_panel import SequencePanel
 from .qt_widgets import (Card, MetricTile, StageHeader, UnitCard,
@@ -113,90 +112,6 @@ def _sequence_stem(value):
     if name.split('.', 1)[0].upper() in _WINDOWS_RESERVED_NAMES:
         raise ValueError(f"'{name}' is reserved by Windows.")
     return name
-
-class SavedSequenceRow(QWidget):
-    """One entry in the quick list: a name that loads, and three actions.
-
-    The list used to load and run from the same click, which put an
-    irreversible action -- writing the opening setpoints and starting the clock
-    -- behind the only gesture there was.  An operator who wanted to *look* at
-    what they recorded yesterday had to run it to see it.  So the row is split:
-    the name loads the sequence into the panel and stops there, ▶ is the
-    one-click start, ✎ renames it, and ✕ removes the file.  The actions are
-    deliberately small and deliberately separate from the name.
-
-    Deleting is here rather than behind a right-click menu because a folder
-    that only ever grows is a folder nobody prunes: after a week of trials the
-    twenty most recent are all called some variation of the same thing, and the
-    list stops being worth reading.  It asks first -- see
-    :meth:`OperationTab._delete_saved` -- since nothing else in the app removes
-    a file the operator made.
-    """
-
-    play = Signal()
-    rename = Signal()
-    remove = Signal()
-
-    def __init__(self, name, parent=None):
-        super().__init__(parent)
-        line = QHBoxLayout(self)
-        line.setContentsMargins(0, 1, theme.PAD_XS, 1)
-        line.setSpacing(theme.PAD_SM)
-
-        self._name = name
-        self._label = QLabel(name)
-        # Ignored horizontally so the label takes whatever the row has left
-        # rather than asking for the width of the untruncated name.  With a
-        # size hint in play, eliding in resizeEvent would shrink the hint,
-        # win back the space, un-elide, and oscillate.
-        self._label.setSizePolicy(QSizePolicy.Policy.Ignored,
-                                  QSizePolicy.Policy.Preferred)
-        line.addWidget(self._label, 1)
-
-        self._buttons = []
-        for text, object_name, tip, signal in (
-                ('▶', 'RowPlay',
-                 'Load and run this sequence once, from the top.', self.play),
-                ('✎', 'RowRename',
-                 'Rename this saved sequence.', self.rename),
-                ('✕', 'RowDelete',
-                 'Delete this sequence file.  You will be asked first.',
-                 self.remove)):
-            button = QPushButton(text)
-            button.setObjectName(object_name)
-            button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.setFixedWidth(theme.scale(24))
-            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            button.setToolTip(tip)
-            button.clicked.connect(signal.emit)
-            line.addWidget(button)
-            self._buttons.append(button)
-        self._line = line
-
-    def sizeHint(self):
-        """Ask for the height, and for almost none of the width.
-
-        The list gives every row the width of the widest hint it is offered,
-        and this one has no horizontal scrollbar.  Hinting at the width of the
-        untruncated name would therefore push the button off the right-hand
-        edge, where it is still there, still clickable, and impossible to see.
-        Ask small and the view stretches the row to the viewport instead.
-        """
-        return QSize(theme.scale(48), super().sizeHint().height())
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        # Measured off the row, not off the label: at this point the layout
-        # has not necessarily placed its children yet, so the label's own
-        # width can still be the one it had before the resize -- which would
-        # elide a name that fits perfectly well.
-        margins = self._line.contentsMargins()
-        room = (self.width() - margins.left() - margins.right()
-                - self._line.spacing() * len(self._buttons)
-                - sum(button.width() for button in self._buttons))
-        self._label.setText(self._label.fontMetrics().elidedText(
-            self._name, Qt.TextElideMode.ElideMiddle, max(24, room)))
-
 
 UNAVAILABLE_NOTE = ('This assignment does not cover the RQL roles, so targets '
                     'cannot be calculated from power and φ. Set flows '
@@ -378,6 +293,8 @@ class OperationTab(QWidget):
     unsent_changed = Signal(int)
     #: The saved-sequence folder has been re-read.
     saved_changed = Signal()
+    #: The controller cards have been rebuilt from the assignment.
+    cards_changed = Signal()
 
     def __init__(self, session, parent=None, *, optimiser=None, camera=None):
         super().__init__(parent)
@@ -458,7 +375,6 @@ class OperationTab(QWidget):
         # operator hunting for a refresh, and the list must not offer a second
         # run while one is already going out.
         session.sequence_saved.connect(lambda _path: self._refresh_saved())
-        session.sequence_state_changed.connect(self._on_sequence_state)
         session.combustion_changed.connect(
             lambda _prefs: self._apply_combustion_prefs())
 
@@ -506,10 +422,6 @@ class OperationTab(QWidget):
         bar.addWidget(self.monitor_btn)
         return holder
 
-    def _on_sequence_state(self, state):
-        """Grey the quick-play list while a recording or replay owns the clock."""
-        self.saved_list.setEnabled(state == SEQ_IDLE)
-
     def _toggle_sequence(self, shown):
         self._split.set_panel_collapsed(1, not shown)
 
@@ -526,6 +438,9 @@ class OperationTab(QWidget):
         self.controls_panel_btn.toggled.connect(
             lambda shown: self._columns_splitter.set_panel_collapsed(0, not shown))
         self.sequence_panel_btn = QPushButton('Sequence')
+        # The one switch for the record and replay panel, under the name
+        # the rest of the module has always used for it.
+        self.sequence_btn = self.sequence_panel_btn
         self.sequence_panel_btn.setCheckable(True)
         self.sequence_panel_btn.setToolTip('Show or fold the record / replay panel')
         self.sequence_panel_btn.toggled.connect(self._toggle_sequence)
@@ -565,12 +480,9 @@ class OperationTab(QWidget):
     def _panel_collapsed(self, index, collapsed):
         if index != 1:
             return
-        for button in (self.sequence_btn, self.sequence_panel_btn):
-            button.blockSignals(True)
-            button.setChecked(not collapsed)
-            button.blockSignals(False)
-        self.sequence_btn.setText('▸  Record / replay' if collapsed
-                                  else '▾  Record / replay')
+        self.sequence_panel_btn.blockSignals(True)
+        self.sequence_panel_btn.setChecked(not collapsed)
+        self.sequence_panel_btn.blockSignals(False)
         if not collapsed:
             # Refresh whichever way the panel opens: button, keyboard or drag.
             self._refresh_saved()
@@ -630,10 +542,9 @@ class OperationTab(QWidget):
         column.addWidget(self._card_logging())
         self._autocalc_card = self._card_autocalc()
         column.addWidget(self._autocalc_card)
-        self._sequence_card = self._card_sequence()
-        column.addWidget(self._sequence_card)
-        self.optimiser_pane = OptimiserPane(self.optimiser)
-        column.addWidget(self.optimiser_pane)
+        # Saved sequences are listed in the window's sidebar, which reads
+        # them from here.
+        self._refresh_saved()
         column.addWidget(self._card_syslog())
         column.addStretch(1)
         scroll.setWidget(holder)
@@ -911,55 +822,14 @@ class OperationTab(QWidget):
         return True
 
     # -- sequence --------------------------------------------------------- #
-    def _card_sequence(self):
-        card = Card(
-            'Sequences', index=None,
-            help_text=('Record commanded setpoints while monitoring, edit '
-                       'them, then replay or repeat the sequence. Click a '
-                       'saved name to load it without changing flows. '
-                       '▶ loads and runs it once after checking the opening '
-                       'flows. A mismatch requires review. ✎ renames the file. '
-                       '✕ deletes it after confirmation.'))
-        self.sequence_btn = QPushButton('▸  Record / replay')
-        self.sequence_btn.setCheckable(True)
-        self.sequence_btn.setProperty('variant', 'quiet')
-        self.sequence_btn.toggled.connect(self._toggle_sequence)
-        card.add(self.sequence_btn)
-
-        card.add(divider())
-        card.add(label('Saved sequences · Click a name to load',
-                       color=theme.TEXT_DIM, size=7, bold=True))
-        self.saved_list = QListWidget()
-        self.saved_list.setFixedHeight(theme.scale(104))
-        # Elided rather than wrapped or scrolled sideways: this column has no
-        # horizontal scrollbar, and a long timestamped filename must not be able
-        # to widen it.
-        self.saved_list.setTextElideMode(Qt.TextElideMode.ElideMiddle)
-        self.saved_list.setWordWrap(False)
-        self.saved_list.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.saved_list.setSizePolicy(QSizePolicy.Policy.Ignored,
-                                      QSizePolicy.Policy.Fixed)
-        # Rows carry a widget with a button at their right-hand end, and the
-        # default Fixed mode lays them out once at whatever width the list
-        # happened to have then.  Adjust re-lays them on every resize, which is
-        # what keeps that button inside a column the splitter can narrow.
-        self.saved_list.setResizeMode(QListWidget.ResizeMode.Adjust)
-        self.saved_list.itemClicked.connect(self._on_saved_clicked)
-        card.add(self.saved_list)
-
-        self._refresh_saved()
-        return card
-
     def _refresh_saved(self):
-        """Re-read the sequence folder, newest first.
+        """Re-read the sequence folder, newest first, and say it changed.
 
         Cheap enough to do on every relevant event rather than watching the
         directory: it is one ``glob`` of a folder holding a handful of files,
         and a list that quietly disagrees with the disk is worse than a
         ``glob``.
         """
-        self.saved_list.clear()
         try:
             paths = sorted(Path(self.session.sequence_dir).glob('*.fcseq.json'),
                            key=lambda path: path.stat().st_mtime, reverse=True)
@@ -967,27 +837,6 @@ class OperationTab(QWidget):
             # No folder yet, or one we cannot read.  Nothing has been saved that
             # we could offer, which is not an error worth a dialog.
             paths = []
-        for path in paths[:20]:
-            name = path.name[:-len('.fcseq.json')]
-            item = QListWidgetItem()
-            item.setData(Qt.ItemDataRole.UserRole, str(path))
-            item.setToolTip(f'{path}\n\nClick the name to load it. ▶ loads '
-                            'and runs it once, from the top. ✎ renames it. '
-                            '✕ deletes it.')
-            widget = SavedSequenceRow(name)
-            widget.play.connect(
-                lambda chosen=str(path): self._play_saved(chosen))
-            widget.rename.connect(
-                lambda chosen=str(path): self._rename_saved(chosen))
-            widget.remove.connect(
-                lambda chosen=str(path): self._delete_saved(chosen))
-            item.setSizeHint(widget.sizeHint())
-            self.saved_list.addItem(item)
-            self.saved_list.setItemWidget(item, widget)
-        if not paths:
-            note = QListWidgetItem('No saved sequences yet')
-            note.setFlags(Qt.ItemFlag.NoItemFlags)
-            self.saved_list.addItem(note)
         self._saved_paths = [str(path) for path in paths[:20]]
         self.saved_changed.emit()
 
@@ -1003,18 +852,13 @@ class OperationTab(QWidget):
         """Load one saved sequence and run it once, after the usual checks."""
         return self._play_saved(path)
 
-    def _on_saved_clicked(self, item):
-        """Load one saved sequence into the panel.  Nothing moves.
+    def rename_saved(self, path):
+        """Ask for a new name for one saved sequence."""
+        return self._rename_saved(path)
 
-        Loading and running used to be the same click, which meant the list
-        could only be browsed by running things.  Opening it here writes no
-        setpoints and starts no clock: it puts the curve on screen, where it
-        can be read, edited, and started from the panel's own transport.
-        """
-        path = item.data(Qt.ItemDataRole.UserRole)
-        if not path:
-            return
-        self._open_saved(path)
+    def delete_saved(self, path):
+        """Delete one saved sequence, once the operator confirms."""
+        return self._delete_saved(path)
 
     def _open_saved(self, path):
         if not self._load_saved(path):
@@ -1306,8 +1150,8 @@ class OperationTab(QWidget):
                 # should not have to be told which is which.
                 separator = QWidget()
                 separator.setFixedWidth(1)
-                separator.setStyleSheet(
-                    'background-color: rgba(255, 255, 255, 24);')
+                separator.setStyleSheet(theme.in_mode(
+                    'background-color: rgba(255, 255, 255, 24);'))
                 strip.addSpacing(theme.PAD_XS)
                 strip.addWidget(separator)
                 strip.addSpacing(theme.PAD_XS)
@@ -1731,12 +1575,14 @@ class OperationTab(QWidget):
         self._cards = {}
         self._card_keys = {}
         self._stage_headers = {}
+        self._card_groups = []
 
         metas = self.session.track_metas()
         self._empty_note.setVisible(not metas)
         self._cards_holder.setVisible(bool(metas))
         if not metas:
             self._announce_unsent()
+            self.cards_changed.emit()
             return
 
         by_key = {meta.key: meta for meta in metas}
@@ -1758,6 +1604,7 @@ class OperationTab(QWidget):
         for title, group in groups:
             if not group:
                 continue
+            self._card_groups.append((title, [meta.unit for meta in group]))
             header = StageHeader(title)
             self._cards_layout.addWidget(header, layout_row, 0, 1, 2)
             layout_row += 1
@@ -1786,6 +1633,17 @@ class OperationTab(QWidget):
         # New cards are full rows, and are measured once they are laid out.
         self._cards_full_width = None
         QTimer.singleShot(0, self._fit_cards)
+        self.cards_changed.emit()
+
+    def card_groups(self):
+        """The cards as the page groups them: ``[(title, [(unit, card)])]``.
+
+        One group per burner stage in staged mode and a single group
+        otherwise, in the order the page draws them.
+        """
+        return [(title, [(unit, self._cards[unit]) for unit in units
+                         if unit in self._cards])
+                for title, units in getattr(self, '_card_groups', [])]
 
     def _add_card(self, meta, *, compact=False):
         color = theme.GAS_COLORS.get(meta.gas, theme.TEXT)
@@ -1929,6 +1787,32 @@ class OperationTab(QWidget):
             for card in cards:
                 card.set_stacked(narrow)
 
+    def bar_span(self, unit, flow, setpoint):
+        """The span this controller's flow is drawn against, kept up to date.
+
+        The bar spans a round figure above the largest thing this line has
+        been asked for, stored target included.  Spanning the peak exactly is
+        what made every meter read full: the first reading of a fresh session
+        is its own peak, so the bar was pegged before the rig had done
+        anything.  The sidebar's row asks too, because it is drawn while this
+        page is not and must not shade against a span that stopped growing
+        when the page was left.
+        """
+        card = self._cards.get(unit)
+        if card is None:
+            return 1.0
+        key = self._card_keys[unit]
+        peak = max(self._peaks.get(unit, 0.0), float(setpoint or 0.0),
+                   float(flow or 0.0),
+                   float(self.session.target_flows.get(key, 0.0)))
+        if peak > self._peaks.get(unit, 0.0):
+            self._peaks[unit] = peak
+            span = auto_bar_span(peak)
+            if span != self._scales.get(unit):
+                self._scales[unit] = span
+                card.set_scale(span)
+        return card.bar_scale()
+
     def _refresh_readings(self, force=False):
         samples = self.session.live_samples()
         flows = {}
@@ -1943,20 +1827,7 @@ class OperationTab(QWidget):
             # the card, so it can say "no answer" instead of drawing the same
             # zero a closed controller would report.
             flows[key] = float(flow or 0.0)
-            # The bar spans a round figure above the largest thing this line has
-            # been asked for, stored target included.  Spanning the peak exactly
-            # is what made every meter read full: the first reading of a fresh
-            # session is its own peak, so the bar was pegged before the rig had
-            # done anything.
-            peak = max(self._peaks.get(unit, 0.0), float(setpoint or 0.0),
-                       flows[key],
-                       float(self.session.target_flows.get(key, 0.0)))
-            if peak > self._peaks.get(unit, 0.0):
-                self._peaks[unit] = peak
-                span = auto_bar_span(peak)
-                if span != self._scales.get(unit):
-                    self._scales[unit] = span
-                    card.set_scale(span)
+            self.bar_span(unit, flow, setpoint)
             card.update_readings(flow, setpoint, sample.get('press'),
                                  sample.get('temp'), live=live)
 
@@ -1998,7 +1869,6 @@ class OperationTab(QWidget):
         # workspace rather than the next numbered instruction, so its title
         # deliberately has no badge in either operating mode.
         self._autocalc_card.set_index(1 if staged else None)
-        self._sequence_card.set_index(None)
         self._rebuild_cards()
 
     def _on_connection(self, connected):

@@ -8,6 +8,7 @@ Session signals supply the state; nothing here owns any of it.
 
 from __future__ import annotations
 
+import copy
 import sys
 from pathlib import Path
 
@@ -25,16 +26,17 @@ from PySide6.QtWidgets import (
 from .. import APP_VERSION
 from ..core.optimiser_controller import OptimiserController
 from ..core.session import FlowSession, SEQ_IDLE, SEQ_RECORDING, SEQ_REPLAYING
+from . import qt_config
 from . import qt_icons
 from . import qt_theme as theme
 from .qt_connection_tab import ConnectionTab
 from .qt_logging_tab import LoggingTab
 from .qt_mexa import MexaTab
 from .qt_operation_tab import OperationTab, SafetyBar
+from .qt_optimiser import OptimiserTab
 from ..core.camera import DirectCamera
 from ..core.recording_photo import RecordingPhoto
 from .qt_camera import CameraTab
-from .qt_settings import SettingsDialog
 from .qt_sidebar import DEFAULT_WIDTH as SIDEBAR_WIDTH, Sidebar, hairline
 from .qt_widgets import GlassBackdrop, GlassBar, StatusDot, label
 from . import qt_win_frame
@@ -63,7 +65,7 @@ WINDOW_BUTTON_WIDTH = 46
 #: Icon and short label for each page, in tab order.  The tab widget keeps
 #: the full names; these are what there is room for in the first row.
 NAV = (('plug', 'Connection'), ('gauge', 'Operation'), ('chart', 'Graphs'),
-       ('flask', 'MEXA'), ('camera', 'Camera'))
+       ('flask', 'MEXA'), ('camera', 'Camera'), ('sparkles', 'Optimiser'))
 
 
 class WindowButton(QAbstractButton):
@@ -116,7 +118,7 @@ class WindowButton(QAbstractButton):
         elif hot:
             painter.fillRect(self.rect(), QColor(
                 255, 255, 255, 18 if self.isDown() else 26))
-        painter.setPen(QPen(QColor('#ffffff') if hot
+        painter.setPen(QPen(QColor('#ffffff') if hot and closing
                             else QColor(theme.TEXT_BRIGHT), 1))
         x = theme.scale(WINDOW_BUTTON_WIDTH) // 2 - 5 + 0.5
         y = self._top + theme.scale(ROW_HEIGHT) // 2 - 5 + 0.5
@@ -175,7 +177,8 @@ class MainWindow(QMainWindow):
         self._link_text = 'not connected'
         self._message = ''
         self._optimiser_text = ''
-        self._settings = None
+        #: A mode chosen during a run, waiting for the run to stop.
+        self._pending_config = None
         self._theme_pending = False
         self._native_frame = False
         self._inset = 0
@@ -311,16 +314,17 @@ class MainWindow(QMainWindow):
         self._send_slot.setContentsMargins(0, 0, 0, 0)
         row.addLayout(self._send_slot)
 
-        settings = QPushButton()
-        settings.setObjectName('IconButton')
-        settings.setIcon(qt_icons.icon('settings', theme.TEXT_BRIGHT, 15))
-        settings.setIconSize(QSize(theme.scale(15), theme.scale(15)))
-        settings.setFixedSize(theme.scale(30), theme.scale(28))
-        settings.setToolTip('Settings')
-        settings.setCursor(Qt.CursorShape.PointingHandCursor)
-        settings.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        settings.clicked.connect(self._open_settings)
-        row.addWidget(settings)
+        # The one appearance choice: light or dark.
+        mode = QPushButton()
+        mode.setObjectName('IconButton')
+        mode.setIconSize(QSize(theme.scale(15), theme.scale(15)))
+        mode.setFixedSize(theme.scale(30), theme.scale(28))
+        mode.setCursor(Qt.CursorShape.PointingHandCursor)
+        mode.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        mode.clicked.connect(self.toggle_mode)
+        self._mode_button = mode
+        self._paint_mode_button()
+        row.addWidget(mode)
         # The window buttons float above this row (see _build_window_buttons);
         # this keeps the row's own controls out from under them.
         row.addSpacing(theme.PAD_SM + (3 * theme.scale(WINDOW_BUTTON_WIDTH)
@@ -405,7 +409,7 @@ class MainWindow(QMainWindow):
         super().showEvent(event)
         if self._native and not self._native_frame:
             self._native_frame = qt_win_frame.enable(self)
-            qt_win_frame.set_backdrop(self, theme.FROSTED)
+            qt_win_frame.set_backdrop(self, theme.FROSTED, theme.DARK)
             self._fit_frame()
 
     def _over_caption(self, x, y):
@@ -443,7 +447,8 @@ class MainWindow(QMainWindow):
         self.connection_tab = ConnectionTab(self.session)
         self.operation_tab = OperationTab(self.session, optimiser=self.optimiser,
                                           camera=self.camera)
-        self.optimiser_pane = self.operation_tab.optimiser_pane
+        self.optimiser_tab = OptimiserTab(self.optimiser)
+        self.optimiser_pane = self.optimiser_tab.pane
         self.logging_tab = LoggingTab(self.session)
         self.mexa_tab = MexaTab(self.session.mexa)
         # '&&' because QTabBar reads a single '&' as a mnemonic marker and
@@ -453,6 +458,7 @@ class MainWindow(QMainWindow):
         tabs.addTab(self.logging_tab, 'Logging && Graphs')
         tabs.addTab(self.mexa_tab, 'MEXA analyser')
         tabs.addTab(self.camera_tab, 'Camera')
+        tabs.addTab(self.optimiser_tab, 'Bayesian optimiser')
         self.operation_tab.camera_card.settings_requested.connect(
             lambda: tabs.setCurrentWidget(self.camera_tab))
 
@@ -521,7 +527,7 @@ class MainWindow(QMainWindow):
         stops.layout().removeWidget(send)
         send.setText('Set all flows')
         send.setObjectName('TopButton')
-        send.setIcon(qt_icons.icon('send', '#ffffff', 13))
+        send.setIcon(qt_icons.icon('send', theme.ON_ACCENT, 13))
         send.setIconSize(QSize(theme.scale(13), theme.scale(13)))
         send.setCursor(Qt.CursorShape.PointingHandCursor)
         send.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -553,7 +559,8 @@ class MainWindow(QMainWindow):
         page = {'connection': self.connection_tab,
                 'operation': self.operation_tab,
                 'logging': self.logging_tab, 'mexa': self.mexa_tab,
-                'camera': self.camera_tab}.get(name)
+                'camera': self.camera_tab,
+                'optimiser': self.optimiser_tab}.get(name)
         if page is not None:
             self._tabs.setCurrentWidget(page)
 
@@ -668,7 +675,7 @@ class MainWindow(QMainWindow):
             return
         session = self.session
         if session.logging_active:
-            state, colour = 'rec', '#ff8a7a'
+            state, colour = 'rec', theme.DANGER_TEXT
             name = Path(session.log_path).name if session.log_path else ''
             text = f' REC  {name}' if name else ' REC'
             tip = 'Logging. Click to stop the log.'
@@ -700,7 +707,7 @@ class MainWindow(QMainWindow):
         if button.property('variant') != variant:
             button.setProperty('variant', variant)
             button.setIcon(qt_icons.icon(
-                'send', '#ffffff' if unsent else theme.TEXT_BRIGHT, 13))
+                'send', theme.ON_ACCENT if unsent else theme.TEXT_BRIGHT, 13))
             button.style().unpolish(button)
             button.style().polish(button)
 
@@ -795,36 +802,60 @@ class MainWindow(QMainWindow):
     # ================================================================== #
     #  Re-theming                                                        #
     # ================================================================== #
-    def _open_settings(self):
-        # Keep this modeless so theme changes remain visible behind it.
-        if self._settings is None:
-            self._settings = SettingsDialog(theme.CONFIG, self)
-            self._settings.applied.connect(self._retheme)
-            self._settings.finished.connect(lambda _result: self._forget_settings())
-        self._settings.show()
-        self._settings.raise_()
+    def _wanted_mode(self):
+        """The mode in force, or the one waiting for the run to stop."""
+        config = self._pending_config or theme.CONFIG
+        return 'light' if config.get('mode') == 'light' else 'dark'
 
-    def _forget_settings(self):
-        self._settings = None
+    def _paint_mode_button(self):
+        button = getattr(self, '_mode_button', None)
+        if button is None:
+            return
+        # The button shows where a click goes, not where the window is.
+        other = 'dark' if self._wanted_mode() == 'light' else 'light'
+        button.setIcon(qt_icons.icon('sun' if other == 'light' else 'moon',
+                                     theme.TEXT_BRIGHT, 15))
+        button.setToolTip(f'Switch to {other} mode')
+
+    def toggle_mode(self):
+        """Switch between light and dark, and remember the choice."""
+        mode = 'dark' if self._wanted_mode() == 'light' else 'light'
+        config = copy.deepcopy(theme.CONFIG)
+        config['mode'] = mode
+        error = qt_config.save_mode(mode)
+        self._retheme(config)
+        if error:
+            self.show_message(f'Could not save the choice: {error}')
 
     def _retheme(self, config):
-        theme.apply(config)
-        # Frosted or opaque takes effect at once, run or no run: it is a
-        # request to Windows and a repaint, and replaces no widget.
-        qt_win_frame.set_backdrop(self, theme.FROSTED)
-        self.update()
+        """Rebuild the window in ``config``, now or once the run has stopped.
+
+        A rebuild replaces every widget, and with them anything typed and not
+        yet used, so it waits for a run to end.  The whole change waits with
+        it: a window half in one mode and half in the other cannot be read.
+        """
         if self._run_is_live():
-            # Defer widget replacement during a run to preserve unsaved UI state.
-            self.setStyleSheet(theme.STYLESHEET)
-            self._theme_pending = True
-            self.show_message('Appearance saved — the rest of it applies '
-                              'once the run stops.')
+            changes = config != theme.CONFIG
+            self._pending_config = config if changes else None
+            self._theme_pending = changes
+            self._paint_mode_button()
+            mode = 'Light' if config.get('mode') == 'light' else 'Dark'
+            self.show_message(
+                f'{mode} mode is saved. It applies when the controllers are '
+                'disconnected, or the next time the application starts.'
+                if changes else f'Staying in {mode.lower()} mode.')
             return
+        self._pending_config = config
         self._rebuild()
         self.show_message('Appearance updated.')
 
     def _rebuild(self):
         self._theme_pending = False
+        if self._pending_config is not None:
+            theme.apply(self._pending_config)
+            self._pending_config = None
+            qt_win_frame.set_backdrop(self, theme.FROSTED, theme.DARK)
+            self.update()
         index = self._tabs.currentIndex()
         self._sidebar_camera = self.sidebar.camera_open()
         self._remember_sidebar()
