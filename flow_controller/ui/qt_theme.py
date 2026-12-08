@@ -214,17 +214,18 @@ def apply(config=None):
     #    a QApplication exists the answer is no -- the window calls
     #    ``apply()`` again once there is one.
     method = qt_win_frame.frost_method()
-    frosted = method is not None
+    opaque = bool(palette.get('opaque'))
+    frosted = method is not None and not opaque
     ink = hex_rgb(glass['ink'])
     lift = tint(glass['sheet'], glass['opaque_alpha'])
     values.update(
         MODE=mode, DARK=mode == 'dark',
         INK=ink, WELL=hex_rgb(glass['well']),
         WELL_GAIN=float(glass['well_gain']),
-        FROSTED=frosted,
+        FROSTED=frosted, OPAQUE=opaque,
         # The window's own tint, where the blur comes with none.
         FROST_TINT=(tint(glass['frost'], glass['frost_alpha'])
-                    if method == 'accent' else None),
+                    if frosted and method == 'accent' else None),
         GLASS_TINT=(tint(glass['tint'], glass['tint_alpha'])
                     if frosted else lift),
         GLASS_TINT_SOFT=(tint(glass['tint_soft'], glass['tint_soft_alpha'])
@@ -292,9 +293,13 @@ def _chevron(direction, colour):
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             painter.setPen(pen)
-            tip, base = (9.5, 17.5) if direction == 'up' else (17.5, 9.5)
-            painter.drawPolyline([QPointF(5.5, base), QPointF(13.5, tip),
-                                  QPointF(21.5, base)])
+            if direction == 'tick':     # the mark of a ticked menu entry
+                painter.drawPolyline([QPointF(5.5, 14.5), QPointF(11.0, 20.0),
+                                      QPointF(21.5, 7.5)])
+            else:
+                tip, base = (9.5, 17.5) if direction == 'up' else (17.5, 9.5)
+                painter.drawPolyline([QPointF(5.5, base), QPointF(13.5, tip),
+                                      QPointF(21.5, base)])
             painter.end()
             folder = Path(tempfile.gettempdir()) / 'flow-controller-ui'
             folder.mkdir(parents=True, exist_ok=True)
@@ -523,6 +528,30 @@ QTabBar::tab:selected {{
     background-color: rgba(255, 255, 255, 26);
     border-color: rgba(255, 255, 255, 52);
 }}
+/* Every menu of commands: the appearance menu and the right-click menus. */
+QMenu {{
+    background-color: {BG_CARD_ALT};
+    border: 1px solid {BORDER};
+    border-radius: {RADIUS_CONTROL}px;
+    padding: {PAD_XS}px;
+}}
+QMenu::item {{
+    padding: 5px 22px 5px 10px;
+    border-radius: {RADIUS_INPUT}px;
+    color: {TEXT};
+}}
+QMenu::item:selected {{ background-color: rgba(255, 255, 255, 26); }}
+QMenu::item:disabled {{ color: {TEXT_DIM}; }}
+QMenu::separator {{
+    height: 1px;
+    margin: {PAD_XS}px 6px;
+    background-color: rgba(255, 255, 255, 24);
+}}
+QMenu::indicator {{
+    width: 12px; height: 12px;
+    margin-left: 8px;
+}}
+QMenu::indicator:checked {{ image: {_chevron('tick', ACCENT_LINE)}; }}
 QMenu#CombustionSettingsMenu {{
     background-color: {BG_CARD_ALT};
     border: 1px solid {BORDER};

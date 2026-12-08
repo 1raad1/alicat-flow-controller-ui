@@ -194,14 +194,14 @@ before using **Set all flows**.
 **Window.** There is no title bar. The first row holds the tabs, the logging state, **Set all
 flows**, the light or dark button and the minimise, maximise and close buttons. Drag an empty part of that row, or
 the name at the top of the sidebar, to move the window, and drag an edge or a corner to resize it
-([`qt_main_window.py:415`](flow_controller/ui/qt_main_window.py#L415), [`qt_win_frame.py:307`](flow_controller/ui/qt_win_frame.py#L307)). Off Windows
-the system's own title bar is kept ([`qt_win_frame.py:136`](flow_controller/ui/qt_win_frame.py#L136)).
+([`qt_main_window.py:421`](flow_controller/ui/qt_main_window.py#L421), [`qt_win_frame.py:341`](flow_controller/ui/qt_win_frame.py#L341)). Off Windows
+the system's own title bar is kept ([`qt_win_frame.py:138`](flow_controller/ui/qt_win_frame.py#L138)).
 
 | In the first row | Shows | Click to | Code |
 | --- | --- | --- | --- |
-| Logging state | **Not logging**, in amber while monitoring runs with no log open. **REC** and the file name while a log is being written. | start or stop the log | [`qt_main_window.py:666`](flow_controller/ui/qt_main_window.py#L666) |
-| **Set all flows** | the number of set-point fields not yet sent | review and send them ([Section 2.3](#23-controls-and-safety)) | [`qt_main_window.py:699`](flow_controller/ui/qt_main_window.py#L699) |
-| Sun or moon | the mode the button switches to | change between dark and light mode | [`qt_main_window.py:820`](flow_controller/ui/qt_main_window.py#L820) |
+| Logging state | **Not logging**, in amber while monitoring runs with no log open. **REC** and the file name while a log is being written. | start or stop the log | [`qt_main_window.py:693`](flow_controller/ui/qt_main_window.py#L693) |
+| **Set all flows** | the number of set-point fields not yet sent | review and send them ([Section 2.3](#23-controls-and-safety)) | [`qt_main_window.py:726`](flow_controller/ui/qt_main_window.py#L726) |
+| Sun or moon | the mode in use | open the appearance menu: **Dark**, **Light** and **Opaque window** | [`qt_main_window.py:850`](flow_controller/ui/qt_main_window.py#L850) |
 
 **Sidebar.** Drag its right edge to set its width, from 216 to 460 pixels at the default scale
 ([`qt_sidebar.py:39`](flow_controller/ui/qt_sidebar.py#L39)).
@@ -225,22 +225,25 @@ has not been sent, and **Set all flows** counts it. A red edge means it is not a
 ([`qt_sidebar.py:247`](flow_controller/ui/qt_sidebar.py#L247)).
 
 **Look.** The window is frosted glass, in dark or light mode. The sun or moon button in the first
-row switches mode and the choice is kept in `ui_theme.json`
-([`qt_config.py:296`](flow_controller/ui/qt_config.py#L296)). There are no other appearance settings.
-A mode chosen while controllers are connected, or while monitoring, logging or a sequence is
-running, is saved at once and applied when that stops
-([`qt_main_window.py:830`](flow_controller/ui/qt_main_window.py#L830)).
+row opens the appearance menu. **Dark** and **Light** choose the mode. **Opaque window** paints the
+window in its own background colour, with nothing showing through. The choices are kept in
+`ui_theme.json` ([`qt_config.py:308`](flow_controller/ui/qt_config.py#L308)). There are no other
+appearance settings. A choice made while controllers are connected, or while monitoring, logging
+or a sequence is running, is saved at once and applied when that stops
+([`qt_main_window.py:902`](flow_controller/ui/qt_main_window.py#L902)).
 
 Windows blurs what is behind the window, by one of two methods
-([`qt_win_frame.py:190`](flow_controller/ui/qt_win_frame.py#L190)):
+([`qt_win_frame.py:207`](flow_controller/ui/qt_win_frame.py#L207)). Windows fixes the width of
+each blur. The application asks for the widest one the build has.
 
 | Windows | Method | Code |
 | --- | --- | --- |
-| 11, build 22621 or later | the acrylic system backdrop. Windows draws it as a flat colour while another window is in front. | [`qt_win_frame.py:226`](flow_controller/ui/qt_win_frame.py#L226) |
-| 10, and 11 before build 22621 | the composition blur, with the window laying its own tint over it | [`qt_win_frame.py:215`](flow_controller/ui/qt_win_frame.py#L215) |
+| 11, build 22621 or later | the acrylic system backdrop. Windows draws it as a flat colour while another window is in front. | [`qt_win_frame.py:260`](flow_controller/ui/qt_win_frame.py#L260) |
+| 10 from build 17134, and 11 before build 22621 | the acrylic composition blur, with the window laying its own tint over it. On Windows 10 the plain composition blur replaces it while the window is dragged or resized, because a window with the acrylic blur trails behind the mouse there. | [`qt_win_frame.py:231`](flow_controller/ui/qt_win_frame.py#L231) |
+| 10 before build 17134 | the plain composition blur, which is narrower | |
 
 Both need **Transparency effects** switched on in Windows. Without it the window is opaque in the
-same colours.
+same colours, and **Opaque window** is ticked and cannot be changed.
 
 Each mode has one accent colour. It marks the button for the next step, a ticked box and a selected
 row. Pure red is used for **Zero all** and for nothing else. Green marks a completed test and a
@@ -248,8 +251,8 @@ controller that is tracking its set point, in both modes.
 
 | Mode | Accent fill | Lines and ticked boxes | **Zero all** | Code |
 | --- | --- | --- | --- | --- |
-| Dark | `#950101`, `#3d0000` when pressed | `#c93030` lines, `#950101` boxes | `#ff0000` | [`qt_config.py:86`](flow_controller/ui/qt_config.py#L86) |
-| Light | `#bbd5da`, `#dff1f1` for a selected row | `#4f8591` | `#ff0000` | [`qt_config.py:171`](flow_controller/ui/qt_config.py#L171) |
+| Dark | `#950101`, `#3d0000` when pressed | `#c93030` lines, `#950101` boxes | `#ff0000` | [`qt_config.py:89`](flow_controller/ui/qt_config.py#L89) |
+| Light | `#bbd5da`, `#dff1f1` for a selected row | `#4f8591` | `#ff0000` | [`qt_config.py:174`](flow_controller/ui/qt_config.py#L174) |
 
 The line tones are not in the two palettes. They are a lighter red and a deeper blue-green of the
 same hues, because the fill colours do not show as a one-pixel line on their own background.
@@ -259,7 +262,7 @@ and its traces in the sequence editor.
 
 | Gas | Dark | Light | Code |
 | --- | --- | --- | --- |
-| NH3 | `#c8553d` | `#c8553d` | [`qt_config.py:115`](flow_controller/ui/qt_config.py#L115), [`qt_config.py:201`](flow_controller/ui/qt_config.py#L201) |
+| NH3 | `#c8553d` | `#c8553d` | [`qt_config.py:118`](flow_controller/ui/qt_config.py#L118), [`qt_config.py:204`](flow_controller/ui/qt_config.py#L204) |
 | H2 | `#ffd5c2` | `#bd7f63` | |
 | Air | `#588b8b` | `#447575` | |
 | CH4 | `#f28f3b` | `#c9670f` | |
@@ -269,7 +272,7 @@ and the paler tones do not read on a light window.
 
 **Layout.** Layout controls for the active tab are in the row under the first. Run status is along
 the bottom, with the optimiser's progress while a test is running
-([`qt_main_window.py:714`](flow_controller/ui/qt_main_window.py#L714)). **Controls**, **Sequence** and **Plot controls**
+([`qt_main_window.py:741`](flow_controller/ui/qt_main_window.py#L741)). **Controls**, **Sequence** and **Plot controls**
 fold or reopen their panels without stopping acquisition or a running sequence. Drag a divider to resize, or double-click it to reset the split.
 With a divider focused, the arrow keys resize by 10 pixels, or 50 with Shift
 ([`qt_motion_panels.py:405`](flow_controller/ui/qt_motion_panels.py#L405)), and Enter folds or
@@ -334,11 +337,15 @@ affects the display only. The log keeps its equivalence-ratio columns.
 These controls are available from every tab. **Set all flows** is in the first row. The two
 stops are at the foot of the sidebar and act at once, with no confirmation.
 
-| Control | Action | Code |
-| --- | --- | --- |
-| **Set all flows** | show every set-point field beside the set point its controller reports, then queue them all on **Send** | [`qt_operation_tab.py:791`](flow_controller/ui/qt_operation_tab.py#L791) |
-| **Zero fuel** | zero every assigned controller whose gas name, trimmed and ignoring case, is not `Air` | [`safety.py:30`](flow_controller/domain/safety.py#L30) |
-| **Zero all** | zero every assigned controller | |
+| Control | Key | Action | Code |
+| --- | --- | --- | --- |
+| **Set all flows** | F5 | show every set-point field beside the set point its controller reports, then queue them all on **Send** | [`qt_operation_tab.py:791`](flow_controller/ui/qt_operation_tab.py#L791) |
+| **Zero fuel** | F9 | zero every assigned controller whose gas name, trimmed and ignoring case, is not `Air` | [`safety.py:30`](flow_controller/domain/safety.py#L30) |
+| **Zero all** | F12 | zero every assigned controller | |
+
+A key is a click on its button ([`qt_main_window.py:581`](flow_controller/ui/qt_main_window.py#L581)).
+It works on every tab. It does nothing while the buttons are greyed out, and nothing while a
+dialog is open: close the dialog first.
 
 **Unsent set points.** A field is marked **NOT SENT** on its card, and counted on **Set all
 flows**, when it has changed since it was last sent and its number $x$ differs from the set point
@@ -583,7 +590,7 @@ The application listens for two UDP datagrams, read without regard to case
 | `stop` | close the active log; with an armed optimiser test, first complete the delayed NO collection ([Section 4.7](#47-no-response-time-and-window-timing)) | [`session.py:2946`](flow_controller/core/session.py#L2946) |
 
 The listener starts on `127.0.0.1:61557` when the application opens
-([`qt_main_window.py:208`](flow_controller/ui/qt_main_window.py#L208)). Its controls are under
+([`qt_main_window.py:214`](flow_controller/ui/qt_main_window.py#L214)). Its controls are under
 **Operation > Logging & Acquisition**: **LabVIEW UDP host**, **LabVIEW UDP port**
 and one button that changes between **Stop Listener** and **Start Listener**. A listener you have
 stopped stays stopped. Rows are written only while monitoring is running.
@@ -2646,7 +2653,7 @@ Text that begins with `=`, `+`, `-` or `@` is prefixed with an apostrophe
 | Optimiser campaigns | wherever the `.fcbo.json` file is saved | none | [Section 5.2](#52-campaign-set-up-and-the-campaign-file) |
 | Full scale, MAX FLOW and ramp settings per unit | `unit_prefs.json` beside the project | `FLOW_CONTROLLER_UNIT_PREFS` | [`unit_prefs.py:34`](flow_controller/core/unit_prefs.py#L34) |
 | Combustion inlet and refresh settings | `combustion_prefs.json` beside the project | `FLOW_CONTROLLER_COMBUSTION_PREFS` | [`combustion_prefs.py:31`](flow_controller/core/combustion_prefs.py#L31) |
-| UI theme | `ui_theme.json` beside the project | `FLOW_CONTROLLER_UI_CONFIG` | [`qt_config.py:222`](flow_controller/ui/qt_config.py#L222) |
+| UI theme | `ui_theme.json` beside the project | `FLOW_CONTROLLER_UI_CONFIG` | [`qt_config.py:225`](flow_controller/ui/qt_config.py#L225) |
 
 The JSON preference files are optional. A missing or malformed file falls back to safe defaults
 and does not stop the application from starting. The interface writes only `mode` to
@@ -2734,7 +2741,7 @@ and analyser.
 | Installation fails on a long path | Use `install.bat`, which places the environment under `%USERPROFILE%`. If pip still reports a deeply nested `No such file or directory`, move the project nearer the drive root or enable Windows long paths. |
 | The environment was created in an unexpected location | Some Microsoft Store Python installations redirect file writes. Install 64-bit Python from python.org, put `python.exe` on `PATH` and run `install.bat` again. |
 | A telemetry field is blank | Alicat firmware varies. The application tries combined telemetry first and falls back to individual register reads. An unsupported field stays blank, and the system log records the detected capability and any communication failure. |
-| The window is opaque, not frosted | Switch **Transparency effects** on under Windows Settings > Personalisation > Colours. Battery saver switches it off ([Section 2.2](#22-interface)). |
+| The window is opaque, not frosted | Untick **Opaque window** in the appearance menu. If it is ticked and greyed out, switch **Transparency effects** on under Windows Settings > Personalisation > Colours. Battery saver switches it off ([Section 2.2](#22-interface)). |
 | The frosted window turns a flat colour when another window is in front | Windows 11 draws its acrylic backdrop that way for a window that is not active. It returns when the window is clicked. |
 | Set-point fields are off the right edge of the **Operation** tab | The window is too narrow for the sidebar, the controls column and a controller row side by side. Fold **Controls**, drag the sidebar narrower or widen the window. |
 | The analyser stream times out | Network status is separate from analyser readiness. Check the listener, firewall and network, not the measurement limits ([MEXA setup](docs/MEXA_SETUP.md)). |

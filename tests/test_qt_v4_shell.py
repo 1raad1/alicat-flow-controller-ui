@@ -23,7 +23,7 @@ from flow_controller.core.session import (
     FlowSession, MODE_STAGED, MODE_STANDARD, SEQ_IDLE, SEQ_RECORDING,
     SEQ_REPLAYING)
 from flow_controller.ui import qt_config, qt_theme as theme, qt_win_frame
-from flow_controller.ui.qt_main_window import MainWindow
+from flow_controller.ui.qt_main_window import MainWindow, SAFETY_KEYS
 from flow_controller.ui.qt_operation_tab import SendReviewDialog
 from flow_controller.ui.qt_widgets import GlassBackdrop, label
 
@@ -77,6 +77,16 @@ class ShellTests(unittest.TestCase):
         self.window.show()
         self.app.processEvents()
         self.addCleanup(self._close)
+
+    @staticmethod
+    def _entry(window, text):
+        """The entry of the appearance menu that reads ``text``."""
+        return next(action for action in window.appearance_menu().actions()
+                    if action.text() == text)
+
+    def _ticked(self, window):
+        return [action.text() for action in window.appearance_menu().actions()
+                if action.isChecked()]
 
     def _close(self):
         # The pretend rig counts as a live run; skip the question about it.
@@ -177,15 +187,70 @@ class ShellTests(unittest.TestCase):
                              return_value=False):
             self.assertIsNone(qt_win_frame.frost_method())
 
-    def test_light_and_dark_are_the_one_appearance_choice(self):
+    def test_the_accent_blur_is_the_widest_windows_has(self):
+        policy = qt_win_frame.accent_policy
+        acrylic = (qt_win_frame.ACCENT_ENABLE_ACRYLICBLURBEHIND,
+                   qt_win_frame.ACRYLIC_GRADIENT)
+        plain = (qt_win_frame.ACCENT_ENABLE_BLURBEHIND, 0)
+        # With no alpha in its colour the acrylic accent draws nothing.
+        self.assertTrue(qt_win_frame.ACRYLIC_GRADIENT >> 24)
+        self.assertEqual(policy(True, build=19045), acrylic)
+        self.assertEqual(policy(True, build=22000), acrylic)
+        # Windows 10 before 1803 has only the plain blur.
+        self.assertEqual(policy(True, build=16299), plain)
+        # A dragged window trails the mouse under acrylic on Windows 10.
+        self.assertEqual(policy(True, moving=True, build=19045), plain)
+        self.assertEqual(policy(True, moving=True, build=22000), acrylic)
+        self.assertEqual(policy(False, build=19045),
+                         (qt_win_frame.ACCENT_DISABLED, 0))
+
+    @unittest.skipUnless(qt_win_frame.IS_WINDOWS, 'Windows messages')
+    def test_a_drag_swaps_the_blur_and_gives_it_back(self):
+        import ctypes
+        from ctypes import wintypes
+        message = wintypes.MSG()
+        message.hWnd = 4242
+        where = ctypes.addressof(message)
+
+        def send(kind):
+            message.message = kind
+            return qt_win_frame.handle_native_event(
+                self.window, b'windows_generic_MSG', where)
+
+        with patch.object(qt_win_frame, 'is_native', return_value=True), \
+                patch.object(qt_win_frame, '_set_accent') as accent, \
+                patch.object(qt_win_frame, '_ACCENT_WINDOWS', {4242}):
+            self.assertIsNone(send(qt_win_frame.WM_ENTERSIZEMOVE))
+            self.assertTrue(accent.call_args.kwargs['moving'])
+            self.assertIsNone(send(qt_win_frame.WM_EXITSIZEMOVE))
+            self.assertFalse(accent.call_args.kwargs['moving'])
+            self.assertEqual(accent.call_count, 2)
+            # A window blurred some other way is left alone.
+            message.hWnd = 77
+            send(qt_win_frame.WM_ENTERSIZEMOVE)
+            self.assertEqual(accent.call_count, 2)
+
+    def test_light_and_dark_are_chosen_from_the_appearance_menu(self):
         window = self.window
         saved = self.folder / 'ui_theme.json'
         self.assertEqual(theme.MODE, 'dark')
-        self.assertEqual(window._mode_button.toolTip(), 'Switch to light mode')
+        self.assertEqual(window._mode_button.toolTip(), 'Appearance')
+        self.assertEqual(
+            [action.text() for action in window.appearance_menu().actions()],
+            ['Dark', 'Light', '', 'Opaque window'])
+        self.assertIn('Dark', self._ticked(window))
+        self.assertNotIn('Light', self._ticked(window))
         dark = (theme.BG, theme.TEXT, theme.INK)
 
+        # The entry that is already ticked changes nothing.
+        tabs = window._tabs
         with patch.object(window, '_run_is_live', return_value=False):
-            window._mode_button.click()
+            self._entry(window, 'Dark').trigger()
+        self.assertIs(window._tabs, tabs)
+        self.assertFalse(saved.exists())
+
+        with patch.object(window, '_run_is_live', return_value=False):
+            self._entry(window, 'Light').trigger()
         self.assertEqual(theme.MODE, 'light')
         self.assertFalse(theme.DARK)
         light = qt_config.defaults()['light']
@@ -200,15 +265,100 @@ class ShellTests(unittest.TestCase):
         self.assertNotIn('rgba(255, 255, 255, 24)', theme.STYLESHEET)
         self.assertIn('rgba(0, 0, 0, 24)', theme.STYLESHEET)
         self.assertEqual(json.loads(saved.read_text())['mode'], 'light')
-        self.assertEqual(window._mode_button.toolTip(), 'Switch to dark mode')
+        self.assertIn('Light', self._ticked(window))
+        self.assertNotIn('Dark', self._ticked(window))
         self.assertEqual(theme.CONFIG['mode'], 'light')
 
         with patch.object(window, '_run_is_live', return_value=False):
-            window._mode_button.click()
+            self._entry(window, 'Dark').trigger()
         self.assertEqual(theme.MODE, 'dark')
         self.assertEqual((theme.BG, theme.TEXT, theme.INK), dark)
         self.assertIn('rgba(255, 255, 255, 24)', theme.STYLESHEET)
         self.assertEqual(json.loads(saved.read_text())['mode'], 'dark')
+
+    def test_the_window_can_be_made_opaque_from_the_menu(self):
+        window = self.window
+        saved = self.folder / 'ui_theme.json'
+        # Where Windows cannot blur behind the window there is no choice.
+        entry = self._entry(window, 'Opaque window')
+        self.assertTrue(entry.isChecked())
+        self.assertFalse(entry.isEnabled())
+
+        with patch.object(qt_win_frame, 'frost_method',
+                          return_value='accent'), \
+                patch.object(qt_win_frame, 'set_backdrop') as backdrop, \
+                patch.object(window, '_run_is_live', return_value=False):
+            theme.apply()
+            self.assertTrue(theme.FROSTED)
+            entry = self._entry(window, 'Opaque window')
+            self.assertTrue(entry.isEnabled())
+            self.assertFalse(entry.isChecked())
+
+            entry.trigger()
+            self.assertTrue(theme.OPAQUE)
+            self.assertFalse(theme.FROSTED)
+            self.assertIsNone(theme.FROST_TINT)
+            self.assertEqual(backdrop.call_args.args, (window, False, True))
+            self.assertEqual(json.loads(saved.read_text()), {'opaque': True})
+            self.assertNotIn('QMainWindow { background: transparent; }',
+                             theme.STYLESHEET)
+            self.assertEqual(self._painted_alpha(
+                GlassBackdrop(see_through=True)), 255)
+            self.assertIn('Opaque window', self._ticked(window))
+
+            self._entry(window, 'Opaque window').trigger()
+            self.assertFalse(theme.OPAQUE)
+            self.assertTrue(theme.FROSTED)
+            self.assertEqual(backdrop.call_args.args, (window, True, True))
+            self.assertEqual(json.loads(saved.read_text()), {'opaque': False})
+
+    def test_the_function_keys_press_the_batch_buttons(self):
+        window = self.window
+        self.assertEqual(SAFETY_KEYS, {'SET ALL FLOWS': 'F5',
+                                       'ZERO FUEL': 'F9', 'ZERO ALL': 'F12'})
+        for name, key in SAFETY_KEYS.items():
+            shortcut = window._shortcuts[name]
+            self.assertEqual(shortcut.key().toString(), key)
+            self.assertEqual(shortcut.context(),
+                             Qt.ShortcutContext.ApplicationShortcut)
+            self.assertFalse(shortcut.autoRepeat())
+            self.assertIn(f'({key})', window._safety.buttons[name].toolTip())
+
+        with patch.object(window.operation_tab, 'review_send_all') as review:
+            window._shortcuts['SET ALL FLOWS'].activated.emit()
+        review.assert_called_once()
+        window._shortcuts['ZERO FUEL'].activated.emit()
+        self.zero_fuel.assert_called_once()
+        self.zero_all.assert_not_called()
+        window._shortcuts['ZERO ALL'].activated.emit()
+        self.zero_all.assert_called_once()
+
+        # The keys are the same after the window has been rebuilt.
+        shortcuts = dict(window._shortcuts)
+        with patch.object(window, '_run_is_live', return_value=False):
+            window.toggle_mode()
+        self.assertEqual(window._shortcuts, shortcuts)
+        window._shortcuts['ZERO ALL'].activated.emit()
+        self.assertEqual(self.zero_all.call_count, 2)
+
+        # Not armed, a key does what its button does: nothing.
+        self.session._set_estop_armed(False)
+        with patch.object(window.operation_tab, 'review_send_all') as review:
+            for shortcut in window._shortcuts.values():
+                shortcut.activated.emit()
+        review.assert_not_called()
+        self.zero_fuel.assert_called_once()
+        self.assertEqual(self.zero_all.call_count, 2)
+
+    def test_a_function_key_pressed_in_the_window_reaches_its_command(self):
+        window = self.window
+        window.activateWindow()
+        if not QTest.qWaitForWindowActive(window, 2000):
+            self.skipTest('this platform does not make the window active')
+        QTest.keyClick(window, Qt.Key.Key_F12)
+        self.zero_all.assert_called_once()
+        QTest.keyClick(window, Qt.Key.Key_F9)
+        self.zero_fuel.assert_called_once()
 
     def test_a_mode_chosen_during_a_run_waits_for_the_run_to_stop(self):
         window = self.window
@@ -221,17 +371,25 @@ class ShellTests(unittest.TestCase):
         self.assertEqual(theme.MODE, 'dark')
         self.assertIs(window._tabs, tabs)
         self.assertTrue(window._theme_pending)
-        self.assertEqual(window._mode_button.toolTip(), 'Switch to dark mode')
+        # The menu is ticked for what has been chosen, not for what shows.
+        self.assertIn('Light', self._ticked(window))
 
         # Changing your mind during the run leaves nothing waiting.
         window.toggle_mode()
         self.assertFalse(window._theme_pending)
         self.assertEqual(json.loads(saved.read_text())['mode'], 'dark')
 
+        # Two choices made during the run are both kept.
         window.toggle_mode()
+        window.set_opaque(True)
+        self.assertEqual(json.loads(saved.read_text()),
+                         {'mode': 'light', 'opaque': True})
+        self.assertEqual(theme.MODE, 'dark')
+        self.assertFalse(theme.OPAQUE)
         with patch.object(window, '_run_is_live', return_value=False):
             window._rebuild_if_still_idle()
         self.assertEqual(theme.MODE, 'light')
+        self.assertTrue(theme.OPAQUE)
         self.assertIsNot(window._tabs, tabs)
         self.assertFalse(window._theme_pending)
 
@@ -249,6 +407,13 @@ class ShellTests(unittest.TestCase):
         self.assertEqual(config['colors']['accent'], '#123456')
         self.assertEqual(qt_config.resolved(config)['colors']['accent'],
                          qt_config.defaults()['light']['colors']['accent'])
+        # The opaque choice is saved beside it, each leaving the other.
+        self.assertIsNone(qt_config.save_appearance(opaque=True))
+        self.assertEqual(json.loads(saved.read_text()),
+                         {'mode': 'light', 'opaque': True,
+                          'colors': {'accent': '#123456'}})
+        self.assertTrue(qt_config.load()[0]['opaque'])
+        self.assertFalse(qt_config.defaults()['opaque'])
         saved.write_text('not json')
         self.assertIsNone(qt_config.save_mode('dark'))
         self.assertEqual(json.loads(saved.read_text()), {'mode': 'dark'})
@@ -625,7 +790,7 @@ class ShellTests(unittest.TestCase):
                 if theme.MODE != mode:
                     with patch.object(window, '_run_is_live',
                                       return_value=False):
-                        window._mode_button.click()
+                        window.toggle_mode()
                 self.assertEqual(theme.MODE, mode)
                 self.assertEqual(theme.ACCENT, accent)
                 self.assertEqual(theme.STOP, '#ff0000')
