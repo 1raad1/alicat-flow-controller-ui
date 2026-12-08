@@ -6,7 +6,8 @@ import unittest
 import numpy as np
 
 from flow_controller.domain.bayesian import SearchConfig
-from flow_controller.domain.response_maps import PRESSURE_METRICS, predict_maps, pressure_values
+from flow_controller.domain.response_maps import (
+    PRESSURE_METRICS, predict_maps, predict_slice, pressure_values)
 
 
 NO_KEYS = {"no_mean", "no_sd"}
@@ -220,6 +221,49 @@ class PredictMapsTests(unittest.TestCase):
         result = predict_maps(config(), data, points_of(data)[:3])
         self.assertTrue(np.all(np.isfinite(result["pressure_mean"])))
         np.testing.assert_allclose(result["pressure_mean"], 3.0, atol=1e-3)
+
+
+class PredictSliceTests(unittest.TestCase):
+    def test_the_fit_is_drawn_before_the_initial_design_is_complete(self):
+        data = without_pressure(response_data())[:2]
+        points = points_of(response_data())
+        with self.assertRaisesRegex(ValueError, "initial design"):
+            predict_maps(config(), data, points)
+        result = predict_slice(config(), data, points)
+        self.assertEqual(result["tests"], 2)
+        for key in ("mean", "sd"):
+            self.assertEqual(len(result[key]), len(points), key)
+            self.assertTrue(np.all(np.isfinite(result[key])), key)
+        self.assertTrue(np.all(np.asarray(result["sd"]) >= 0))
+        self.assertGreaterEqual(result["noise_sd"], 0)
+
+    def test_one_test_is_too_few_to_fit(self):
+        with self.assertRaisesRegex(ValueError, "2 completed tests"):
+            predict_slice(config(), response_data()[:1], points_of(response_data()))
+        pending = response_data()[:3]
+        pending[1]["status"] = pending[2]["status"] = "invalid"
+        with self.assertRaisesRegex(ValueError, "2 completed tests"):
+            predict_slice(config(), pending, points_of(response_data()))
+
+    def test_it_is_the_model_the_maps_are_drawn_from(self):
+        data = without_pressure(response_data())
+        points = points_of(data) + [[.4, 1.3, .7], [.65, 1.6, .85]]
+        maps = predict_maps(config(), data, points)
+        result = predict_slice(config(), data, points)
+        np.testing.assert_allclose(result["mean"], maps["no_mean"])
+        np.testing.assert_allclose(result["sd"], maps["no_sd"])
+
+    def test_the_band_is_wider_away_from_the_tests(self):
+        data = without_pressure(response_data())
+        tested = np.asarray(points_of(data))
+        bounds = np.asarray(config().bounds)
+        corners = np.asarray([[bounds[0][a], bounds[1][b], bounds[2][c]]
+                              for a in (0, 1) for b in (0, 1) for c in (0, 1)])
+        span = bounds[:, 1] - bounds[:, 0]
+        gaps = [np.linalg.norm((tested - corner) / span, axis=1).min() for corner in corners]
+        far = corners[int(np.argmax(gaps))]
+        result = predict_slice(config(), data, list(tested) + [far])
+        self.assertGreater(result["sd"][-1], max(result["sd"][:-1]))
 
 
 if __name__ == "__main__":

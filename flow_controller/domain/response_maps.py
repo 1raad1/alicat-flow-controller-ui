@@ -108,3 +108,47 @@ def predict_maps(config, trials, points, metric="rms_pa"):
             result[name + "_mean"] = (mean * scale + centre).tolist()
             result[name + "_sd"] = (np.sqrt(variance) * scale).tolist()
     return result
+
+
+#: Fewest completed tests a slice is drawn from. One test fixes no trend.
+MIN_SLICE_TESTS = 2
+
+
+def predict_slice(config, trials, points):
+    """Corrected-NO mean and SD in ppm at ``points``, from the tests so far.
+
+    The same model the search fits: the measured operating points in
+    normalised coordinates, corrected NO standardised by its spread, known SEM
+    as observation variance and the remaining noise fitted. Unlike
+    ``predict_maps`` it does not wait for the initial design, so the fit can
+    be watched from the second test on; before the initial design is complete
+    the search itself is still space-filling and does not use it.
+
+    ``points`` are operating points inside the bounds. They are not checked
+    against flow ceilings: this reports what the model expects, not what may
+    be run. Returns ``{"mean", "sd", "noise_sd", "tests"}``, where
+    ``noise_sd`` is the fitted test-to-test noise in ppm.
+    """
+    from threadpoolctl import threadpool_limits
+
+    completed = [trial for trial in trials if trial["status"] == "completed"]
+    if len(completed) < MIN_SLICE_TESTS:
+        raise ValueError(f"The model needs {MIN_SLICE_TESTS} completed tests.")
+    bounds = np.asarray(config.bounds, dtype=float)
+    lower, span = bounds[:, 0], bounds[:, 1] - bounds[:, 0]
+    train = (np.asarray([config.observed_vector(t["window"]) for t in completed]) - lower) / span
+    no = np.asarray([finite(t["result"]["corrected_no"], "Corrected NO") for t in completed])
+    sem = np.asarray([0 if t["result"].get("corrected_sem") is None
+                      else finite(t["result"]["corrected_sem"], "Corrected NO SEM")
+                      for t in completed])
+    if np.any(sem < 0):
+        raise ValueError("Corrected NO SEM must be nonnegative.")
+    scale = max(float(no.std()), 1.0)
+    x = (np.asarray(points, dtype=float).reshape(-1, len(lower)) - lower) / span
+    with threadpool_limits(limits=1):
+        gp, centre = fit_gp(train, no, sem, scale)
+        mean, variance = latent_prediction(gp, x)
+    return {"mean": (mean * scale + centre).tolist(),
+            "sd": (np.sqrt(variance) * scale).tolist(),
+            "noise_sd": float(np.sqrt(gp.kernel_.k2.noise_level)) * scale,
+            "tests": len(completed)}

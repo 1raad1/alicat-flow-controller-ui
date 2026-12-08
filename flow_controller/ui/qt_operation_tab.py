@@ -293,6 +293,8 @@ class OperationTab(QWidget):
     unsent_changed = Signal(int)
     #: The saved-sequence folder has been re-read.
     saved_changed = Signal()
+    #: The controller cards have been rebuilt from the assignment.
+    cards_changed = Signal()
 
     def __init__(self, session, parent=None, *, optimiser=None, camera=None):
         super().__init__(parent)
@@ -1573,12 +1575,14 @@ class OperationTab(QWidget):
         self._cards = {}
         self._card_keys = {}
         self._stage_headers = {}
+        self._card_groups = []
 
         metas = self.session.track_metas()
         self._empty_note.setVisible(not metas)
         self._cards_holder.setVisible(bool(metas))
         if not metas:
             self._announce_unsent()
+            self.cards_changed.emit()
             return
 
         by_key = {meta.key: meta for meta in metas}
@@ -1600,6 +1604,7 @@ class OperationTab(QWidget):
         for title, group in groups:
             if not group:
                 continue
+            self._card_groups.append((title, [meta.unit for meta in group]))
             header = StageHeader(title)
             self._cards_layout.addWidget(header, layout_row, 0, 1, 2)
             layout_row += 1
@@ -1628,6 +1633,17 @@ class OperationTab(QWidget):
         # New cards are full rows, and are measured once they are laid out.
         self._cards_full_width = None
         QTimer.singleShot(0, self._fit_cards)
+        self.cards_changed.emit()
+
+    def card_groups(self):
+        """The cards as the page groups them: ``[(title, [(unit, card)])]``.
+
+        One group per burner stage in staged mode and a single group
+        otherwise, in the order the page draws them.
+        """
+        return [(title, [(unit, self._cards[unit]) for unit in units
+                         if unit in self._cards])
+                for title, units in getattr(self, '_card_groups', [])]
 
     def _add_card(self, meta, *, compact=False):
         color = theme.GAS_COLORS.get(meta.gas, theme.TEXT)
@@ -1771,6 +1787,32 @@ class OperationTab(QWidget):
             for card in cards:
                 card.set_stacked(narrow)
 
+    def bar_span(self, unit, flow, setpoint):
+        """The span this controller's flow is drawn against, kept up to date.
+
+        The bar spans a round figure above the largest thing this line has
+        been asked for, stored target included.  Spanning the peak exactly is
+        what made every meter read full: the first reading of a fresh session
+        is its own peak, so the bar was pegged before the rig had done
+        anything.  The sidebar's row asks too, because it is drawn while this
+        page is not and must not shade against a span that stopped growing
+        when the page was left.
+        """
+        card = self._cards.get(unit)
+        if card is None:
+            return 1.0
+        key = self._card_keys[unit]
+        peak = max(self._peaks.get(unit, 0.0), float(setpoint or 0.0),
+                   float(flow or 0.0),
+                   float(self.session.target_flows.get(key, 0.0)))
+        if peak > self._peaks.get(unit, 0.0):
+            self._peaks[unit] = peak
+            span = auto_bar_span(peak)
+            if span != self._scales.get(unit):
+                self._scales[unit] = span
+                card.set_scale(span)
+        return card.bar_scale()
+
     def _refresh_readings(self, force=False):
         samples = self.session.live_samples()
         flows = {}
@@ -1785,20 +1827,7 @@ class OperationTab(QWidget):
             # the card, so it can say "no answer" instead of drawing the same
             # zero a closed controller would report.
             flows[key] = float(flow or 0.0)
-            # The bar spans a round figure above the largest thing this line has
-            # been asked for, stored target included.  Spanning the peak exactly
-            # is what made every meter read full: the first reading of a fresh
-            # session is its own peak, so the bar was pegged before the rig had
-            # done anything.
-            peak = max(self._peaks.get(unit, 0.0), float(setpoint or 0.0),
-                       flows[key],
-                       float(self.session.target_flows.get(key, 0.0)))
-            if peak > self._peaks.get(unit, 0.0):
-                self._peaks[unit] = peak
-                span = auto_bar_span(peak)
-                if span != self._scales.get(unit):
-                    self._scales[unit] = span
-                    card.set_scale(span)
+            self.bar_span(unit, flow, setpoint)
             card.update_readings(flow, setpoint, sample.get('press'),
                                  sample.get('temp'), live=live)
 

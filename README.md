@@ -189,7 +189,7 @@ before using **Set all flows**.
 | **Graphs** | plot flow, set point, pressure, temperature, set-point error or valve drive, and export the retained history |
 | **MEXA** | connect the analyser stream and configure received-data logging ([Section 2.7](#27-mexa-analyser-link)) |
 | **Camera** | discover USB cameras, choose the photo folder, control live view and capture ([Camera setup](docs/CAMERA.md)) |
-| **Optimiser** | run a Bayesian campaign: suggest a test, measure it, read the history and the maps ([Section 5](#5-bayesian-optimiser-running-a-campaign)) |
+| **Optimiser** | run a Bayesian campaign: suggest a test, measure it, read the model, the history and the maps ([Section 5](#5-bayesian-optimiser-running-a-campaign)) |
 
 **Window.** There is no title bar. The first row holds the tabs, the logging state, **Set all
 flows**, the light or dark button and the minimise, maximise and close buttons. Drag an empty part of that row, or
@@ -204,18 +204,29 @@ the system's own title bar is kept ([`qt_win_frame.py:136`](flow_controller/ui/q
 | Sun or moon | the mode the button switches to | change between dark and light mode | [`qt_main_window.py:820`](flow_controller/ui/qt_main_window.py#L820) |
 
 **Sidebar.** Drag its right edge to set its width, from 216 to 460 pixels at the default scale
-([`qt_sidebar.py:37`](flow_controller/ui/qt_sidebar.py#L37)).
+([`qt_sidebar.py:39`](flow_controller/ui/qt_sidebar.py#L39)).
 
 | Section | Contents | Code |
 | --- | --- | --- |
-| **Sequences** | every saved sequence, newest first, with its duration and keyframe count. Point at a row for its rename and delete buttons, or right-click it ([Section 2.4](#24-sequences)). | [`qt_sidebar.py:103`](flow_controller/ui/qt_sidebar.py#L103) |
-| **Camera** | **Open** shows a small camera view with a **Live view** button. **Camera tab** opens the full controls. | [`qt_sidebar.py:436`](flow_controller/ui/qt_sidebar.py#L436) |
-| **Links** | state of the Alicat bus, the MEXA analyser, the LabVIEW UDP listener and the camera. Click a row to open the tab that manages it. | [`qt_sidebar.py:520`](flow_controller/ui/qt_sidebar.py#L520) |
+| **Controllers** | shown while the controllers are connected: one row per assigned controller, with its unit, gas, flow in SLPM and set-point field. Rows are under a heading per burner stage in staged mode and in one list otherwise, as on the **Operation** tab. | [`qt_sidebar.py:468`](flow_controller/ui/qt_sidebar.py#L468) |
+| **Sequences** | every saved sequence, newest first, with its duration and keyframe count. Point at a row for its rename and delete buttons, or right-click it ([Section 2.4](#24-sequences)). | [`qt_sidebar.py:105`](flow_controller/ui/qt_sidebar.py#L105) |
+| **Camera** | **Open** shows a small camera view with a **Live view** button. **Camera tab** opens the full controls. | [`qt_sidebar.py:611`](flow_controller/ui/qt_sidebar.py#L611) |
+| **Links** | state of the Alicat bus, the MEXA analyser, the LabVIEW UDP listener and the camera. Click a row to open the tab that manages it. | [`qt_sidebar.py:695`](flow_controller/ui/qt_sidebar.py#L695) |
 | **Stops** | **Zero fuel** and **Zero all** ([Section 2.3](#23-controls-and-safety)) | |
+
+**Controller rows.** A row is shaded from its left edge by the flow as a share of the span of the
+bar on the controller's card, with a mark on the lower edge at the set point the controller reports
+([`qt_sidebar.py:334`](flow_controller/ui/qt_sidebar.py#L334)). The span is kept up to date while
+the **Operation** tab is not showing
+([`qt_operation_tab.py:1790`](flow_controller/ui/qt_operation_tab.py#L1790)). The field is the
+card's own field: a number typed in either appears in both. Enter sends it by the card's route, so
+MAX FLOW and the ramp apply ([Section 2.3](#23-controls-and-safety)). An amber edge means the number
+has not been sent, and **Set all flows** counts it. A red edge means it is not a number
+([`qt_sidebar.py:247`](flow_controller/ui/qt_sidebar.py#L247)).
 
 **Look.** The window is frosted glass, in dark or light mode. The sun or moon button in the first
 row switches mode and the choice is kept in `ui_theme.json`
-([`qt_config.py:277`](flow_controller/ui/qt_config.py#L277)). There are no other appearance settings.
+([`qt_config.py:296`](flow_controller/ui/qt_config.py#L296)). There are no other appearance settings.
 A mode chosen while controllers are connected, or while monitoring, logging or a sequence is
 running, is saved at once and applied when that stops
 ([`qt_main_window.py:830`](flow_controller/ui/qt_main_window.py#L830)).
@@ -231,6 +242,18 @@ Windows blurs what is behind the window, by one of two methods
 Both need **Transparency effects** switched on in Windows. Without it the window is opaque in the
 same colours.
 
+Each mode has one accent colour. It marks the button for the next step, a ticked box and a selected
+row. Pure red is used for **Zero all** and for nothing else. Green marks a completed test and a
+controller that is tracking its set point, in both modes.
+
+| Mode | Accent fill | Lines and ticked boxes | **Zero all** | Code |
+| --- | --- | --- | --- | --- |
+| Dark | `#950101`, `#3d0000` when pressed | `#c93030` lines, `#950101` boxes | `#ff0000` | [`qt_config.py:86`](flow_controller/ui/qt_config.py#L86) |
+| Light | `#bbd5da`, `#dff1f1` for a selected row | `#4f8591` | `#ff0000` | [`qt_config.py:171`](flow_controller/ui/qt_config.py#L171) |
+
+The line tones are not in the two palettes. They are a lighter red and a deeper blue-green of the
+same hues, because the fill colours do not show as a one-pixel line on their own background.
+
 **Layout.** Layout controls for the active tab are in the row under the first. Run status is along
 the bottom, with the optimiser's progress while a test is running
 ([`qt_main_window.py:714`](flow_controller/ui/qt_main_window.py#L714)). **Controls**, **Sequence** and **Plot controls**
@@ -240,7 +263,7 @@ With a divider focused, the arrow keys resize by 10 pixels, or 50 with Shift
 reopens the panel. **Reset layout** restores the default columns.
 
 On the **Operation** tab, a cards column too narrow for a full controller row shows each
-temperature under its pressure ([`qt_operation_tab.py:1749`](flow_controller/ui/qt_operation_tab.py#L1749)). A column
+temperature under its pressure ([`qt_operation_tab.py:1765`](flow_controller/ui/qt_operation_tab.py#L1765)). A column
 narrower than that scrolls sideways. Folding **Controls** gives the cards the full width.
 
 **Start and stop buttons.** Logging, camera live view, video, bulb exposures and the temporary MEXA
@@ -300,7 +323,7 @@ stops are at the foot of the sidebar and act at once, with no confirmation.
 
 | Control | Action | Code |
 | --- | --- | --- |
-| **Set all flows** | show every set-point field beside the set point its controller reports, then queue them all on **Send** | [`qt_operation_tab.py:789`](flow_controller/ui/qt_operation_tab.py#L789) |
+| **Set all flows** | show every set-point field beside the set point its controller reports, then queue them all on **Send** | [`qt_operation_tab.py:791`](flow_controller/ui/qt_operation_tab.py#L791) |
 | **Zero fuel** | zero every assigned controller whose gas name, trimmed and ignoring case, is not `Air` | [`safety.py:30`](flow_controller/domain/safety.py#L30) |
 | **Zero all** | zero every assigned controller | |
 
@@ -314,16 +337,16 @@ matching, **Set all flows** sends nothing and says so.
 |x-s| > 0.0005\ \mathrm{SLPM}
 ```
 
-Code: [`qt_widgets.py:972`](flow_controller/ui/qt_widgets.py#L972).
+Code: [`qt_widgets.py:989`](flow_controller/ui/qt_widgets.py#L989).
 
 <!-- code: flow_controller/ui/qt_widgets.py:965-970 -->
 ```python
-it is something the operator typed that has gone nowhere.
-"""
-if not self._touched:
-    return False
-typed = self.typed_setpoint()
-if typed is None or self._held is None:
+
+def typed_setpoint(self):
+    """The number in the field, or ``None`` when it is not a number."""
+    try:
+        return float(self.entry.text())
+    except ValueError:
 ```
 
 **Zero commands.** A zero outranks every other command for its units.
@@ -455,7 +478,7 @@ A smooth transition has zero slope at both keyframes and cannot overshoot either
 without moving the rig. The play button beside it loads it and runs it once. While it runs, its
 row shows the elapsed time and the button stops it. Point at a row for the pencil, which renames
 the file, and the bin, which deletes it after confirmation
-([`qt_sidebar.py:103`](flow_controller/ui/qt_sidebar.py#L103)). Right-clicking the row offers the same
+([`qt_sidebar.py:105`](flow_controller/ui/qt_sidebar.py#L105)). Right-clicking the row offers the same
 actions. Neither is available on the row that is running. Replay uses
 the current assignment, so a role recorded on controller `A`
 can run on controller `D`, and it is refused when a required role is missing.
@@ -2008,7 +2031,7 @@ The plan and the readout settings are fixed when the campaign is created and che
 
 | Key | Symbol | Default | Allowed |
 | --- | --- | --- | --- |
-| `planned_tests` | $N$ | $10d$ in the dialog ([`qt_optimiser.py:495`](flow_controller/ui/qt_optimiser.py#L495)); null (open-ended) in `default_plan` | null, or $n_{init}$ to 500 and at least $n_{min}$ |
+| `planned_tests` | $N$ | $10d$ in the dialog ([`qt_optimiser.py:549`](flow_controller/ui/qt_optimiser.py#L549)); null (open-ended) in `default_plan` | null, or $n_{init}$ to 500 and at least $n_{min}$ |
 | `min_tests` | $n_{min}$ | $\max(5d,n_{init})$ ([`convergence.py:42`](flow_controller/domain/convergence.py#L42)) | $n_{init}$ to 500 |
 | `min_improvement_ppm` | $\Delta_{min}$ | 1 ppm | above 0, at most 5000 ppm |
 | `consecutive` | $m$ | 3 ([`convergence.py:28`](flow_controller/domain/convergence.py#L28)) | 1 to 20 |
@@ -2155,7 +2178,7 @@ Orchestration, meaning the worker threads, the live session and the LabVIEW trig
 | Analyser response test | `domain/analyser_response.py` | [`analyser_response.py:173`](flow_controller/domain/analyser_response.py#L173) | [4.7](#47-no-response-time-and-window-timing) |
 | Campaign file | `core/optimisation.py` | [`optimisation.py:127`](flow_controller/core/optimisation.py#L127) | none |
 | Controller | `core/optimiser_controller.py` | [`optimiser_controller.py:84`](flow_controller/core/optimiser_controller.py#L84) | none |
-| Window (UI) | `ui/qt_optimiser.py` | [`qt_optimiser.py:849`](flow_controller/ui/qt_optimiser.py#L849) | none |
+| Window (UI) | `ui/qt_optimiser.py` | [`qt_optimiser.py:903`](flow_controller/ui/qt_optimiser.py#L903) | none |
 
 ### 5.2 Campaign set-up and the campaign file
 
@@ -2165,7 +2188,7 @@ Stage 1, and Stage 2 air. Stage 2 fuel lines are needed when a fixed or proposed
 must read zero during a measurement
 ([`optimiser_controller.py:283`](flow_controller/core/optimiser_controller.py#L283)).
 
-**New experiment** ([`qt_optimiser.py:467`](flow_controller/ui/qt_optimiser.py#L467)) collects the
+**New experiment** ([`qt_optimiser.py:521`](flow_controller/ui/qt_optimiser.py#L521)) collects the
 following. The bound fields start blank.
 
 1. The nominal or fixed thermal input and Stage 1 fuel split, and lower and upper bounds for H2
@@ -2180,7 +2203,7 @@ following. The bound fields start blank.
    [`bayesian.py:105`](flow_controller/domain/bayesian.py#L105) and
    [`bayesian.py:116`](flow_controller/domain/bayesian.py#L116).
 4. The reporting O2 reference, 15 % by default. The default is not a regulatory claim.
-   **Use current O₂** ([`qt_optimiser.py:714`](flow_controller/ui/qt_optimiser.py#L714)) copies one
+   **Use current O₂** ([`qt_optimiser.py:768`](flow_controller/ui/qt_optimiser.py#L768)) copies one
    fresh, validated, uncorrected dry MEXA reading and needs receiver logging switched on. It does
    not average or follow later readings.
 5. The minimum averaging window, 30 s by default and 5 to 3600 s.
@@ -2269,18 +2292,58 @@ integrations ([`optimiser_controller.py:500`](flow_controller/core/optimiser_con
 ### 5.4 One test, step by step
 
 **The page.** The tab is the record of the campaign
-([`qt_optimiser.py:849`](flow_controller/ui/qt_optimiser.py#L849)).
+([`qt_optimiser.py:903`](flow_controller/ui/qt_optimiser.py#L903)).
 
 | Part | Contents | Code |
 | --- | --- | --- |
 | Top row | the campaign file and its fixed settings, with **New experiment**, **Open…** and **Import earlier tests…** | |
-| Lane | what the campaign minimises and its plan line, then one entry per test, oldest first. An entry shows the operating point, the target flows, the saved window and the corrected NO. The mark beside it is a tick for a completed test, a filled tick for the lowest NO so far and a dash for an invalid test. | [`qt_optimiser.py:1174`](flow_controller/ui/qt_optimiser.py#L1174) |
-| Test in hand | the last entry: the measurement window, the pressure record and the result fields of the pending test. It is absent when no test is pending. | [`qt_optimiser.py:1015`](flow_controller/ui/qt_optimiser.py#L1015) |
-| Bar under the lane | the pending test, the three ticks of step 4, **Extend plan**, **Load target fields**, **Start window** and **Suggest next test**. The button for the next step is drawn in the accent colour. | [`qt_optimiser.py:1113`](flow_controller/ui/qt_optimiser.py#L1113) |
-| Beside the lane | **History**, **Operating-space maps** and **NO response time**. Drag the divider to give them more width. | |
+| Lane | what the campaign minimises and its plan line, then one entry per test, oldest first. An entry shows the operating point, the target flows, the saved window and the corrected NO. The mark beside it is a tick for a completed test, a filled tick for the lowest NO so far and a dash for an invalid test. | [`qt_optimiser.py:1234`](flow_controller/ui/qt_optimiser.py#L1234) |
+| Test in hand | the last entry: the measurement window, the pressure record and the result fields of the pending test. It is absent when no test is pending. | [`qt_optimiser.py:1074`](flow_controller/ui/qt_optimiser.py#L1074) |
+| Bar under the lane | the pending test, the three ticks of step 4, **Extend plan**, **Load target fields**, **Start window** and **Suggest next test**. The button for the next step is drawn in the accent colour. | [`qt_optimiser.py:1172`](flow_controller/ui/qt_optimiser.py#L1172) |
+| Beside the lane | **Model**, **History**, **Maps** and **Response time**. Drag the divider to give them more width. | [`qt_optimiser.py:1381`](flow_controller/ui/qt_optimiser.py#L1381) |
 
 The lane scrolls to a new test when one is suggested. An entry is drawn once and kept until its
-test changes ([`qt_optimiser.py:1245`](flow_controller/ui/qt_optimiser.py#L1245)).
+test changes ([`qt_optimiser.py:1305`](flow_controller/ui/qt_optimiser.py#L1305)).
+
+**Model.** The tab draws the NO model of [Section 4.9](#49-gaussian-process-model) along one
+search variable, chosen beside the chart. The other variables are fixed at the suggested test, or
+at the measured point of the lowest test when none is suggested
+([`qt_optimiser.py:1496`](flow_controller/ui/qt_optimiser.py#L1496)). The model is fitted again
+after every saved result, from the second completed test on, in a background thread and only
+while the chart is showing ([`qt_optimiser.py:1527`](flow_controller/ui/qt_optimiser.py#L1527)).
+Unlike the maps it does not wait for the initial design
+([`response_maps.py:117`](flow_controller/domain/response_maps.py#L117)). Until the initial design
+is complete the search is space-filling ([Section 4.8](#48-initial-space-filling-design)) and does
+not use this fit.
+
+```math
+\begin{aligned}
+m(x) &= \bar y+s_y\mu(u)
+\\ \mathrm{darker\ band} &= m(x)\pm 2 s_y\sigma(u)
+\\ \mathrm{paler\ band} &= m(x)\pm 2 s_y\sqrt{\sigma^2(u)+\sigma_w^2}
+\end{aligned}
+```
+
+Code: bands [`qt_optimiser.py:1565`](flow_controller/ui/qt_optimiser.py#L1565), fitted noise [`response_maps.py:153`](flow_controller/domain/response_maps.py#L153).
+
+<!-- code: flow_controller/ui/qt_optimiser.py:1565-1569 -->
+```python
+self._band_low.setData(x, mean - BAND_SIGMAS * sd)
+self._band_high.setData(x, mean + BAND_SIGMAS * sd)
+spread = BAND_SIGMAS * np.sqrt(sd ** 2 + result["noise_sd"] ** 2)
+self._wide_low.setData(x, mean - spread)
+self._wide_high.setData(x, mean + spread)
+```
+
+- $m(x)$: the line, the model's mean in ppm at the point $x$ on the slice; $u$ is $x$ normalised.
+- $s_y\sigma(u)$: latent SD in ppm, how well the mean is known there.
+- $s_y\sigma_w$: fitted test-to-test noise in ppm. The paler band is where one more test at $x$ is
+  expected to read.
+
+The points are every completed test, the green one the lowest. A test away from the slice need not
+lie on the line. The dashed line is the suggested test. **Lowest NO against tests**, below it,
+plots each test and the lowest value measured up to it
+([`qt_optimiser.py:2298`](flow_controller/ui/qt_optimiser.py#L2298)).
 
 1. **Suggest.** Click **Suggest next test**.
    [`optimiser_controller.py:214`](flow_controller/core/optimiser_controller.py#L214) refuses while a
@@ -2402,7 +2465,7 @@ correlated.
 ### 5.5 NO response-time test
 
 The quantities and acceptance criteria are in [Section 4.7](#47-no-response-time-and-window-timing). The
-**NO response time** tab is built in [`qt_optimiser.py:1631`](flow_controller/ui/qt_optimiser.py#L1631).
+**Response time** tab is built in [`qt_optimiser.py:1891`](flow_controller/ui/qt_optimiser.py#L1891).
 The operator steps are as follows.
 
 1. Settle a live condition and press **Store live as A**
@@ -2454,15 +2517,15 @@ mode, connection, ceiling or ramp policy, discards the run
 
 ### 5.6 Maps tab
 
-**Operating-space maps** is available for every campaign. **Refresh maps** is enabled when a campaign is
+**Maps** is available for every campaign. **Refresh maps** is enabled when a campaign is
 open, at least `initial_points` tests are completed and no calculation or controller job is running
-([`qt_optimiser.py:1595`](flow_controller/ui/qt_optimiser.py#L1595)).
+([`qt_optimiser.py:1853`](flow_controller/ui/qt_optimiser.py#L1853)).
 
 1. Choose the horizontal and vertical variables. Other variables stay at the selected completed test's
    measured value, or at the middle of their bounds.
 2. Choose the **Pressure response** (RMS, peak excursion or dominant spectral amplitude, RMS by default).
-3. Press **Refresh maps**. [`qt_optimiser.py:1466`](flow_controller/ui/qt_optimiser.py#L1466) starts a
-   [`qt_optimiser.py:417`](flow_controller/ui/qt_optimiser.py#L417) thread that calls
+3. Press **Refresh maps**. [`qt_optimiser.py:1723`](flow_controller/ui/qt_optimiser.py#L1723) starts a
+   [`qt_optimiser.py:422`](flow_controller/ui/qt_optimiser.py#L422) thread that calls
    `predict_maps` ([Section 4.12](#412-response-maps)) on a 20 × 20 slice. Infeasible cells are blank.
 4. **Show uncertainty (latent SD)** switches between predicted means and latent standard deviations.
 
@@ -2475,7 +2538,7 @@ which test is suggested and send no flow command.
 
 ### 5.7 Importing earlier tests
 
-**Import earlier tests…** ([`qt_optimiser.py:1708`](flow_controller/ui/qt_optimiser.py#L1708)) calls
+**Import earlier tests…** ([`qt_optimiser.py:1968`](flow_controller/ui/qt_optimiser.py#L1968)) calls
 [`optimiser_controller.py:175`](flow_controller/core/optimiser_controller.py#L175), which calls
 [`optimisation.py:531`](flow_controller/core/optimisation.py#L531) for each chosen `.fcbo.json` file. It
 is refused while a test is pending, and a campaign cannot import its own file. No flow command is sent. Only
@@ -2570,7 +2633,7 @@ Text that begins with `=`, `+`, `-` or `@` is prefixed with an apostrophe
 | Optimiser campaigns | wherever the `.fcbo.json` file is saved | none | [Section 5.2](#52-campaign-set-up-and-the-campaign-file) |
 | Full scale, MAX FLOW and ramp settings per unit | `unit_prefs.json` beside the project | `FLOW_CONTROLLER_UNIT_PREFS` | [`unit_prefs.py:34`](flow_controller/core/unit_prefs.py#L34) |
 | Combustion inlet and refresh settings | `combustion_prefs.json` beside the project | `FLOW_CONTROLLER_COMBUSTION_PREFS` | [`combustion_prefs.py:31`](flow_controller/core/combustion_prefs.py#L31) |
-| UI theme | `ui_theme.json` beside the project | `FLOW_CONTROLLER_UI_CONFIG` | [`qt_config.py:203`](flow_controller/ui/qt_config.py#L203) |
+| UI theme | `ui_theme.json` beside the project | `FLOW_CONTROLLER_UI_CONFIG` | [`qt_config.py:222`](flow_controller/ui/qt_config.py#L222) |
 
 The JSON preference files are optional. A missing or malformed file falls back to safe defaults
 and does not stop the application from starting. The interface writes only `mode` to

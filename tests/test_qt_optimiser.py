@@ -1,5 +1,6 @@
 """Offscreen Qt tests with fake telemetry and no serial worker."""
 
+from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import os
@@ -12,6 +13,7 @@ import uuid
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+import numpy as np
 from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog
@@ -20,7 +22,8 @@ from flow_controller.core.session import FlowSession, MODE_STAGED
 from flow_controller.core.optimiser_controller import OptimiserController
 from flow_controller.domain.bayesian import SearchConfig
 from flow_controller.ui.qt_main_window import MainWindow
-from flow_controller.ui.qt_optimiser import ExperimentDialog, OptimiserPane
+from flow_controller.domain.response_maps import predict_slice
+from flow_controller.ui.qt_optimiser import ExperimentDialog, OptimiserPane, SLICE_POINTS
 from flow_controller.ui.qt_operation_tab import OperationTab
 from flow_controller.core.optimisation import Experiment
 from mexa_bridge.protocol import simulated_cycle
@@ -524,11 +527,83 @@ class QtOptimiserTests(unittest.TestCase):
         pane.refresh()
         self.assertIs(pane._entries[first][1], kept)
 
+    def test_the_model_view_draws_the_fit_and_its_band(self):
+        pane = OptimiserPane(self.controller)
+        self.addCleanup(pane.close)
+        self.assertEqual(pane.model_axis.count(), 3)
+        # A test is waiting and none is complete: there is nothing to fit.
+        self.assertIsNone(pane._model_request())
+        self.assertIn("second completed test", pane.model_note.text())
+
+        self.controller.start_window(True, True)
+        self.publish(2)
+        self.publish(5)
+        self.controller.finish_window()
+        self.controller.complete(100, 10, basis_confirmed=True)
+        experiment = self.controller.experiment
+        first = experiment.trials[0]
+        for number, (point, no) in enumerate((([.2, 1.4, .6], 30.0), ([.5, 1.1, .8], 140.0)),
+                                             start=2):
+            extra = deepcopy(first)
+            extra.update(id=uuid.uuid4().hex, number=number, point=point)
+            extra["window"]["observed_point"] = list(point)
+            extra["result"]["corrected_no"] = no
+            experiment.trials.append(extra)
+        self.controller.changed.emit()
+
+        config, trials, points, context = pane._model_request()
+        self.assertEqual(points.shape, (SLICE_POINTS, 3))
+        # Only the variable the view is drawn along moves; with no test
+        # waiting, the others stay at the lowest test's measured point.
+        self.assertEqual(float(points[0, 0]), .15)
+        self.assertEqual(float(points[-1, 0]), .65)
+        np.testing.assert_allclose(points[:, 1:], np.tile([1.4, .6], (SLICE_POINTS, 1)))
+        self.assertIn("test 2, the lowest so far", context["origin"])
+        self.assertIsNone(context["next"])
+        # The page is not showing, so no fit was started in the background.
+        self.assertIsNone(pane.model_worker)
+
+        result = predict_slice(config, trials, points)
+        pane._draw_model((result, context))
+        self.assertEqual(pane._model_drawn, context["signature"])
+        x, mean = pane._mean.getData()
+        self.assertEqual(len(x), SLICE_POINTS)
+        np.testing.assert_allclose(x, np.linspace(15, 65, SLICE_POINTS))
+        low, high = pane._band_low.getData()[1], pane._band_high.getData()[1]
+        wide_low, wide_high = pane._wide_low.getData()[1], pane._wide_high.getData()[1]
+        self.assertTrue(np.all(low <= mean) and np.all(mean <= high))
+        self.assertTrue(np.all(wide_low <= low) and np.all(high <= wide_high))
+        self.assertEqual(len(pane._tests.getData()[0]), 3)
+        np.testing.assert_allclose(pane._lowest.getData(), ([20.0], [30.0]))
+        self.assertFalse(pane._next.isVisible())
+        self.assertIn("standard deviations", pane.model_note.text())
+        # Three tests of a four-test initial design: the search is not using the fit yet.
+        self.assertIn("4 initial tests", pane.model_note.text())
+        # Lowest NO against tests: the running minimum as steps, and the tests.
+        steps, tests = pane.plot.listDataItems()
+        measured = first["result"]["corrected_no"]
+        np.testing.assert_allclose(steps.getData()[1], [measured, measured, 30, 30, 30, 30])
+        self.assertEqual(len(tests.getData()[0]), 3)
+
+        # Drawn along another variable, a fit that was asked for the first is dropped.
+        pane.model_axis.setCurrentIndex(1)
+        self.assertNotEqual(pane._model_request()[3]["signature"], context["signature"])
+        pane._model_drawn = None
+        pane._draw_model((result, context))
+        self.assertIsNone(pane._model_drawn)
+
+        # A suggested test fixes the other variables and is marked on the chart.
+        experiment.add_trial({"point": [.3, 1.25, .7], "method": "test"})
+        self.controller.changed.emit()
+        _config, _trials, points, context = pane._model_request()
+        self.assertEqual(context["next"], 1.25)
+        np.testing.assert_allclose(points[:, [0, 2]], np.tile([.3, .7], (SLICE_POINTS, 1)))
+
     def test_the_model_views_sit_beside_the_lane(self):
         pane = OptimiserPane(self.controller)
         self.addCleanup(pane.close)
         self.assertEqual([pane.tabs.tabText(i) for i in range(pane.tabs.count())],
-                         ["History", "Operating-space maps", "NO response time"])
+                         ["Model", "History", "Maps", "Response time"])
         self.assertIs(pane.splitter.widget(1), pane.tabs.parentWidget())
         self.assertTrue(pane.splitter.widget(0).isAncestorOf(pane.lane_scroll))
         self.assertTrue(pane.splitter.widget(0).isAncestorOf(pane.ask_button))

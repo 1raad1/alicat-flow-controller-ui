@@ -38,6 +38,10 @@ HISTORY_PRESSURE_METRIC = "rms_pa"
 LANE_WIDTH = 780
 #: Width the model's views start at, beside the lane.
 MODEL_WIDTH = 440
+#: Points along the axis of the model view's slice.
+SLICE_POINTS = 61
+#: Half-width of the band drawn round the model's mean, in standard deviations.
+BAND_SIGMAS = 2
 MAP_VARIABLES = {"h2_fraction": ("H2 in fuel", "%", 100),
                  "phi_stage1": ("Stage-1 phi", "", 1),
                  "phi_overall": ("Overall phi", "", 1),
@@ -48,6 +52,7 @@ MAP_VARIABLES = {"h2_fraction": ("H2 in fuel", "%", 100),
 # disconnects its slots; keeping application ownership prevents a running
 # QThread being destroyed with the pane.
 _MAP_WORKERS = set()
+_SLICE_WORKERS = set()
 _TDMS_INSPECTORS = set()
 
 
@@ -443,6 +448,55 @@ class MappingWorker(_ApplicationWorker):
         return result, self.context
 
 
+class SliceWorker(_ApplicationWorker):
+    """Fit the model and predict along one axis, off the interface thread."""
+
+    _registry = _SLICE_WORKERS
+
+    def __init__(self, config, trials, points, context):
+        trials, points = deepcopy(trials), points.copy()
+        super().__init__()
+        self.config, self.trials = config, trials
+        self.points, self.context = points, context
+
+    def _compute(self):
+        from ..domain.response_maps import predict_slice
+        return predict_slice(self.config, self.trials, self.points), self.context
+
+
+def style_plot(plot, height=None):
+    """Draw a chart in the window's own colours.
+
+    The sheet under the chart shows through, the plotting area is a sunken
+    well like an entry field, and the axes take the muted text colour. The
+    mouse does not pan or zoom: these charts sit in a scrolling panel, where a
+    wheel turned over one should scroll the panel.
+    """
+    plot.setBackground(None)
+    plot.setStyleSheet("background: transparent; border: none;")
+    if height is not None:
+        plot.setFixedHeight(theme.scale(height))
+    item = plot.getPlotItem()
+    box = item.getViewBox()
+    box.setBackgroundColor(QColor(*theme.well(70)))
+    box.setBorder(pg.mkPen(QColor(*theme.veil(26))))
+    item.setMouseEnabled(False, False)
+    item.setMenuEnabled(False)
+    item.hideButtons()
+    item.showGrid(x=True, y=True, alpha=.12)
+    for side in ("left", "bottom"):
+        axis = item.getAxis(side)
+        axis.setPen(pg.mkPen(QColor(*theme.veil(40))))
+        axis.setTextPen(pg.mkPen(theme.TEXT_MUTED))
+        axis.setStyle(tickLength=-4)
+        axis.enableAutoSIPrefix(False)
+    return plot
+
+
+def axis_label(plot, side, text, unit=""):
+    plot.setLabel(side, f"{text} ({unit})" if unit else text, color=theme.TEXT_MUTED)
+
+
 def note(text):
     widget = QLabel(text)
     widget.setWordWrap(True)
@@ -814,7 +868,7 @@ class _TimelineItem(QWidget):
         if not self.last:
             painter.setPen(QPen(QColor(*theme.veil(34)), 1))
             painter.drawLine(QPointF(8.5, 24), QPointF(8.5, self.height()))
-        ok, accent, dim = QColor(theme.OK), QColor(theme.ACCENT), QColor(theme.TEXT_DIM)
+        ok, accent, dim = QColor(theme.OK), QColor(theme.ACCENT_LINE), QColor(theme.TEXT_DIM)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         if self.state == "best":
             painter.setPen(Qt.PenStyle.NoPen)
@@ -861,6 +915,9 @@ class OptimiserPane(QWidget):
         self.map_worker = None
         self._map_result = None
         self._map_signature = None
+        self.model_worker = None
+        self._model_drawn = None    # what the slice on screen was fitted from
+        self._model_asked = None    # what the running or last fit was asked for
         self._entries = {}          # trial id -> (what it was drawn from, its entry)
         self._lane_state = None     # what the lane last scrolled to the end for
         self._shown_pending = None
@@ -887,9 +944,11 @@ class OptimiserPane(QWidget):
         self.status.setMaximumWidth(theme.scale(LANE_WIDTH))
         column.addLayout(dock)
 
+        self._build_model()
         self._build_history()
         self._build_maps()
         self._build_response()
+        self.tabs.currentChanged.connect(lambda _index: self._refresh_model())
         panel = QWidget()
         panel.setMinimumWidth(theme.scale(340))
         side = QVBoxLayout(panel)
@@ -1146,6 +1205,7 @@ class OptimiserPane(QWidget):
         self.extend_count.setValue(5)
         self.extend_count.setAccessibleName("Tests to add to the plan")
         self.extend_count.setToolTip("Completed tests to add to the plan. Does not change any flow.")
+        self.extend_count.setFixedWidth(theme.scale(66))
         actions.addWidget(self.extend_count)
         self.extend_button = self._button(
             "Extend plan", lambda: self.controller.extend_plan(self.extend_count.value()), actions,
@@ -1315,39 +1375,237 @@ class OptimiserPane(QWidget):
         else:
             bar.setValue(bar.maximum())
 
+    def _section_label(self, text):
+        return label(text, color=theme.TEXT_BRIGHT, size=9, bold=True)
+
+    def _build_model(self):
+        """What the model has learned: its fit along one variable, and the
+        lowest NO against the number of tests."""
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        layout.setSpacing(8)
+        self.model_stats = QVBoxLayout()
+        self.model_stats.setContentsMargins(0, 0, 0, 0)
+        layout.addLayout(self.model_stats)
+        row = QHBoxLayout()
+        row.addWidget(self._section_label("Model of corrected NO"))
+        row.addStretch(1)
+        row.addWidget(label("along", color=theme.TEXT_DIM, size=8))
+        self.model_axis = QComboBox()
+        self.model_axis.setAccessibleName("Variable the model is drawn along")
+        self.model_axis.currentIndexChanged.connect(lambda _index: self._refresh_model())
+        row.addWidget(self.model_axis)
+        layout.addLayout(row)
+        self.model_plot = style_plot(pg.PlotWidget(), 220)
+        axis_label(self.model_plot, "left", "Corrected dry NO", "ppm")
+        line = QColor(theme.ACCENT_LINE)
+        wash = QColor(line)
+        wash.setAlpha(58)
+        # Two bands: the darker one is how well the mean is known, the paler
+        # one adds the fitted test-to-test noise, so it is where one more test
+        # at that point is expected to read.
+        faint = QColor(line)
+        faint.setAlpha(26)
+        # Curve items, not data items: a data item drawn without a pen keeps
+        # no path, and the fill between two of them is then empty.
+        unseen = pg.mkPen(QColor(0, 0, 0, 0))
+        self._band_low, self._band_high, self._wide_low, self._wide_high = (
+            pg.PlotCurveItem(pen=unseen) for _edge in range(4))
+        self._band = pg.FillBetweenItem(self._band_low, self._band_high, brush=pg.mkBrush(wash))
+        self._wide = pg.FillBetweenItem(self._wide_low, self._wide_high, brush=pg.mkBrush(faint))
+        for item in (self._wide_low, self._wide_high, self._wide):
+            self.model_plot.addItem(item)
+            item.setZValue(-30)
+        self._mean = pg.PlotDataItem(pen=pg.mkPen(line, width=2))
+        self._tests = pg.ScatterPlotItem(size=7, pen=pg.mkPen(None), brush=pg.mkBrush(theme.TEXT_BRIGHT))
+        self._lowest = pg.ScatterPlotItem(size=10, pen=pg.mkPen(None), brush=pg.mkBrush(theme.OK))
+        self._next = pg.InfiniteLine(angle=90, movable=False, pen=pg.mkPen(
+            theme.TEXT_MUTED, width=1, style=Qt.PenStyle.DashLine))
+        for item in (self._band_low, self._band_high, self._band, self._mean, self._next,
+                     self._tests, self._lowest):
+            self.model_plot.addItem(item)
+        for depth, item in enumerate((self._band_low, self._band_high, self._band, self._mean,
+                                      self._next, self._tests, self._lowest)):
+            item.setZValue(-20 + 5 * depth)
+        self._next.hide()
+        layout.addWidget(self.model_plot)
+        self.model_note = note("")
+        layout.addWidget(self.model_note)
+        layout.addWidget(divider())
+        layout.addWidget(self._section_label("Lowest NO against tests"))
+        self.plot = style_plot(pg.PlotWidget(), 170)
+        axis_label(self.plot, "left", "Corrected dry NO", "ppm")
+        axis_label(self.plot, "bottom", "Test number")
+        layout.addWidget(self.plot)
+        layout.addWidget(note("Points are the tests. The green line is the lowest value "
+                              "measured up to each test."))
+        layout.addStretch(1)
+        self._add_tab(page, "Model")
+
     def _build_history(self):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        layout.setSpacing(8)
         self.best_label = note("No completed tests.")
         layout.addWidget(self.best_label)
         self.history = QListWidget()
-        self.history.setFixedHeight(theme.scale(130))
+        self.history.setObjectName("CompactList")
+        self.history.setFixedHeight(theme.scale(190))
         self.history.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.history.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.history.currentItemChanged.connect(self._selection)
         layout.addWidget(self.history)
-        self.plot = pg.PlotWidget(background=theme.BG)
-        self.plot.setFixedHeight(theme.scale(180))
-        self.plot.setLabel("left", "Corrected dry NO", units="ppm")
-        self.plot.setLabel("bottom", "Test number")
-        self.plot.showGrid(x=True, y=True, alpha=.15)
-        layout.addWidget(self.plot)
-        self.outcome_plot = pg.PlotWidget(background=theme.BG)
-        self.outcome_plot.setFixedHeight(theme.scale(180))
-        self.outcome_plot.setLabel("bottom", "Corrected dry NO", units="ppm")
-        self.outcome_plot.setLabel("left", "Pressure RMS", units="Pa")
-        self.outcome_plot.setTitle("Observed outcomes")
-        self.outcome_plot.showGrid(x=True, y=True, alpha=.15)
-        self.outcome_plot.addLegend()
-        layout.addWidget(self.outcome_plot)
         line = QHBoxLayout()
         self.repeat_button = self._button("Repeat selected", self._repeat, line)
         self.export_button = self._button("Export CSV…", self._export, line)
         layout.addLayout(line)
         layout.addWidget(note("Lowest observed value is provisional. Repeat promising points and "
                               "reference conditions; this does not prove a global minimum."))
+        self.outcome_plot = style_plot(pg.PlotWidget(), 190)
+        self.outcome_plot.setLabel("bottom", "Corrected dry NO", units="ppm")
+        self.outcome_plot.setLabel("left", "Pressure RMS", units="Pa")
+        self.outcome_plot.setTitle("Observed outcomes", color=theme.TEXT_MUTED,
+                                   size=f"{theme.font_pt(9)}pt")
+        self.outcome_plot.addLegend()
+        layout.addWidget(self.outcome_plot)
         layout.addStretch(1)
         self._add_tab(page, "History")
+
+    # -- the model view --------------------------------------------------- #
+    def _model_request(self):
+        """What the slice is to be fitted from and drawn along, or ``None``
+        when there are too few tests to fit anything."""
+        from ..domain.response_maps import MIN_SLICE_TESTS
+        experiment = self.controller.experiment
+        if experiment is None:
+            return None
+        config = experiment.config
+        names = config.variable_names
+        name = self.model_axis.currentData()
+        completed = [t for t in experiment.trials if t["status"] == "completed"]
+        if len(completed) < MIN_SLICE_TESTS or name not in names:
+            return None
+        index = names.index(name)
+        bounds = np.asarray(config.bounds, dtype=float)
+        observed = [config.observed_vector(t["window"]) for t in completed]
+        lowest = min(range(len(completed)), key=lambda i: completed[i]["result"]["corrected_no"])
+        pending = experiment.pending
+        if pending:
+            fixed, origin = pending["point"], f"suggested test {pending['number']}"
+        else:
+            fixed = observed[lowest]
+            origin = f"test {completed[lowest]['number']}, the lowest so far"
+        fixed = np.clip(np.asarray(fixed, dtype=float), bounds[:, 0], bounds[:, 1])
+        x = np.linspace(bounds[index, 0], bounds[index, 1], SLICE_POINTS)
+        points = np.tile(fixed, (SLICE_POINTS, 1))
+        points[:, index] = x
+        signature = (str(experiment.path), name, pending["id"] if pending else None,
+                     tuple((t["id"], t["result"]["corrected_no"], t["result"].get("corrected_sem"))
+                           for t in completed))
+        context = {
+            "signature": signature, "name": name, "x": x, "fixed": fixed.tolist(),
+            "origin": origin, "names": names, "initial_points": config.initial_points,
+            "tests": [(vector[index], t["result"]["corrected_no"])
+                      for vector, t in zip(observed, completed)],
+            "lowest": lowest,
+            "next": float(pending["point"][index]) if pending else None,
+        }
+        return config, experiment.trials, points, context
+
+    def _clear_model(self, text):
+        self._model_drawn = None
+        for item in (self._band_low, self._band_high, self._wide_low, self._wide_high,
+                     self._mean):
+            item.setData(np.empty(0), np.empty(0))
+        self._tests.setData([], [])
+        self._lowest.setData([], [])
+        self._next.hide()
+        self.model_note.setText(text)
+
+    def _refresh_model(self):
+        """Fit the slice again when the tests it is drawn from have changed.
+
+        The fit runs in the background and only while the chart is showing,
+        so a campaign that is being run from another view costs nothing here.
+        """
+        request = self._model_request()
+        if request is None:
+            experiment = self.controller.experiment
+            self._clear_model("" if experiment is None else
+                              "The fit is drawn from the second completed test on.")
+            return
+        signature = request[3]["signature"]
+        if signature in (self._model_drawn, self._model_asked):
+            return
+        if not self.model_plot.isVisible() or self.model_worker is not None:
+            return      # shown or finished later, and asked again then
+        self._model_asked = signature
+        self.model_worker = SliceWorker(*request)
+        self.model_worker.succeeded.connect(self._draw_model)
+        self.model_worker.failed.connect(self._clear_model)
+        self.model_worker.finished.connect(self._model_finished)
+        self.model_worker.start()
+
+    def _model_finished(self):
+        self.model_worker = None
+        self._refresh_model()
+
+    def _draw_model(self, payload):
+        result, context = payload
+        current = self._model_request()
+        if current is None or current[3]["signature"] != context["signature"]:
+            return      # the campaign moved on while this was being fitted
+        self._model_drawn = context["signature"]
+        title, unit, factor = MAP_VARIABLES[context["name"]]
+        x = np.asarray(context["x"]) * factor
+        mean, sd = np.asarray(result["mean"]), np.asarray(result["sd"])
+        self._mean.setData(x, mean)
+        self._band_low.setData(x, mean - BAND_SIGMAS * sd)
+        self._band_high.setData(x, mean + BAND_SIGMAS * sd)
+        spread = BAND_SIGMAS * np.sqrt(sd ** 2 + result["noise_sd"] ** 2)
+        self._wide_low.setData(x, mean - spread)
+        self._wide_high.setData(x, mean + spread)
+        tests = context["tests"]
+        self._tests.setData([value * factor for value, _no in tests], [no for _value, no in tests])
+        value, no = tests[context["lowest"]]
+        self._lowest.setData([value * factor], [no])
+        if context["next"] is None:
+            self._next.hide()
+        else:
+            self._next.setValue(context["next"] * factor)
+            self._next.show()
+        axis_label(self.model_plot, "bottom", title, unit)
+        # Set rather than left to autorange, which counts the empty origin of
+        # the filled bands and draws every chart from zero.
+        low = min(float((mean - spread).min()), min(no for _value, no in tests))
+        high = max(float((mean + spread).max()), max(no for _value, no in tests))
+        margin = max(.06 * (high - low), .5)
+        self.model_plot.setXRange(float(x[0]), float(x[-1]), padding=.02)
+        self.model_plot.setYRange(low - margin, high + margin, padding=0)
+        others = []
+        for name, fixed in zip(context["names"], context["fixed"]):
+            if name != context["name"]:
+                other, other_unit, scale = MAP_VARIABLES[name]
+                others.append(f"{other} {fixed * scale:.4g} {other_unit}".strip())
+        text = (f"Line: the model's mean. Darker band: ±{BAND_SIGMAS} standard deviations of "
+                f"that mean. Paler band: the same with the fitted test-to-test noise of "
+                f"{result['noise_sd']:.3g} ppm added, where one more test is expected to read. "
+                f"Fitted from {result['tests']} tests.")
+        if others:
+            text += f"\nOther variables fixed at {context['origin']}: " + "; ".join(others) + "."
+        text += ("\nPoints are every completed test, the green one the lowest. Tests away "
+                 "from this slice need not lie on the line."
+                 + (" The dashed line is the suggested test." if context["next"] is not None else ""))
+        if result["tests"] < context["initial_points"]:
+            text += (f"\nThe search does not use this fit until the {context['initial_points']} "
+                     "initial tests are complete.")
+        self.model_note.setText(text)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(0, self._refresh_model)
 
     def _build_maps(self):
         page = QWidget()
@@ -1398,9 +1656,8 @@ class OptimiserPane(QWidget):
         # NO, up to two transducers, the larger of the two, and derived thermal input.
         for title, unit in (("Corrected dry NO", "ppm"), ("Pressure", "Pa"), ("Pressure", "Pa"),
                             ("Pressure", "Pa"), ("Thermal input", "kW")):
-            plot = pg.PlotWidget(background=theme.BG)
-            plot.setFixedHeight(theme.scale(240))
-            plot.setTitle(title)
+            plot = style_plot(pg.PlotWidget(), 240)
+            plot.setTitle(title, color=theme.TEXT_MUTED, size=f"{theme.font_pt(9)}pt")
             image = pg.ImageItem(axisOrder="row-major")
             plot.addItem(image)
             colours = pg.ColorBarItem(values=(0, 1), colorMap=pg.colormap.get("viridis"),
@@ -1412,7 +1669,7 @@ class OptimiserPane(QWidget):
             self.map_colours.append(colours)
         self.map_status = note("Complete the initial design to view operating-space slices.")
         layout.addWidget(self.map_status)
-        self._add_tab(page, "Operating-space maps")
+        self._add_tab(page, "Maps")
 
     def _map_axes_changed(self, *_args):
         if self.map_x.count() < 2:
@@ -1578,7 +1835,8 @@ class OptimiserPane(QWidget):
             plot.setLabel("left", yl, units=yu or None)
             title = f"{label} ({unit})"
             plot.setTitle(title + (" — calculated from the flow equations" if not modelled else
-                                   " — latent SD" if uncertainty else " — predicted mean"))
+                                   " — latent SD" if uncertainty else " — predicted mean"),
+                          color=theme.TEXT_MUTED, size=f"{theme.font_pt(9)}pt")
             plot.setRange(xRange=(x[0], x[-1]), yRange=(y[0], y[-1]), padding=0)
         for index, plot in enumerate(self.map_plots):
             plot.setVisible(index < len(descriptors))
@@ -1596,6 +1854,8 @@ class OptimiserPane(QWidget):
                                                and self.map_worker is None and not self.controller.busy))
 
     def closeEvent(self, event):
+        if self.model_worker is not None:
+            self.model_worker.requestInterruption()
         if self.map_worker is not None:
             self.map_worker.requestInterruption()
         super().closeEvent(event)
@@ -1650,7 +1910,7 @@ class OptimiserPane(QWidget):
             "delay. Transient readings remain in the receiver audit log but are excluded from the "
             "Bayesian NO/O2 mean."))
         layout.addStretch(1)
-        self._add_tab(page, "NO response time")
+        self._add_tab(page, "Response time")
 
     def _start_response(self):
         try:
@@ -2032,11 +2292,33 @@ class OptimiserPane(QWidget):
             best = min(completed, key=lambda t: t["result"]["corrected_no"])
             self.best_label.setText(f"Lowest observed: {best['result']['corrected_no']:.3f} ppm "
                                    f"at {experiment.config.reference_o2:g}% O2 · test {best['number']}")
-            self.plot.plot([t["number"] for t in completed], [t["result"]["corrected_no"] for t in completed],
-                           pen=None, symbol="o", symbolSize=7, symbolBrush=theme.TEXT_BRIGHT)
+            ordered = sorted(completed, key=lambda t: t["number"])
+            numbers = [t["number"] for t in ordered]
+            values = [t["result"]["corrected_no"] for t in ordered]
+            running = np.minimum.accumulate(values)
+            # The lowest so far holds until the test that beats it, so the line
+            # is drawn as steps and carried one test past the last.
+            steps_x = np.repeat(numbers + [numbers[-1] + 1], 2)[1:-1]
+            self.plot.plot(steps_x, np.repeat(running, 2), pen=pg.mkPen(theme.OK, width=2))
+            self.plot.plot(numbers, values, pen=None, symbol="o", symbolSize=7,
+                           symbolPen=None, symbolBrush=theme.TEXT_BRIGHT)
         else:
             self.best_label.setText("No completed tests.")
+        while self.model_stats.count():
+            self._discard(self.model_stats.takeAt(0).widget())
+        if experiment:
+            planned = experiment.planned_tests
+            stats = [("Lowest NO", f"{best['result']['corrected_no']:.1f} ppm" if completed else "—"),
+                     ("At test", f"{best['number']:02d}" if completed else "—"),
+                     ("Tests", f"{len(completed)}" + (f" of {planned}" if planned else ""))]
+            self.model_stats.addWidget(_value_grid(stats))
         names = experiment.config.variable_names if experiment else ()
+        if tuple(self.model_axis.itemData(i) for i in range(self.model_axis.count())) != names:
+            self.model_axis.blockSignals(True)
+            self.model_axis.clear()
+            for name in names:
+                self.model_axis.addItem(MAP_VARIABLES[name][0], name)
+            self.model_axis.blockSignals(False)
         if tuple(self.map_x.itemData(i) for i in range(self.map_x.count())) != names:
             for combo in (self.map_x, self.map_y):
                 combo.blockSignals(True)
@@ -2050,6 +2332,7 @@ class OptimiserPane(QWidget):
         self._update_map_controls()
         self._selection()
         self._refresh_lane(experiment, pending, window, capturing)
+        self._refresh_model()
 
 
 class OptimiserTab(QWidget):

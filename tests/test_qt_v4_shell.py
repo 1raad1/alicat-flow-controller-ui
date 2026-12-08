@@ -20,7 +20,8 @@ from PySide6.QtWidgets import (
 from flow_controller import APP_VERSION
 from flow_controller.core.sequence import Keyframe, Sequence, Track
 from flow_controller.core.session import (
-    FlowSession, MODE_STAGED, SEQ_IDLE, SEQ_RECORDING, SEQ_REPLAYING)
+    FlowSession, MODE_STAGED, MODE_STANDARD, SEQ_IDLE, SEQ_RECORDING,
+    SEQ_REPLAYING)
 from flow_controller.ui import qt_config, qt_theme as theme, qt_win_frame
 from flow_controller.ui.qt_main_window import MainWindow
 from flow_controller.ui.qt_operation_tab import SendReviewDialog
@@ -532,6 +533,114 @@ class ShellTests(unittest.TestCase):
         self.assertTrue(row.rename_button.isEnabled())
 
     # -- stops and send ---------------------------------------------------
+    def _side_groups(self):
+        return [widget.text()
+                for widget in self.window.sidebar.findChildren(QLabel)
+                if widget.objectName() == 'SideGroup'
+                and not widget.isHidden()]
+
+    def test_the_sidebar_has_a_row_per_controller_grouped_by_stage(self):
+        window = self.window
+        sidebar, tab = window.sidebar, window.operation_tab
+        groups = tab.card_groups()
+        self.assertGreater(len(groups), 1)
+        self.assertEqual(self._side_groups(),
+                         [title.upper() for title, _cards in groups])
+        self.assertEqual(list(sidebar.flow_rows()),
+                         [unit for _title, cards in groups
+                          for unit, _card in cards])
+        self.assertEqual(sorted(sidebar.flow_rows()), sorted(SELECTION))
+        self.assertFalse(sidebar._flows_box.isHidden())
+
+        # Standard mode has no stages: one plain list, as on the page.
+        self.session.set_operating_mode(MODE_STANDARD)
+        self.app.processEvents()
+        self.assertEqual(self._side_groups(), [])
+        self.assertEqual(sorted(sidebar.flow_rows()), sorted(SELECTION))
+
+        # The rows are there only while the controllers are connected.
+        self.session.controllers_connected = False
+        self.session.connection_changed.emit(False)
+        self.assertTrue(sidebar._flows_box.isHidden())
+        self.session.controllers_connected = True
+        self.session.connection_changed.emit(True)
+        self.assertFalse(sidebar._flows_box.isHidden())
+
+    def test_a_sidebar_row_reads_the_flow_and_sends_a_set_point(self):
+        window = self.window
+        tab = window.operation_tab
+        # On another page: the cards are not being repainted, the rows are.
+        window._tabs.setCurrentWidget(window.optimiser_tab)
+        samples = {unit: {'flow': 2.0, 'sp': 2.0, 'press': 14.7, 'temp': 21.0}
+                   for unit in SELECTION}
+        samples['A']['flow'] = 37.25
+        self.session._publish_pass(datetime.now(), samples, list(samples))
+        self.app.processEvents()
+        row, card = window.sidebar.flow_rows()['A'], tab._cards['A']
+        self.assertEqual(row.reading.text(), '37.25')
+        # Shaded against the span of the card's own bar, which has grown to
+        # hold this reading although its page is not showing.
+        self.assertEqual(row._span, card.bar_scale())
+        self.assertGreater(row._span, 37.25)
+
+        # A number typed in the row is the card's number, and is unsent.
+        row.entry.setText('3.5')
+        row.entry.textEdited.emit('3.5')
+        self.assertEqual(card.entry.text(), '3.5')
+        self.assertTrue(card.has_unsent())
+        self.assertIn(theme.WARN, row.entry.styleSheet())
+        self.assertEqual(window._send_button.text().strip(),
+                         'Set all flows · 1')
+        # Typed on the card, it shows in the row.
+        card.entry.setText('4.25')
+        self.assertEqual(row.entry.text(), '4.25')
+
+        with patch.object(self.session, 'set_role_setpoint') as send:
+            row.entry.returnPressed.emit()
+        send.assert_called_once_with(tab._card_keys['A'], 4.25)
+        self.assertFalse(card.has_unsent())
+        self.assertEqual(row.entry.styleSheet(), '')
+        self.assertEqual(window._send_button.text().strip(), 'Set all flows')
+
+        # Something that is not a number goes nowhere and is marked.
+        row.entry.setText('abc')
+        row.entry.textEdited.emit('abc')
+        with patch.object(self.session, 'set_role_setpoint') as send:
+            row.entry.returnPressed.emit()
+        send.assert_not_called()
+        self.assertIn(theme.DANGER, row.entry.styleSheet())
+
+    def test_pure_red_is_kept_for_the_stops(self):
+        window = self.window
+        for mode, accent in (('dark', '#950101'), ('light', '#bbd5da')):
+            with self.subTest(mode=mode):
+                if theme.MODE != mode:
+                    with patch.object(window, '_run_is_live',
+                                      return_value=False):
+                        window._mode_button.click()
+                self.assertEqual(theme.MODE, mode)
+                self.assertEqual(theme.ACCENT, accent)
+                self.assertEqual(theme.STOP, '#ff0000')
+                sheet = theme.STYLESHEET
+                stop = sheet[sheet.index('#StopAll {'):]
+                stop = stop[:stop.index('}')]
+                self.assertIn('background-color: #ff0000', stop)
+                # Nothing else in the sheet is drawn in it.
+                self.assertEqual(
+                    sheet.count('#ff0000'),
+                    sheet[sheet.index('#StopAll {'):
+                          sheet.index('#StopAll:hover')].count('#ff0000'))
+                # The green of a tick and of a healthy reading is unchanged.
+                self.assertNotEqual(theme.OK, theme.ACCENT)
+
+    def test_spin_boxes_carry_the_sheets_own_arrows(self):
+        sheet = theme.STYLESHEET
+        rule = sheet[sheet.index('QSpinBox::up-arrow, QDoubleSpinBox::up-arrow'):]
+        rule = rule[:rule.index('}')]
+        self.assertIn('image: url("', rule)
+        path = Path(rule.split('url("')[1].split('")')[0])
+        self.assertTrue(path.is_file(), path)
+
     def test_the_stops_sit_in_the_sidebar_and_act_at_once(self):
         window = self.window
         stops = window._safety

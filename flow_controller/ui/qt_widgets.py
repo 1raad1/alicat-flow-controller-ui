@@ -914,6 +914,23 @@ class UnitCard(QFrame):
         self._paint_unsent()
         self.setpoint_requested.emit(self._unit, value)
 
+    def send_typed(self):
+        """Send the number in the field, as the card's own Set button does."""
+        self._emit_setpoint()
+
+    def note_held(self, setpoint):
+        """Record the set point the controller reports without redrawing.
+
+        The card is only repainted while its page is showing.  The sidebar
+        row for the same controller is always showing, and passes the figure
+        on so that "not sent" is judged against what the controller holds now.
+        """
+        if setpoint is None:
+            return
+        self._held = float(setpoint)
+        if self._touched:
+            self._paint_unsent()
+
     # -- a row that is too wide for its column --------------------------
     def can_stack(self):
         """Whether this card is the single wide row that can be narrowed."""
