@@ -109,11 +109,13 @@ DEFAULTS = {
         'phi_stage': '#fb923c',
         'phi_global': '#34d399',
 
+        # The user's gas palette.  Its white is left out: it is the colour
+        # of the text here and cannot be seen on the light window.
         'gas': {
-            'NH3': '#a78bfa',
-            'H2': '#22d3ee',
-            'Air': '#f2a93b',
-            'CH4': '#f472b6',
+            'NH3': '#588b8b',
+            'H2': '#ffd5c2',
+            'Air': '#f28f3b',
+            'CH4': '#c8553d',
         },
     },
     'glass': {
@@ -193,11 +195,13 @@ DEFAULTS = {
             'phi_stage': '#c2570c',
             'phi_global': '#0f8f63',
 
+            # The same four hues.  The peach and the orange are deepened,
+            # since a gas name is text and those two do not read on white.
             'gas': {
-                'NH3': '#7446d8',
-                'H2': '#0787a6',
-                'Air': '#b56d08',
-                'CH4': '#cf2f86',
+                'NH3': '#447575',
+                'H2': '#bd7f63',
+                'Air': '#c9670f',
+                'CH4': '#c8553d',
             },
         },
         'glass': {
