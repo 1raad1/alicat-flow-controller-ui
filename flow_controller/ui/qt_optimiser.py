@@ -808,10 +808,10 @@ class OptimiserPane(Card):
                               "Switch off the pilot using your established procedure."))
         self.pilot = QCheckBox("Pilot is off throughout this measurement")
         self.settled = QCheckBox(
-            "Burner and flows are settled; analyser is settled or a calibrated delay is available")
+            "Burner and flows are settled; analyser is settled\nor a calibrated delay is available")
         layout.addWidget(self.pilot)
         layout.addWidget(self.settled)
-        self.live = QCheckBox("Capture NO/O2 automatically from the MEXA network link")
+        self.live = QCheckBox("Capture NO/O2 automatically\nfrom the MEXA network link")
         self.live.setChecked(self.controller.live_mode)
         self.live.toggled.connect(lambda checked: setattr(self.controller, "live_mode", checked))
         layout.addWidget(self.live)

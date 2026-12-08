@@ -1,7 +1,9 @@
 """Main window and Qt entry point.
 
-The window mounts the application tabs and owns controls and status indicators
-that must remain available across tabs. Session signals supply their state.
+The window has no title bar.  A sidebar runs down the left edge -- saved
+sequences, a camera view, the links, the stops -- and the first row of the
+rest carries the tabs, the run controls and the window's own three buttons.
+Session signals supply the state; nothing here owns any of it.
 """
 
 from __future__ import annotations
@@ -9,16 +11,21 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, Qt, QTimer
-from PySide6.QtGui import QFontDatabase
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import (
+    QColor, QGuiApplication, QIcon, QPainter, QPainterPath, QPen,
+)
 from PySide6.QtWidgets import (
-    QApplication, QGridLayout, QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPushButton,
-    QSizePolicy, QStackedWidget, QTabBar, QTabWidget, QVBoxLayout, QWidget,
+    QAbstractButton, QApplication, QHBoxLayout, QLabel, QLineEdit,
+    QMainWindow, QMessageBox, QPushButton, QSizePolicy, QSplitter,
+    QSplitterHandle, QStackedWidget, QTabBar, QTabWidget, QVBoxLayout,
+    QWidget,
 )
 
 from .. import APP_VERSION
 from ..core.optimiser_controller import OptimiserController
 from ..core.session import FlowSession, SEQ_IDLE, SEQ_RECORDING, SEQ_REPLAYING
+from . import qt_icons
 from . import qt_theme as theme
 from .qt_connection_tab import ConnectionTab
 from .qt_logging_tab import LoggingTab
@@ -28,6 +35,7 @@ from ..core.camera import DirectCamera
 from ..core.recording_photo import RecordingPhoto
 from .qt_camera import CameraTab
 from .qt_settings import SettingsDialog
+from .qt_sidebar import DEFAULT_WIDTH as SIDEBAR_WIDTH, Sidebar, hairline
 from .qt_widgets import GlassBackdrop, GlassBar, StatusDot, label
 from . import qt_win_frame
 
@@ -46,183 +54,89 @@ STATUS_FIELDS = (
 SEQ_WORDS = {SEQ_IDLE: 'idle', SEQ_RECORDING: 'RECORDING',
              SEQ_REPLAYING: 'REPLAYING'}
 
-#: Width of the resize border that replaces the native frame.
-RESIZE_MARGIN = 5
+#: Height of the first row, and so of the sidebar's brand row beside it.
+ROW_HEIGHT = 48
 
-#: Resize cursor for each edge and corner.
-_EDGE_CURSORS = {
-    Qt.Edge.LeftEdge: Qt.CursorShape.SizeHorCursor,
-    Qt.Edge.RightEdge: Qt.CursorShape.SizeHorCursor,
-    Qt.Edge.TopEdge: Qt.CursorShape.SizeVerCursor,
-    Qt.Edge.BottomEdge: Qt.CursorShape.SizeVerCursor,
-    Qt.Edge.TopEdge | Qt.Edge.LeftEdge: Qt.CursorShape.SizeFDiagCursor,
-    Qt.Edge.BottomEdge | Qt.Edge.RightEdge: Qt.CursorShape.SizeFDiagCursor,
-    Qt.Edge.TopEdge | Qt.Edge.RightEdge: Qt.CursorShape.SizeBDiagCursor,
-    Qt.Edge.BottomEdge | Qt.Edge.LeftEdge: Qt.CursorShape.SizeBDiagCursor,
-}
+#: Width of each window button -- the width Windows gives its own.
+WINDOW_BUTTON_WIDTH = 46
+
+#: Icon and short label for each page, in tab order.  The tab widget keeps
+#: the full names; these are what there is room for in the first row.
+NAV = (('plug', 'Connection'), ('gauge', 'Operation'), ('chart', 'Graphs'),
+       ('flask', 'MEXA'), ('camera', 'Camera'))
 
 
-#: Preferred Windows chrome fonts and plain-text fallback glyphs.
-_ICON_FONTS = ('Segoe Fluent Icons', 'Segoe MDL2 Assets')
-GLYPHS = {
-    'settings': ('', '⚙'),
-    'minimise': ('', '–'),
-    'maximise': ('', '□'),
-    'restore': ('', '❐'),
-    'close': ('', '✕'),
-}
+class WindowButton(QAbstractButton):
+    """Minimise, maximise / restore or close, drawn the way Windows draws them.
 
-#: Fixed size of each title-bar control.
-CHROME_BUTTON = (34, 26)
-
-_icon_family = None
-
-
-def icon_family():
-    """Return the installed icon font, cached after QApplication starts."""
-    global _icon_family
-    if _icon_family is None:
-        installed = set(QFontDatabase.families())
-        _icon_family = next((f for f in _ICON_FONTS if f in installed), '')
-    return _icon_family
-
-
-def glyph(name):
-    """The character for a chrome control, in whichever font is available."""
-    icon, plain = GLYPHS[name]
-    return icon if icon_family() else plain
-
-
-def chrome_style():
-    """Return chrome rules after selecting an icon font at runtime.
-
-    The theme stylesheet sets widget fonts, so the chrome font must also be
-    applied through a stylesheet rule.
-    """
-    family = icon_family()
-    face = f"font-family: '{family}'; " if family else ''
-    size = theme.font_pt(8 if family else 11)
-    return f"""
-#IconButton, #WinButton, #WinClose {{ {face}font-size: {size}pt; }}
-"""
-
-
-class WindowFrame(QWidget):
-    """Resize border for the frameless window.
-
-    Edge drags are passed to the window manager. The border is hidden while
-    the window is maximised.
+    Painted rather than styled so the marks are one crisp pixel wide at any
+    display scaling, which a glyph from an icon font is not.  Close turns red
+    under the pointer, as it does on every other window.
     """
 
-    def __init__(self, content, parent=None):
+    TIPS = {'minimise': 'Minimise', 'maximise': 'Maximise',
+            'restore': 'Restore down', 'close': 'Close'}
+
+    def __init__(self, kind, slot, parent=None):
         super().__init__(parent)
-        # Mouse tracking updates the resize cursor before a drag begins.
-        self.setMouseTracking(True)
-        box = QVBoxLayout(self)
-        box.setContentsMargins(*(RESIZE_MARGIN,) * 4)
-        box.setSpacing(0)
-        box.addWidget(content)
-        self._box = box
+        self._kind = kind
+        self._top = 0
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.setToolTip(self.TIPS[kind])
+        self.clicked.connect(slot)
+        self.pad(0)
 
-    def set_inset(self, inset):
-        """Show or hide the drag strip, following the window state."""
-        margin = RESIZE_MARGIN if inset else 0
-        self._box.setContentsMargins(*(margin,) * 4)
+    def kind(self):
+        return self._kind
 
-    def _edge_at(self, point):
-        """The edge flags under ``point``, or ``None`` away from the strip."""
-        if self._box.contentsMargins().left() == 0:
-            return None
-        flags = None
-        if point.x() < RESIZE_MARGIN:
-            flags = Qt.Edge.LeftEdge
-        elif point.x() >= self.width() - RESIZE_MARGIN:
-            flags = Qt.Edge.RightEdge
-        if point.y() < RESIZE_MARGIN:
-            flags = Qt.Edge.TopEdge if flags is None else flags | Qt.Edge.TopEdge
-        elif point.y() >= self.height() - RESIZE_MARGIN:
-            flags = (Qt.Edge.BottomEdge if flags is None
-                     else flags | Qt.Edge.BottomEdge)
-        return flags
+    def set_kind(self, kind):
+        if kind != self._kind:
+            self._kind = kind
+            self.setToolTip(self.TIPS[kind])
+            self.update()
 
-    def mouseMoveEvent(self, event):
-        edge = self._edge_at(event.position().toPoint())
-        self.setCursor(_EDGE_CURSORS.get(edge, Qt.CursorShape.ArrowCursor))
-        super().mouseMoveEvent(event)
+    def pad(self, top, right=0):
+        """Grow over the strip a maximised window hangs off the screen.
 
-    def leaveEvent(self, event):
-        self.unsetCursor()
-        super().leaveEvent(event)
+        The mark stays where it was; the button reaches the very corner, so
+        throwing the pointer into the corner of the screen still closes.
+        """
+        self._top = top
+        self.setFixedSize(theme.scale(WINDOW_BUTTON_WIDTH) + right,
+                          theme.scale(ROW_HEIGHT) + top)
 
-    def mousePressEvent(self, event):
-        edge = self._edge_at(event.position().toPoint())
-        handle = self.window().windowHandle()
-        if edge is None or handle is None:
-            super().mousePressEvent(event)
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        hot = self.underMouse() and self.isEnabled()
+        closing = self._kind == 'close'
+        if hot and closing:
+            painter.fillRect(self.rect(), QColor(
+                '#a52619' if self.isDown() else '#c42b1c'))
+        elif hot:
+            painter.fillRect(self.rect(), QColor(
+                255, 255, 255, 18 if self.isDown() else 26))
+        painter.setPen(QPen(QColor('#ffffff') if hot
+                            else QColor(theme.TEXT_BRIGHT), 1))
+        x = theme.scale(WINDOW_BUTTON_WIDTH) // 2 - 5 + 0.5
+        y = self._top + theme.scale(ROW_HEIGHT) // 2 - 5 + 0.5
+        if self._kind == 'minimise':
+            painter.drawLine(QPointF(x, y + 5), QPointF(x + 10, y + 5))
             return
-        handle.startSystemResize(edge)
-
-
-class TitleBar(GlassBar):
-    """Title bar for moving, maximising and restoring the frameless window.
-
-    The window manager handles normal moves. Dragging a maximised window first
-    restores it beneath the pointer, then starts a system move.
-    """
-
-    def __init__(self, window, parent=None):
-        # A separate divider avoids gaps under translucent child controls.
-        super().__init__(None, parent)
-        self._window = window
-        self._pressed_at = None
-
-    def mousePressEvent(self, event):
-        handle = self._window.windowHandle()
-        if event.button() != Qt.MouseButton.LeftButton or handle is None:
-            super().mousePressEvent(event)
-            return
-        if self._window.isMaximized():
-            self._pressed_at = event.globalPosition().toPoint()
-            return
-        handle.startSystemMove()
-
-    def mouseMoveEvent(self, event):
-        start = self._pressed_at
-        if start is None:
-            super().mouseMoveEvent(event)
-            return
-        cursor = event.globalPosition().toPoint()
-        # Use Qt's drag threshold to distinguish a click from a restore drag.
-        if (cursor - start).manhattanLength() < QApplication.startDragDistance():
-            return
-        self._pressed_at = None
-        self._restore_under(cursor)
-
-    def mouseReleaseEvent(self, event):
-        self._pressed_at = None
-        super().mouseReleaseEvent(event)
-
-    def _restore_under(self, cursor):
-        """Restore while preserving the pointer's relative title-bar position."""
-        window = self._window
-        held = window.frameGeometry()
-        across = ((cursor.x() - held.x()) / held.width()) if held.width() else 0.5
-        down = cursor.y() - held.y()
-
-        window.showNormal()
-        restored = window.frameGeometry()
-        window.move(cursor.x() - round(restored.width() * across),
-                    cursor.y() - min(down, self.height()))
-
-        handle = window.windowHandle()
-        if handle is not None:
-            handle.startSystemMove()
-
-    def mouseDoubleClickEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._window.toggle_maximised()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self._kind == 'maximise':
+            painter.drawRoundedRect(QRectF(x, y, 10, 10), 1.5, 1.5)
+        elif self._kind == 'restore':
+            painter.drawRoundedRect(QRectF(x, y + 2, 8, 8), 1.5, 1.5)
+            back = QPainterPath()
+            back.moveTo(x + 2.5, y)
+            back.lineTo(x + 8, y)
+            back.quadTo(x + 10, y, x + 10, y + 2)
+            back.lineTo(x + 10, y + 7.5)
+            painter.drawPath(back)
         else:
-            super().mouseDoubleClickEvent(event)
+            painter.drawLine(QPointF(x, y), QPointF(x + 10, y + 10))
+            painter.drawLine(QPointF(x + 10, y), QPointF(x, y + 10))
 
 
 class MainWindow(QMainWindow):
@@ -231,19 +145,42 @@ class MainWindow(QMainWindow):
     def __init__(self, session=None, parent=None):
         super().__init__(parent)
         self.session = session if session is not None else FlowSession(self)
+        # Whether the window can be frosted depends on the platform, which is
+        # only known once an application exists -- so the theme, built at
+        # import, is asked again here.
+        theme.apply()
         self.setWindowTitle(f'Alicat Flow Controller v{APP_VERSION}')
-        self.resize(theme.scale(1560), theme.scale(940))
-        # TitleBar and WindowFrame replace the native frame and follow the theme.
-        self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
+        self.setWindowIcon(QIcon(qt_icons.pixmap('flame', '#f5f5f5', 64,
+                                                 stroke=2)))
+        # Where Windows manages the window it has no title bar: the first row
+        # does that job, and qt_win_frame keeps snapping and resizing native.
+        # Anywhere else the window keeps the frame the platform gives it.
+        self._native = qt_win_frame.is_native()
+        if self._native:
+            self.setWindowFlags(Qt.WindowType.Window
+                                | Qt.WindowType.FramelessWindowHint
+                                | Qt.WindowType.WindowSystemMenuHint
+                                | Qt.WindowType.WindowMinMaxButtonsHint)
+            if qt_win_frame.can_frost():
+                # Has to be decided before the window exists and cannot be
+                # changed afterwards, so it is set whenever frosting is
+                # possible; the opaque look simply paints over it.
+                self.setAttribute(
+                    Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self._resize_to_screen()
 
         # Keep chrome state outside widgets because re-theming replaces them.
         self._status_text = dict(STATUS_FIELDS)
         self._link_kind = 'idle'
         self._link_text = 'not connected'
         self._message = ''
+        self._optimiser_text = ''
         self._settings = None
         self._theme_pending = False
         self._native_frame = False
+        self._inset = 0
+        self._sidebar_width = theme.scale(SIDEBAR_WIDTH)
+        self._sidebar_camera = False
         self._camera_close_pending = False
         # The campaign and fitting worker outlive widgets replaced by a theme
         # rebuild. No embedded agent, live-control authority or IPC server is
@@ -271,149 +208,232 @@ class MainWindow(QMainWindow):
             self.show_message(f'Appearance config ignored ({theme.CONFIG_ERROR}) '
                               '— using defaults.')
 
+    def _resize_to_screen(self):
+        """Open at the design size, or as much of it as the screen has."""
+        width, height = theme.scale(1560), theme.scale(940)
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        if screen is not None:
+            room = screen.availableGeometry()
+            width = min(width, room.width() - 48)
+            height = min(height, room.height() - 48)
+            self.resize(width, height)
+            self.move(room.x() + (room.width() - width) // 2,
+                      room.y() + (room.height() - height) // 2)
+        else:
+            self.resize(width, height)
+
     # ================================================================== #
     #  Construction                                                      #
     # ================================================================== #
     def _build_ui(self):
         """Rebuild the view from the current theme."""
-        self.setStyleSheet(theme.STYLESHEET + chrome_style())
+        self.setStyleSheet(theme.STYLESHEET)
         # Prevent session updates from painting widgets being replaced.
         self._status_labels = None
         self._status_bar = None
+        self._window_buttons = None
 
-        # Translucent children rely on this backdrop for the window colour.
-        root = GlassBackdrop()
-        layout = QVBoxLayout(root)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        layout.addWidget(self._build_title_bar())
-        title_divider = QWidget()
-        title_divider.setObjectName('TitleDivider')
-        title_divider.setFixedHeight(1)
-        layout.addWidget(title_divider)
+        # The one background everything sits on: left to the system's blur
+        # when the look is frosted, one plain colour when it is opaque.
+        root = GlassBackdrop(see_through=True)
+        self._root_layout = QVBoxLayout(root)
+        self._root_layout.setContentsMargins(0, 0, 0, 0)
+        self._root_layout.setSpacing(0)
+
+        main = QWidget()
+        column = QVBoxLayout(main)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        column.addWidget(self._build_title_bar())
+        column.addWidget(hairline())
         pages = self._build_tabs()
-        layout.addWidget(self._build_layout_bar())
-        layout.addWidget(pages, 1)
-        layout.addWidget(self._build_status_bar())
-        # setCentralWidget destroys the previous frame.
-        self._frame = WindowFrame(root)
-        self._frame.set_inset(not self.isMaximized())
-        self.setCentralWidget(self._frame)
+        column.addWidget(self._build_layout_bar())
+        column.addWidget(pages, 1)
+        column.addWidget(self._build_status_bar())
+
+        split = QSplitter(Qt.Orientation.Horizontal)
+        split.setObjectName('ShellSplit')
+        split.setHandleWidth(5)
+        split.setChildrenCollapsible(False)
+        split.addWidget(self._build_sidebar())
+        split.addWidget(main)
+        split.setStretchFactor(0, 0)
+        split.setStretchFactor(1, 1)
+        split.setSizes([self._sidebar_width,
+                        max(1, self.width() - self._sidebar_width)])
+        split.splitterMoved.connect(self._remember_sidebar)
+        self._split = split
+        self._root_layout.addWidget(split, 1)
+
+        self._window_buttons = self._build_window_buttons(root)
+        # setCentralWidget destroys the previous root and all it held.
+        self.setCentralWidget(root)
+        self._inset = -1
+        self._fit_frame()
 
         self._paint_link()
         self._paint_status()
+        self._paint_run_buttons()
 
     def _build_title_bar(self):
-        bar = TitleBar(self)
+        """The first row: tabs, the run controls, room for the window buttons."""
+        bar = GlassBar(None)
         self.title_bar = bar
         bar.setObjectName('TitleBar')
-        grid = QGridLayout(bar)
-        grid.setContentsMargins(theme.PAD_MD, theme.scale(3),
-                                theme.PAD_MD, theme.scale(3))
-        grid.setHorizontalSpacing(theme.PAD_SM)
-        left = QWidget()
-        row = QHBoxLayout(left)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(theme.PAD_SM)
+        bar.setFixedHeight(theme.scale(ROW_HEIGHT))
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(theme.PAD_MD, 0, 0, 0)
+        row.setSpacing(theme.PAD_SM - 2)
 
-        name = QLabel('Alicat Flow Controller')
-        name.setObjectName('TitleName')
-        row.addWidget(name)
-        version = QLabel(f'v{APP_VERSION}')
-        version.setObjectName('TitleSub')
-        row.addWidget(version)
-        row.addStretch(1)
         self._nav_tabs = QTabBar()
         self._nav_tabs.setObjectName('TitleTabs')
         self._nav_tabs.setDocumentMode(True)
         self._nav_tabs.setExpanding(False)
         self._nav_tabs.setDrawBase(False)
+        self._nav_tabs.setUsesScrollButtons(False)
+        self._nav_tabs.setIconSize(QSize(theme.scale(15), theme.scale(15)))
+        self._nav_tabs.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._nav_tabs.setAccessibleName('Application tabs')
-        right = QWidget()
-        row = QHBoxLayout(right)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(theme.PAD_SM)
+        row.addWidget(self._nav_tabs)
         row.addStretch(1)
-        settings = QPushButton(glyph('settings'))
+
+        self._log_button = QPushButton('Not logging')
+        self._log_button.setObjectName('LogButton')
+        self._log_button.setIconSize(QSize(theme.scale(13), theme.scale(13)))
+        self._log_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._log_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._log_button.clicked.connect(self._toggle_logging)
+        row.addWidget(self._log_button)
+
+        # Filled in by ``_build_sidebar``, which builds the three safety
+        # buttons together and hands the send button up to this row.
+        self._send_slot = QHBoxLayout()
+        self._send_slot.setContentsMargins(0, 0, 0, 0)
+        row.addLayout(self._send_slot)
+
+        settings = QPushButton()
         settings.setObjectName('IconButton')
-        settings.setFixedSize(*(theme.scale(n) for n in CHROME_BUTTON))
-        settings.setToolTip('Appearance settings')
+        settings.setIcon(qt_icons.icon('settings', theme.TEXT_BRIGHT, 15))
+        settings.setIconSize(QSize(theme.scale(15), theme.scale(15)))
+        settings.setFixedSize(theme.scale(30), theme.scale(28))
+        settings.setToolTip('Settings')
         settings.setCursor(Qt.CursorShape.PointingHandCursor)
+        settings.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         settings.clicked.connect(self._open_settings)
         row.addWidget(settings)
-
-        # Match the standard Windows caption-button order.
-        row.addSpacing(theme.PAD_SM)
-        row.addWidget(self._window_button('minimise', 'Minimise',
-                                          self.showMinimized))
-        self._max_btn = self._window_button('maximise', 'Maximise',
-                                            self.toggle_maximised)
-        row.addWidget(self._max_btn)
-        # Read current state because re-theming can occur while maximised.
-        self._paint_max_button()
-        close = self._window_button('close', 'Close', self.close)
-        close.setObjectName('WinClose')
-        row.addWidget(close)
-        grid.addWidget(left, 0, 0)
-        grid.addWidget(self._nav_tabs, 0, 1, Qt.AlignmentFlag.AlignCenter)
-        grid.addWidget(right, 0, 2)
-        # Equal side columns centre navigation on the window, independently
-        # of the different widths of the app name and caption controls.
-        side_width = max(left.minimumSizeHint().width(), right.minimumSizeHint().width())
-        for column in (0, 2):
-            grid.setColumnMinimumWidth(column, side_width)
-            grid.setColumnStretch(column, 1)
+        # The window buttons float above this row (see _build_window_buttons);
+        # this keeps the row's own controls out from under them.
+        row.addSpacing(theme.PAD_SM + (3 * theme.scale(WINDOW_BUTTON_WIDTH)
+                                       if self._native else theme.PAD_XS))
         return bar
 
-    def _window_button(self, name, tip, slot):
-        """One of the three controls at the end of the title bar."""
-        button = QPushButton(glyph(name))
-        button.setObjectName('WinButton')
-        button.setFixedSize(*(theme.scale(n) for n in CHROME_BUTTON))
-        button.setToolTip(tip)
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        button.clicked.connect(slot)
-        return button
+    def _build_window_buttons(self, root):
+        """Minimise, maximise and close, at the right-hand end of the first row.
 
-    def _paint_max_button(self):
-        """Show the action available for the current window state."""
-        button = getattr(self, '_max_btn', None)
-        if button is None:
-            return
-        maximised = self.isMaximized()
-        button.setText(glyph('restore' if maximised else 'maximise'))
-        button.setToolTip('Restore' if maximised else 'Maximise')
+        Children of the root rather than of the row, and raised, so they stay
+        on top of anything that later covers the working area.
+        """
+        holder = QWidget(root)
+        line = QHBoxLayout(holder)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(0)
+        self._min_btn = WindowButton('minimise', self.minimise)
+        self._max_btn = WindowButton('maximise', self.toggle_maximised)
+        self._close_btn = WindowButton('close', self.close)
+        for button in (self._min_btn, self._max_btn, self._close_btn):
+            line.addWidget(button)
+        holder.setVisible(self._native)
+        return holder
+
+    def minimise(self):
+        if not qt_win_frame.system_command(self, 'minimise'):
+            self.showMinimized()
 
     def toggle_maximised(self):
-        """Toggle maximised state."""
-        if self.isMaximized():
+        """Toggle maximised state.
+
+        Handed to Windows where it manages the window, so the animation plays
+        and the shell knows the window is maximised; Qt's own call moves a
+        frameless window to the work area by hand.
+        """
+        zoomed = qt_win_frame.is_zoomed(self)
+        if qt_win_frame.system_command(self, 'restore' if zoomed
+                                       else 'maximise'):
+            return
+        if zoomed:
             self.showNormal()
         else:
             self.showMaximized()
 
+    def _fit_frame(self):
+        """Keep the content on the screen and the buttons in their corner.
+
+        Maximised, Windows hangs the window's border off the screen on every
+        side.  The content is padded by that much rather than the window
+        shrunk, because a see-through window is painted at its full size.
+        """
+        holder = getattr(self, '_window_buttons', None)
+        if holder is None:
+            return
+        zoomed = qt_win_frame.is_zoomed(self)
+        inset = qt_win_frame.overhang(self)
+        if inset != self._inset:
+            self._inset = inset
+            self._root_layout.setContentsMargins(inset, inset, inset, inset)
+            self._min_btn.pad(inset)
+            self._max_btn.pad(inset)
+            self._close_btn.pad(inset, inset)
+            holder.setFixedSize(
+                3 * theme.scale(WINDOW_BUTTON_WIDTH) + inset,
+                theme.scale(ROW_HEIGHT) + inset)
+        self._max_btn.set_kind('restore' if zoomed else 'maximise')
+        holder.move(self.width() - holder.width(), 0)
+        holder.raise_()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_frame()
+
     def changeEvent(self, event):
         """Update custom chrome after any system window-state change."""
         super().changeEvent(event)
-        if event.type() != QEvent.Type.WindowStateChange:
-            return
-        maximised = self.isMaximized()
-        frame = getattr(self, '_frame', None)
-        if frame is not None:
-            frame.set_inset(not maximised)
-        self._paint_max_button()
+        if event.type() == QEvent.Type.WindowStateChange:
+            self._fit_frame()
 
     def showEvent(self, event):
         """Enable native behaviour after Qt creates the window handle."""
         super().showEvent(event)
-        if not self._native_frame:
+        if self._native and not self._native_frame:
             self._native_frame = qt_win_frame.enable(self)
+            qt_win_frame.set_backdrop(self, theme.FROSTED)
+            self._fit_frame()
+
+    def _over_caption(self, x, y):
+        """Whether client pixel ``(x, y)`` is an empty part of the first row.
+
+        Dragging there moves the window and a double click maximises it, as
+        on a title bar.  Anything that takes a click of its own -- a tab, a
+        button, the edge of the sidebar -- is left alone.
+        """
+        ratio = self.devicePixelRatioF() or 1.0
+        point = QPoint(int(x / ratio), int(y / ratio))
+        if not 0 <= point.y() < theme.scale(ROW_HEIGHT) + max(self._inset, 0):
+            return False
+        widget = self.childAt(point)
+        while widget is not None and widget is not self:
+            if isinstance(widget, (QAbstractButton, QTabBar, QLineEdit,
+                                   QSplitterHandle)):
+                return False
+            widget = widget.parentWidget()
+        return True
 
     def nativeEvent(self, event_type, message):
-        """Let the frame keep the window's chrome out of the client area."""
-        answer = qt_win_frame.handle_native_event(self, event_type, message)
-        if answer is not None:
-            return answer
+        """Answer for the frame and the title bar the window does not have."""
+        if self._native:
+            answer = qt_win_frame.handle_native_event(
+                self, event_type, message, self._over_caption)
+            if answer is not None:
+                return answer
         return super().nativeEvent(event_type, message)
 
     def _build_tabs(self):
@@ -437,6 +457,7 @@ class MainWindow(QMainWindow):
             lambda: tabs.setCurrentWidget(self.camera_tab))
 
         self.operation_tab.status.connect(self.show_message)
+        self.operation_tab.unsent_changed.connect(self._paint_send_button)
         self.logging_tab.status.connect(self.show_message)
         # Seed graph state because its initial signal predates this connection.
         self.logging_tab.graphs_status.connect(
@@ -444,7 +465,15 @@ class MainWindow(QMainWindow):
         self._set_field('graphs', f'graphs  {self.logging_tab.graphs_text()}')
 
         for index in range(tabs.count()):
-            self._nav_tabs.addTab(tabs.tabText(index))
+            icon_name, short = NAV[index]
+            icon = QIcon()
+            icon.addPixmap(qt_icons.pixmap(icon_name, theme.TEXT_MUTED, 15),
+                           QIcon.Mode.Normal, QIcon.State.Off)
+            icon.addPixmap(qt_icons.pixmap(icon_name, theme.TEXT_BRIGHT, 15),
+                           QIcon.Mode.Normal, QIcon.State.On)
+            self._nav_tabs.addTab(icon, short)
+            self._nav_tabs.setTabToolTip(
+                index, tabs.tabText(index).replace('&&', '&'))
         tabs.tabBar().hide()
         self._nav_tabs.currentChanged.connect(tabs.setCurrentIndex)
         tabs.currentChanged.connect(self._nav_tabs.setCurrentIndex)
@@ -455,7 +484,7 @@ class MainWindow(QMainWindow):
         bar = GlassBar('bottom')
         self.layout_bar = bar
         row = QHBoxLayout(bar)
-        row.setContentsMargins(theme.PAD_MD, 0, theme.PAD_MD, 0)
+        row.setContentsMargins(theme.PAD_XS, 0, theme.PAD_MD, 0)
         self._layout_stack = QStackedWidget()
         self._layout_stack.setSizePolicy(QSizePolicy.Policy.Expanding,
                                          QSizePolicy.Policy.Maximum)
@@ -468,10 +497,74 @@ class MainWindow(QMainWindow):
                 page.layout().removeWidget(controls)
             self._layout_stack.addWidget(controls)
         row.addWidget(self._layout_stack, 1)
-        row.addWidget(SafetyBar(self.session, self.operation_tab.send_all))
         self._tabs.currentChanged.connect(self._layout_stack.setCurrentIndex)
+        self._tabs.currentChanged.connect(self._paint_layout_bar)
         self._layout_stack.setCurrentIndex(self._tabs.currentIndex())
+        self._paint_layout_bar()
         return bar
+
+    def _paint_layout_bar(self, *_args):
+        """Hide the second row on a page that puts nothing in it."""
+        page = self._tabs.currentWidget()
+        self.layout_bar.setVisible(getattr(page, 'panel_bar', None) is not None)
+
+    def _build_sidebar(self):
+        """The sidebar, and the send button it hands up to the first row.
+
+        The three safety buttons are built together by ``SafetyBar`` so they
+        share one arming rule.  The two stops stay in it, at the foot of the
+        sidebar; the send goes to the first row, and asks before it writes.
+        """
+        stops = SafetyBar(self.session, self._review_send, vertical=True)
+        self._safety = stops
+        send = stops.buttons['SET ALL FLOWS']
+        stops.layout().removeWidget(send)
+        send.setText('Set all flows')
+        send.setObjectName('TopButton')
+        send.setIcon(qt_icons.icon('send', '#ffffff', 13))
+        send.setIconSize(QSize(theme.scale(13), theme.scale(13)))
+        send.setCursor(Qt.CursorShape.PointingHandCursor)
+        send.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        send.setToolTip('Review every setpoint field against what its '
+                        'controller holds, then send them together.')
+        self._send_slot.addWidget(send)
+        self._send_button = send
+        for key, text, name, icon_color in (
+                ('ZERO FUEL', 'Zero fuel', 'StopFuel', theme.WARN),
+                ('ZERO ALL', 'Zero all', 'StopAll', '#ffffff')):
+            button = stops.buttons[key]
+            button.setText(f'  {text}')
+            button.setObjectName(name)
+            button.setIcon(qt_icons.icon('octagon', icon_color, 15))
+            button.setIconSize(QSize(theme.scale(15), theme.scale(15)))
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        sidebar = Sidebar(self.session, self.camera, self.operation_tab, stops,
+                          row_height=theme.scale(ROW_HEIGHT),
+                          camera_open=self._sidebar_camera)
+        sidebar.page_requested.connect(self._show_page)
+        self.sidebar = sidebar
+        return sidebar
+
+    def _remember_sidebar(self, *_args):
+        self._sidebar_width = self._split.sizes()[0]
+
+    def _show_page(self, name):
+        page = {'connection': self.connection_tab,
+                'operation': self.operation_tab,
+                'logging': self.logging_tab, 'mexa': self.mexa_tab,
+                'camera': self.camera_tab}.get(name)
+        if page is not None:
+            self._tabs.setCurrentWidget(page)
+
+    def _review_send(self):
+        """Set all flows: show what would change, send on confirmation."""
+        self._tabs.setCurrentWidget(self.operation_tab)
+        self.operation_tab.review_send_all()
+
+    def _toggle_logging(self):
+        """Start or stop the log, exactly as the Operation page's button does."""
+        self.operation_tab.logging_btn.click()
 
     def _build_status_bar(self):
         """Build persistent run status and a separate transient message line."""
@@ -480,9 +573,14 @@ class MainWindow(QMainWindow):
         column = QVBoxLayout(bar)
         column.setContentsMargins(0, 0, 0, 0)
         row = QHBoxLayout()
-        row.setContentsMargins(theme.PAD_XL, theme.PAD_SM + 1,
-                               theme.PAD_XL, theme.PAD_SM + 1)
+        row.setContentsMargins(theme.PAD_MD, theme.PAD_SM - 1,
+                               theme.PAD_LG, theme.PAD_SM - 1)
         row.setSpacing(theme.PAD_MD)
+        self._link_dot = StatusDot(theme.TEXT_DIM, 6)
+        row.addWidget(self._link_dot)
+        self._link_label = label('', color=theme.TEXT_MUTED, size=8)
+        row.addWidget(self._link_label)
+        row.addSpacing(theme.PAD_SM)
         self._status_labels = {}
         for key, _default in STATUS_FIELDS:
             widget = QLabel(self._status_text[key])
@@ -491,17 +589,24 @@ class MainWindow(QMainWindow):
             widget.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             row.addWidget(widget, 1)
             self._status_labels[key] = widget
-        self._link_dot = StatusDot(theme.TEXT_DIM)
-        row.addWidget(self._link_dot)
-        self._link_label = label('', color=theme.TEXT_MUTED, size=8, monospace=True)
-        row.addWidget(self._link_label)
+        # What the optimiser is doing, when it is doing anything: a campaign
+        # runs for minutes from a pane that may be folded away.
+        self._optimiser_icon = QLabel()
+        self._optimiser_icon.setPixmap(qt_icons.pixmap(
+            'sparkles', theme.TEXT_MUTED, theme.scale(12)))
+        row.addWidget(self._optimiser_icon)
+        self._optimiser_label = QLabel(self._optimiser_text)
+        self._optimiser_label.setObjectName('TitleStatus')
+        self._optimiser_label.setMaximumWidth(theme.scale(420))
+        row.addWidget(self._optimiser_label)
         column.addLayout(row)
         self._message_label = QLabel(self._message)
         self._message_label.setWordWrap(True)
-        self._message_label.setContentsMargins(theme.PAD_XL, 0, theme.PAD_XL, theme.PAD_SM)
+        self._message_label.setContentsMargins(theme.PAD_MD, 0, theme.PAD_LG, theme.PAD_SM)
         self._message_label.setVisible(bool(self._message))
         column.addWidget(self._message_label)
         self._status_bar = bar
+        self._paint_optimiser()
         return bar
 
     # ================================================================== #
@@ -546,6 +651,76 @@ class MainWindow(QMainWindow):
         self._link_text = text
         self._paint_link()
 
+    def _paint_run_buttons(self):
+        """Dress the first row's two run controls for the session as it is."""
+        self._paint_log_button()
+        self._paint_send_button(self.operation_tab.unsent_count())
+
+    def _paint_log_button(self):
+        """Not logging is the state that has to be loud.
+
+        A run that was never logged cannot be recovered afterwards, so the
+        button goes amber as soon as the monitor is running with no log open,
+        and red with the file's name while one is being written.
+        """
+        button = getattr(self, '_log_button', None)
+        if button is None:
+            return
+        session = self.session
+        if session.logging_active:
+            state, colour = 'rec', '#ff8a7a'
+            name = Path(session.log_path).name if session.log_path else ''
+            text = f' REC  {name}' if name else ' REC'
+            tip = 'Logging. Click to stop the log.'
+        elif session.is_monitoring:
+            state, colour, text = 'off', theme.WARN, ' Not logging'
+            tip = ('The monitor is running and nothing is being recorded. '
+                   'Click to start the log.')
+        else:
+            state, colour, text = 'idle', theme.TEXT_MUTED, ' Not logging'
+            tip = 'Click to start the log.'
+        metrics = button.fontMetrics()
+        button.setText(metrics.elidedText(
+            text, Qt.TextElideMode.ElideMiddle, theme.scale(230)))
+        button.setIcon(qt_icons.icon('rec', colour, 13, fill=colour))
+        button.setToolTip(tip)
+        if button.property('state') != state:
+            button.setProperty('state', state)
+            button.style().unpolish(button)
+            button.style().polish(button)
+
+    def _paint_send_button(self, unsent=0):
+        """Say how many setpoint fields are waiting, and stand out if any are."""
+        button = getattr(self, '_send_button', None)
+        if button is None:
+            return
+        button.setText(f' Set all flows · {unsent}' if unsent
+                       else ' Set all flows')
+        variant = 'accent' if unsent else 'plain'
+        if button.property('variant') != variant:
+            button.setProperty('variant', variant)
+            button.setIcon(qt_icons.icon(
+                'send', '#ffffff' if unsent else theme.TEXT_BRIGHT, 13))
+            button.style().unpolish(button)
+            button.style().polish(button)
+
+    def _on_optimiser_progress(self, text):
+        self._optimiser_text = str(text or '')
+        self._paint_optimiser()
+
+    def _paint_optimiser(self):
+        widget = getattr(self, '_optimiser_label', None)
+        if widget is None or self._status_labels is None:
+            return
+        shown = bool(self._optimiser_text)
+        metrics = widget.fontMetrics()
+        widget.setText(metrics.elidedText(
+            self._optimiser_text, Qt.TextElideMode.ElideRight,
+            theme.scale(410)))
+        widget.setToolTip(self._optimiser_text)
+        widget.setVisible(shown)
+        self._optimiser_icon.setVisible(shown)
+
     # ================================================================== #
     #  Session                                                           #
     # ================================================================== #
@@ -559,6 +734,7 @@ class MainWindow(QMainWindow):
         session.udp_changed.connect(self._on_udp)
         session.sequence_state_changed.connect(self._on_sequence_state)
         session.sequence_progress.connect(self._on_sequence_progress)
+        self.optimiser.progress.connect(self._on_optimiser_progress)
 
     def _sync_from_session(self):
         """Open showing the run as it stands, not as it started."""
@@ -587,6 +763,7 @@ class MainWindow(QMainWindow):
     def _on_monitoring(self, active):
         if not active:
             self._set_field('poll', 'poll  —')
+        self._paint_log_button()
         self._settle_pending_theme()
 
     def _on_poll_rate(self, hz, ms):
@@ -595,6 +772,7 @@ class MainWindow(QMainWindow):
     def _on_logging(self, active, path):
         name = Path(path).name if path else ''
         self._set_field('log', f'log  REC  {name}' if active else 'log  OFF')
+        self._paint_log_button()
         self._settle_pending_theme()
 
     def _on_udp(self, active, message):
@@ -631,9 +809,13 @@ class MainWindow(QMainWindow):
 
     def _retheme(self, config):
         theme.apply(config)
+        # Frosted or opaque takes effect at once, run or no run: it is a
+        # request to Windows and a repaint, and replaces no widget.
+        qt_win_frame.set_backdrop(self, theme.FROSTED)
+        self.update()
         if self._run_is_live():
             # Defer widget replacement during a run to preserve unsaved UI state.
-            self.setStyleSheet(theme.STYLESHEET + chrome_style())
+            self.setStyleSheet(theme.STYLESHEET)
             self._theme_pending = True
             self.show_message('Appearance saved — the rest of it applies '
                               'once the run stops.')
@@ -644,6 +826,8 @@ class MainWindow(QMainWindow):
     def _rebuild(self):
         self._theme_pending = False
         index = self._tabs.currentIndex()
+        self._sidebar_camera = self.sidebar.camera_open()
+        self._remember_sidebar()
         self.operation_tab.camera_card.shutdown()
         # Keep camera controls and their unsaved settings while replacing tabs.
         self.camera_tab.setParent(self)

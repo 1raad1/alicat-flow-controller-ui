@@ -1,0 +1,629 @@
+"""The v4 window shell: sidebar, first-row run controls and the two looks."""
+import os
+import tempfile
+import time
+import unittest
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtGui import QImage, QRegion
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QWidget
+
+from flow_controller import APP_VERSION
+from flow_controller.core.sequence import Keyframe, Sequence, Track
+from flow_controller.core.session import (
+    FlowSession, MODE_STAGED, SEQ_IDLE, SEQ_RECORDING, SEQ_REPLAYING)
+from flow_controller.ui import qt_config, qt_theme as theme, qt_win_frame
+from flow_controller.ui.qt_main_window import MainWindow
+from flow_controller.ui.qt_operation_tab import SendReviewDialog
+from flow_controller.ui.qt_settings import SettingsDialog
+from flow_controller.ui.qt_widgets import GlassBackdrop, label
+
+SELECTION = {
+    'A': ('NH3', 'Zone 1'), 'B': ('H2', 'Zone 1'), 'C': ('Air', 'Zone 1'),
+    'D': ('NH3', 'Zone 2'), 'E': ('H2', 'Zone 2'), 'F': ('Air', 'Zone 2'),
+    'G': ('CH4', 'Pilot'),
+}
+
+
+class ShellTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.folder = Path(directory.name)
+        preferences = patch.dict(os.environ, {
+            'FLOW_CONTROLLER_UNIT_PREFS': str(self.folder / 'units.json'),
+            'FLOW_CONTROLLER_COMBUSTION_PREFS':
+                str(self.folder / 'combustion.json'),
+        })
+        preferences.start()
+        self.addCleanup(preferences.stop)
+
+        session = FlowSession(worker=SimpleNamespace(shutdown=lambda: None))
+        session.sequence_dir = self.folder / 'sequences'
+        session.sequence_dir.mkdir()
+        session.selection = dict(SELECTION)
+        session._rebuild_assignments()
+        session.autocalc_available = True
+        session._finish_connect(SimpleNamespace(result=lambda: (
+            {unit: {'gas': gas} for unit, (gas, _zone) in SELECTION.items()},
+            {})))
+        session.set_operating_mode(MODE_STAGED)
+        self.session = session
+        for name in ('start_udp', 'zero_fuel', 'zero_all'):
+            patcher = patch.object(session, name)
+            setattr(self, name, patcher.start())
+            self.addCleanup(patcher.stop)
+
+        self._save('older', [(0, 1.0), (30, 4.0)])
+        time.sleep(0.02)
+        self._save('newer', [(0, 0.0), (60, 5.0), (125, 8.0)])
+
+        self.window = MainWindow(session)
+        self.window.show()
+        self.app.processEvents()
+        self.addCleanup(self._close)
+
+    def _close(self):
+        # The pretend rig counts as a live run; skip the question about it.
+        self.window._camera_close_pending = True
+        self.window.close()
+
+    def _save(self, name, points):
+        metas = self.session.track_metas()[:2]
+        tracks = [Track(key=meta.key, label=meta.label, gas=meta.gas,
+                        unit=meta.unit,
+                        keyframes=[Keyframe(t, value) for t, value in points])
+                  for meta in metas]
+        path = self.session.sequence_dir / f'{name}.fcseq.json'
+        Sequence(name=name, tracks=tracks).save(path)
+        return path
+
+    def _readings(self, setpoints):
+        samples = {unit: {'flow': value, 'sp': value, 'press': 14.7,
+                          'temp': 21.0}
+                   for unit, value in setpoints.items()}
+        # The cards are only repainted while their page is the one showing.
+        self.window._tabs.setCurrentWidget(self.window.operation_tab)
+        self.session._publish_pass(datetime.now(), samples, list(samples))
+        self.app.processEvents()
+
+    @staticmethod
+    def _painted_alpha(widget):
+        """How opaque ``widget`` paints itself, ignoring any background fill."""
+        widget.resize(20, 20)
+        image = QImage(20, 20, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+        widget.render(image, QPoint(), QRegion(),
+                      QWidget.RenderFlag.DrawChildren)
+        return image.pixelColor(10, 10).alpha()
+
+    # -- version and theme ------------------------------------------------
+    def test_this_is_version_four(self):
+        self.assertEqual(APP_VERSION.split('.')[0], '4')
+        self.assertIn(f'v{APP_VERSION}', self.window.windowTitle())
+        shown = [widget.text() for widget
+                 in self.window.sidebar.findChildren(QLabel)]
+        self.assertIn(f'v{APP_VERSION}', shown)
+        self.assertIn('Flow Controller', shown)
+
+    def test_the_look_is_one_setting_and_opaque_where_nothing_can_blur(self):
+        config = qt_config.defaults()
+        self.assertEqual(config['glass']['mode'], 'frosted')
+        # The offscreen platform has no compositor to blur behind the window.
+        self.assertFalse(qt_win_frame.can_frost())
+        self.assertFalse(theme.FROSTED)
+        self.assertFalse(self.window.testAttribute(
+            Qt.WidgetAttribute.WA_TranslucentBackground))
+        lift = (255, 255, 255, config['glass']['opaque_alpha'])
+        self.assertEqual(theme.GLASS_TINT, lift)
+        self.assertEqual(theme.GLASS_TINT_SOFT, lift)
+
+        with patch.object(qt_win_frame, 'can_frost', return_value=True):
+            theme.apply(config)
+            self.addCleanup(theme.apply, config)
+            self.assertTrue(theme.FROSTED)
+            self.assertEqual(theme.GLASS_TINT[3], config['glass']['tint_alpha'])
+            self.assertIn('QMainWindow { background: transparent; }',
+                          theme.STYLESHEET)
+            # Frosted: the window's own background is left to the system,
+            # and a dialog's -- which has no blur behind it -- is not.
+            self.assertEqual(self._painted_alpha(
+                GlassBackdrop(see_through=True)), 0)
+            self.assertEqual(self._painted_alpha(GlassBackdrop()), 255)
+            config['glass']['mode'] = 'opaque'
+            theme.apply(config)
+            self.assertFalse(theme.FROSTED)
+            self.assertEqual(theme.GLASS_TINT, lift)
+            self.assertEqual(self._painted_alpha(
+                GlassBackdrop(see_through=True)), 255)
+        config['glass']['mode'] = 'frosted'
+
+    def test_settings_offers_the_two_looks_as_buttons(self):
+        dialog = SettingsDialog(qt_config.defaults())
+        self.addCleanup(dialog.close)
+        self.assertEqual(list(dialog.look_buttons), ['frosted', 'opaque'])
+        # Nothing to blur here, so frosted cannot be chosen.
+        self.assertFalse(dialog.look_buttons['frosted'].isEnabled())
+        seen = []
+        dialog.applied.connect(seen.append)
+        dialog.look_buttons['opaque'].click()
+        self.assertTrue(dialog.look_buttons['opaque'].isChecked())
+        self.assertFalse(dialog.look_buttons['frosted'].isChecked())
+        dialog._apply()
+        self.assertEqual(seen[-1]['glass']['mode'], 'opaque')
+
+    def test_a_look_change_applies_during_a_run_without_a_rebuild(self):
+        window = self.window
+        self.assertTrue(window._run_is_live())
+        tabs = window._tabs
+        config = qt_config.defaults()
+        config['glass']['mode'] = 'opaque'
+        self.addCleanup(theme.apply, qt_config.defaults())
+        with patch.object(qt_win_frame, 'set_backdrop') as backdrop:
+            window._retheme(config)
+        backdrop.assert_called_once_with(window, False)
+        self.assertIs(window._tabs, tabs)
+        self.assertTrue(window._theme_pending)
+
+    def test_labels_keep_the_size_and_face_they_ask_for(self):
+        reading = label('32.030', size=17, bold=True, monospace=True)
+        caption = label('SP', size=7)
+        self.assertEqual(reading.property('pt'), 17)
+        self.assertEqual(reading.property('face'), 'mono')
+        self.assertEqual(caption.property('pt'), 7)
+        self.assertIn('QLabel[pt="17"]', theme.STYLESHEET)
+        self.assertIn('QLabel[face="mono"]', theme.STYLESHEET)
+        # Nothing is set smaller than can be read across the lab.
+        self.assertIn(f'QLabel[pt="7"] {{ font-size: {theme.font_pt(8)}pt; }}',
+                      theme.STYLESHEET)
+
+    # -- window frame -----------------------------------------------------
+    def test_window_buttons_follow_the_platform(self):
+        window = self.window
+        # Not managed by Windows here, so the platform's own frame is kept
+        # and ours are not drawn on top of it.
+        self.assertFalse(window._native)
+        self.assertFalse(window._window_buttons.isVisible())
+        self.assertFalse(bool(window.windowFlags()
+                              & Qt.WindowType.FramelessWindowHint))
+        self.assertEqual(
+            [button.kind() for button in (window._min_btn, window._max_btn,
+                                          window._close_btn)],
+            ['minimise', 'maximise', 'close'])
+        window._max_btn.set_kind('restore')
+        self.assertEqual(window._max_btn.toolTip(), 'Restore down')
+
+    def test_only_empty_parts_of_the_first_row_drag_the_window(self):
+        window = self.window
+        window.resize(1400, 800)
+        self.app.processEvents()
+        bar = window.title_bar
+        ratio = window.devicePixelRatioF()
+
+        def at(widget, point):
+            spot = widget.mapTo(window, point)
+            return window._over_caption(spot.x() * ratio, spot.y() * ratio)
+
+        nav = window._nav_tabs
+        gap = QPoint((nav.geometry().right()
+                      + window._log_button.geometry().left()) // 2,
+                     bar.height() // 2)
+        self.assertTrue(at(bar, gap))
+        self.assertFalse(at(nav, nav.tabRect(1).center()))
+        self.assertFalse(at(window._log_button,
+                            window._log_button.rect().center()))
+        self.assertFalse(at(window._send_button,
+                            window._send_button.rect().center()))
+        # The sidebar's brand row is part of the same strip.
+        self.assertTrue(at(window.sidebar, QPoint(60, bar.height() // 2)))
+        # Below the first row nothing moves the window.
+        self.assertFalse(at(window._tabs, QPoint(200, 200)))
+
+    def test_sidebar_width_and_camera_view_survive_a_rebuild(self):
+        window = self.window
+        # Wide enough that the sidebar has room to grow whatever fonts the
+        # test platform substitutes.
+        window.resize(2600, 900)
+        self.app.processEvents()
+        window._split.setSizes([330, 2270])
+        window._remember_sidebar()
+        window.sidebar.camera_toggle.click()
+        self.assertTrue(window.sidebar.camera_open())
+        self.assertFalse(window.sidebar._camera_view.isHidden())
+        window._rebuild()
+        self.app.processEvents()
+        self.assertAlmostEqual(window._split.sizes()[0], 330, delta=3)
+        self.assertTrue(window.sidebar.camera_open())
+        self.assertGreaterEqual(window.sidebar.minimumWidth(), 200)
+
+    # -- saved sequences in the sidebar -----------------------------------
+    def test_sidebar_lists_saved_sequences_newest_first(self):
+        rows = self.window.sidebar._rows
+        self.assertEqual([Path(row.path).name for row in rows],
+                         ['newer.fcseq.json', 'older.fcseq.json'])
+        self.assertEqual(rows[0].sub.full_text(), '2:05 · 3 keyframes')
+        self.assertEqual(rows[1].sub.full_text(), '0:30 · 2 keyframes')
+        self.assertEqual(self.window.sidebar._count.text(), '2 saved')
+
+        self._save('newest', [(0, 2.0), (10, 2.0)])
+        self.window.operation_tab._refresh_saved()
+        self.assertEqual(
+            Path(self.window.sidebar._rows[0].path).name, 'newest.fcseq.json')
+        self.assertEqual(self.window.sidebar._count.text(), '3 saved')
+
+    def test_clicking_a_name_opens_it_in_the_editor_and_moves_nothing(self):
+        window = self.window
+        window._tabs.setCurrentWidget(window.connection_tab)
+        row = window.sidebar._rows[1]
+        with patch.object(self.session, 'start_replay') as replay, \
+                patch.object(self.session, 'queue_setpoint') as queued:
+            QTest.mouseClick(row.name, Qt.MouseButton.LeftButton)
+            self.app.processEvents()
+        replay.assert_not_called()
+        queued.assert_not_called()
+        self.assertEqual(self.session.sequence.name, 'older')
+        self.assertIs(window._tabs.currentWidget(), window.operation_tab)
+        self.assertTrue(window.operation_tab.sequence_btn.isChecked())
+        self.assertEqual(self.session.sequence_state, SEQ_IDLE)
+
+    def test_the_run_button_goes_through_the_operation_tabs_checks(self):
+        window = self.window
+        row = window.sidebar._rows[0]
+        with patch.object(window.operation_tab, '_confirm_start',
+                          return_value=False) as confirm, \
+                patch.object(window.operation_tab.sequence_panel,
+                             'request_replay') as replay:
+            # The rig reads nothing, the sequence opens at zero: no mismatch.
+            row.button.click()
+            self.assertEqual(self.session.sequence.name, 'newer')
+            confirm.assert_not_called()
+            replay.assert_called_once_with(repeats=1)
+            self.assertIs(window._tabs.currentWidget(), window.operation_tab)
+
+            # 'older' opens at 1.0 SLPM and the rig is at zero: it has to ask,
+            # and a "no" starts nothing.
+            replay.reset_mock()
+            self._readings({unit: 0.0 for unit in SELECTION})
+            window.sidebar._rows[1].button.click()
+            confirm.assert_called_once()
+            replay.assert_not_called()
+
+    def test_a_running_sequence_shows_progress_and_a_stop(self):
+        window = self.window
+        path = window.sidebar._rows[0].path
+        self.assertTrue(window.operation_tab.open_saved(path))
+        with patch.object(type(self.session), 'sequence_state',
+                          new=SEQ_REPLAYING):
+            self.session.sequence_state_changed.emit(SEQ_REPLAYING)
+            self.session.sequence_progress.emit(12.0, 125.0)
+            running, other = window.sidebar._rows
+            self.assertEqual(running.sub.full_text(), 'running · 0:12 / 2:05')
+            self.assertEqual(running.property('on'), '1')
+            self.assertTrue(running.button.isEnabled())
+            self.assertFalse(other.button.isEnabled())
+            with patch.object(self.session, 'stop_replay') as stop:
+                running.button.click()
+            stop.assert_called_once_with()
+        self.session.sequence_state_changed.emit(SEQ_IDLE)
+        running, other = window.sidebar._rows
+        self.assertEqual(running.sub.full_text(), '2:05 · 3 keyframes')
+        self.assertTrue(other.button.isEnabled())
+
+    def _listed(self):
+        return [Path(row.path).name[:-len('.fcseq.json')]
+                for row in self.window.sidebar._rows]
+
+    def test_a_sequence_goes_all_the_way_round_in_this_window(self):
+        """Record, save, open, edit, save again, rename, replay, delete."""
+        window, session = self.window, self.session
+        tab, sidebar = window.operation_tab, window.sidebar
+        panel = tab.sequence_panel
+        monitoring = patch.object(session, 'is_monitoring', True)
+        monitoring.start()
+        self.addCleanup(monitoring.stop)
+
+        # Record two commands from the panel's own button; stopping saves it
+        # and the sidebar lists it without being asked.
+        panel._on_record()
+        self.assertEqual(session.sequence_state, SEQ_RECORDING)
+        self.assertTrue(session.queue_setpoint('A', 2.0))
+        time.sleep(0.05)
+        self.assertTrue(session.queue_setpoint('A', 3.0))
+        time.sleep(0.05)
+        panel._on_record()
+        self.assertEqual(session.sequence_state, SEQ_IDLE)
+        self.app.processEvents()
+        recorded = session.sequence.name
+        self.assertEqual(self._listed()[0], recorded)
+        self.assertEqual(len(self._listed()), 3)
+
+        # Open another one from the sidebar and edit it in the editor.
+        window._tabs.setCurrentWidget(window.connection_tab)
+        row = next(row for row in sidebar._rows
+                   if Path(row.path).name == 'newer.fcseq.json')
+        QTest.mouseClick(row.name, Qt.MouseButton.LeftButton)
+        self.app.processEvents()
+        self.assertIs(window._tabs.currentWidget(), tab)
+        self.assertTrue(tab.sequence_btn.isChecked())
+        sequence = session.sequence
+        self.assertEqual(sequence.name, 'newer')
+        track = sequence.tracks[0]
+        panel.editor.set_active(track.key)
+        panel.editor._delete_point(1)
+        self.assertEqual([(frame.t, frame.value)
+                          for frame in track.sorted_frames()],
+                         [(0.0, 0.0), (125.0, 8.0)])
+        self.assertIn('newer *', panel.name_label.text())
+        panel._on_speed(2.0)
+        self.assertAlmostEqual(sequence.duration, 62.5)
+
+        # Save it under another name: a new entry, the edit is on disk, and
+        # the file it was opened from is as it was.
+        target = session.sequence_dir / 'edited.fcseq.json'
+        with patch('flow_controller.ui.qt_sequence_panel.QFileDialog'
+                   '.getSaveFileName', return_value=(str(target), '')):
+            panel._on_save()
+        self.app.processEvents()
+        self.assertIn('edited', self._listed())
+        on_disk = Sequence.load(target)
+        self.assertEqual(len(on_disk.tracks[0].keyframes), 2)
+        self.assertAlmostEqual(on_disk.duration, 62.5)
+        untouched = Sequence.load(session.sequence_dir / 'newer.fcseq.json')
+        self.assertEqual(len(untouched.tracks[0].keyframes), 3)
+        self.assertAlmostEqual(untouched.duration, 125.0)
+
+        # Rename it: one entry changes its name, none is added or lost.
+        self.assertTrue(tab._rename_saved_to(target, 'kept'))
+        self.app.processEvents()
+        self.assertIn('kept', self._listed())
+        self.assertNotIn('edited', self._listed())
+        self.assertEqual(len(self._listed()), 4)
+        kept = session.sequence_dir / 'kept.fcseq.json'
+        self.assertEqual(Sequence.load(kept).name, 'kept')
+
+        # Replay it from the sidebar, watch it run there, stop it there.
+        row = next(row for row in sidebar._rows if Path(row.path) == kept)
+        with patch.object(tab, '_confirm_start', return_value=True):
+            row.button.click()
+        self.app.processEvents()
+        self.assertEqual(session.sequence_state, SEQ_REPLAYING)
+        self.assertEqual(session.sequence.name, 'kept')
+        row = next(row for row in sidebar._rows if Path(row.path) == kept)
+        self.assertEqual(row.property('on'), '1')
+        self.assertTrue(row.sub.full_text().startswith('running'))
+        row.button.click()
+        self.app.processEvents()
+        self.assertEqual(session.sequence_state, SEQ_IDLE)
+
+        # Delete it: gone from disk and from the sidebar, nothing else is.
+        def press_delete(box):
+            box._pressed = next(button for button in box.buttons()
+                                if button.text() == 'Delete')
+        pressing = patch.object(QMessageBox, 'exec', new=press_delete)
+        pressed = patch.object(QMessageBox, 'clickedButton',
+                               new=lambda box: box._pressed)
+        with pressing, pressed:
+            tab._delete_saved(kept)
+        self.app.processEvents()
+        self.assertFalse(kept.exists())
+        self.assertEqual(sorted(self._listed()),
+                         sorted(['newer', 'older', recorded]))
+
+    # -- stops and send ---------------------------------------------------
+    def test_the_stops_sit_in_the_sidebar_and_act_at_once(self):
+        window = self.window
+        stops = window._safety
+        self.assertTrue(window.sidebar.isAncestorOf(stops))
+        self.assertEqual(list(stops.buttons),
+                         ['SET ALL FLOWS', 'ZERO FUEL', 'ZERO ALL'])
+        fuel, everything = stops.buttons['ZERO FUEL'], stops.buttons['ZERO ALL']
+        self.assertTrue(stops.isAncestorOf(fuel))
+        self.assertTrue(stops.isAncestorOf(everything))
+        self.assertTrue(fuel.isEnabled() and everything.isEnabled())
+        fuel.click()
+        everything.click()
+        self.zero_fuel.assert_called_once_with()
+        self.zero_all.assert_called_once_with()
+        # Disarmed with the link, like every other safety control.
+        self.session.estop_armed_changed.emit(False)
+        self.assertFalse(fuel.isEnabled() or everything.isEnabled()
+                         or window._send_button.isEnabled())
+
+    def test_typed_setpoints_are_marked_until_they_are_sent(self):
+        window = self.window
+        tab = window.operation_tab
+        self._readings({unit: 2.0 for unit in SELECTION})
+        self.assertEqual(tab.unsent_count(), 0)
+        self.assertEqual(window._send_button.text().strip(), 'Set all flows')
+
+        card = tab._cards['A']
+        card.entry.setText('3.5')
+        self.assertTrue(card.has_unsent())
+        self.assertEqual(card._entry_caption.text(), 'NOT SENT')
+        self.assertEqual(window._send_button.text().strip(),
+                         'Set all flows · 1')
+        self.assertEqual(window._send_button.property('variant'), 'accent')
+
+        # Typing the value the controller already holds is nothing to send.
+        card.entry.setText('2.0')
+        self.assertFalse(card.has_unsent())
+        self.assertEqual(card._entry_caption.text(), 'SETPOINT')
+
+        card.entry.setText('4')
+        with patch.object(tab, '_on_setpoint'):
+            card._emit_setpoint()
+        self.assertFalse(card.has_unsent())
+        self.assertEqual(window._send_button.text().strip(), 'Set all flows')
+
+        # A field that is not a number has gone nowhere either.
+        card.entry.setText('abc')
+        self.assertTrue(card.has_unsent())
+        self.assertEqual(tab.unsent_count(), 1)
+
+    def test_set_all_flows_is_reviewed_before_anything_is_written(self):
+        window = self.window
+        tab = window.operation_tab
+        self._readings({unit: 2.0 for unit in SELECTION})
+        for card in tab._cards.values():
+            card.entry.setText('2.0')
+        tab._cards['A'].entry.setText('3.5')
+        tab._cards['B'].entry.setText('oops')
+        shown = []
+
+        def cancel(dialog):
+            shown.append(dialog)
+            dialog.reject()
+
+        def confirm(dialog):
+            shown.append(dialog)
+            dialog.send_button.click()
+
+        window._tabs.setCurrentWidget(window.connection_tab)
+        with patch.object(tab, 'send_all') as send:
+            with patch.object(SendReviewDialog, 'exec', new=cancel):
+                window._send_button.click()
+            send.assert_not_called()
+            self.assertIs(window._tabs.currentWidget(), tab)
+
+            with patch.object(SendReviewDialog, 'exec', new=confirm):
+                window._send_button.click()
+            send.assert_called_once_with()
+
+        words = [widget.text() for widget in shown[0].findChildren(QLabel)]
+        self.assertIn('3.500', words)
+        self.assertIn('+1.500 SLPM', words)
+        self.assertIn('not a number', words)
+        self.assertIn('unchanged', words)
+        self.assertEqual(shown[0].send_button.text(), 'Send 6 setpoints')
+
+    def test_review_sends_nothing_when_every_field_already_matches(self):
+        tab = self.window.operation_tab
+        self._readings({unit: 2.0 for unit in SELECTION})
+        for card in tab._cards.values():
+            card.entry.setText('2.0')
+        said = []
+        tab.status.connect(said.append)
+        with patch.object(tab, 'send_all') as send, \
+                patch.object(SendReviewDialog, 'exec') as shown:
+            self.assertFalse(tab.review_send_all())
+        send.assert_not_called()
+        shown.assert_not_called()
+        self.assertIn('nothing to send', said[-1])
+
+    def test_send_all_itself_still_writes_every_field_at_once(self):
+        tab = self.window.operation_tab
+        for card in tab._cards.values():
+            card.entry.setText('1.5')
+        sent = []
+        for card in tab._cards.values():
+            card.setpoint_requested.connect(
+                lambda unit, value: sent.append((unit, value)))
+        with patch.object(tab, '_on_setpoint'):
+            tab.send_all()
+        self.assertEqual(sorted(sent),
+                         sorted((unit, 1.5) for unit in SELECTION))
+        self.assertEqual(tab.unsent_count(), 0)
+
+    # -- logging state ----------------------------------------------------
+    def test_not_logging_is_loud_only_while_the_monitor_runs(self):
+        window = self.window
+        button = window._log_button
+        self.assertEqual(button.property('state'), 'idle')
+        with patch.object(self.session, 'is_monitoring', True):
+            window._on_monitoring(True)
+            self.assertEqual(button.property('state'), 'off')
+            self.assertEqual(button.text().strip(), 'Not logging')
+        kind = type(self.session)
+        with patch.object(kind, 'logging_active', new=True):
+            with patch.object(kind, 'log_path', new='C:/runs/run_12.csv'):
+                window._on_logging(True, 'C:/runs/run_12.csv')
+                self.assertEqual(button.property('state'), 'rec')
+                self.assertIn('run_12.csv', button.text())
+        with patch.object(window.operation_tab.logging_btn, 'click') as click:
+            button.click()
+        click.assert_called_once_with()
+
+    def test_optimiser_progress_shows_in_the_status_bar(self):
+        window = self.window
+        self.assertTrue(window._optimiser_label.isHidden())
+        window.optimiser.progress.emit('Test 5/12 · measuring 20/30 s')
+        self.assertFalse(window._optimiser_label.isHidden())
+        self.assertEqual(window._optimiser_label.text(),
+                         'Test 5/12 · measuring 20/30 s')
+        window._rebuild()
+        self.assertEqual(window._optimiser_label.text(),
+                         'Test 5/12 · measuring 20/30 s')
+        window.optimiser.progress.emit('')
+        self.assertTrue(window._optimiser_label.isHidden())
+
+    def test_a_narrow_column_folds_temperature_under_pressure(self):
+        window, tab = self.window, self.window.operation_tab
+        self._readings({unit: 5.0 for unit in SELECTION})
+        card = tab._cards['A']
+        viewport = tab._cards_scroll.viewport()
+
+        window.resize(2600, 900)
+        self.app.processEvents()
+        full = tab._cards_scroll.widget().minimumSizeHint().width()
+        row = card.minimumSizeHint().width()
+        self.assertGreaterEqual(viewport.width(), full)
+        self.assertFalse(card.is_stacked())
+        self.assertFalse(card._reading_holders['temp'].isHidden())
+        self.assertTrue(card._temp_under.isHidden())
+
+        # Squeeze the column to just under a full row: the row narrows
+        # itself, and no reading and no control is given up to do it.
+        sizes = tab._columns_splitter.sizes()
+        spare = viewport.width() - full + 20
+        tab._columns_splitter.setSizes([sizes[0] + spare, sizes[1] - spare])
+        self.app.processEvents()
+        self.assertLess(viewport.width(), full)
+        for each in tab._cards.values():
+            self.assertTrue(each.is_stacked())
+        self.assertTrue(card._reading_holders['temp'].isHidden())
+        self.assertFalse(card._temp_under.isHidden())
+        self.assertEqual(card._temp_twin.text(),
+                         card._readings['temp'].text())
+        self.assertIn('21.00', card._temp_twin.text())
+        self.assertFalse(card._reading_holders['pressure'].isHidden())
+        self.assertFalse(card.entry.isHidden())
+        self.assertEqual(card.minimumSizeHint().width(),
+                         row - card.stacking_saves())
+
+        # A later pass reaches the folded reading too.
+        self.session._publish_pass(
+            datetime.now(),
+            {'A': {'flow': 5.0, 'sp': 5.0, 'press': 14.7, 'temp': 33.5}},
+            ['A'])
+        self.app.processEvents()
+        self.assertIn('33.50', card._temp_twin.text())
+
+        tab._columns_splitter.setSizes(sizes)
+        self.app.processEvents()
+        self.assertFalse(card.is_stacked())
+        self.assertFalse(card._reading_holders['temp'].isHidden())
+
+    def test_grid_cards_are_left_as_they_are(self):
+        tab = self.window.operation_tab
+        tab._set_cards_view('grid')
+        self.app.processEvents()
+        card = tab._cards['A']
+        self.assertFalse(card.can_stack())
+        card.set_stacked(True)
+        self.assertFalse(card.is_stacked())
+        tab._fit_cards()
+
+
+if __name__ == '__main__':
+    unittest.main()

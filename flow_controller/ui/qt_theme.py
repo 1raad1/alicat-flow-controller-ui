@@ -3,11 +3,13 @@
 The palette keeps the application recognisable as the same instrument while
 providing distinct hover, focus, pressed and disabled states.
 
-The surface treatment is frosted glass.  Every panel is a translucent sheet over
-a single painted backdrop, so depth comes from light passing through layers
-rather than from flat blocks of grey.  Qt stylesheets have no ``backdrop-filter``
-— the effect is built from a soft painted wallpaper plus grain (see
-``qt_widgets.GlassBackdrop``) with translucent, rim-lit panels drawn on top.
+The whole window has one look, chosen in Settings.  *Frosted* leaves the
+window unpainted so the Windows 11 backdrop -- a blur of whatever is behind the
+window -- shows through, and every panel is a smoked sheet over it.  *Opaque*
+paints the window in one plain colour and lifts the panels off it with a little
+white.  ``FROSTED`` says which is in force; it is false wherever the system
+cannot blur (older Windows, transparency effects off, another platform), so the
+rest of the view layer never has to ask.
 
 Nothing here is a literal.  Every name below is *derived* from
 ``qt_config``, and ``apply()`` rebuilds the whole module from a config dict.
@@ -21,6 +23,7 @@ survive a re-theme as stale copies.
 from __future__ import annotations
 
 from . import qt_config
+from . import qt_win_frame
 
 CONFIG = qt_config.defaults()
 CONFIG_ERROR = None
@@ -161,20 +164,26 @@ def apply(config=None):
         RADIUS_INPUT=radius['input'],
     )
 
-    # -- Glass.  Alphas are deliberately conservative: this is a control
-    #    interface, and text over a backdrop has to stay readable at a glance.
+    # -- Glass.  Frosted only where the system can blur behind the window;
+    #    asked here, once, so a config that says 'frosted' on a machine that
+    #    cannot do it gives the opaque look rather than a see-through window
+    #    with nothing behind it.  Before a QApplication exists the answer is
+    #    no -- the window calls ``apply()`` again once there is one.
+    frosted = glass.get('mode') == 'frosted' and qt_win_frame.can_frost()
+    lift = (255, 255, 255, int(glass['opaque_alpha']))
     values.update(
-        GLASS_TINT=tint(glass['tint'], glass['tint_alpha']),
-        GLASS_TINT_SOFT=tint(glass['tint_soft'], glass['tint_soft_alpha']),
-        GLASS_TINT_BAR=tint(glass['tint_bar'], glass['tint_bar_alpha']),
+        FROSTED=frosted,
+        GLASS_TINT=(tint(glass['tint'], glass['tint_alpha'])
+                    if frosted else lift),
+        GLASS_TINT_SOFT=(tint(glass['tint_soft'], glass['tint_soft_alpha'])
+                         if frosted else lift),
+        GLASS_TINT_BAR=tint(glass['tint_bar'],
+                            glass['tint_bar_alpha'] if frosted else 0),
         GLASS_INSET=(255, 255, 255, int(glass['inset_alpha'])),
         GLASS_RIM=(255, 255, 255, int(glass['rim'])),
         GLASS_RIM_HI=(255, 255, 255, int(glass['rim_high'])),
         GLASS_RIM_LO=(255, 255, 255, int(glass['rim_low'])),
         GLASS_SHEEN=(255, 255, 255, int(glass['sheen'])),
-        GRAIN_OPACITY=float(glass['grain']),
-        BACKDROP_BASE=tuple(glass['backdrop_base']),
-        BACKDROP_BLOBS=tuple(tuple(blob) for blob in glass['backdrop_blobs']),
     )
 
     globals().update(values)
@@ -191,70 +200,116 @@ def reload_from_disk():
     return error
 
 
+#: Smallest and largest design sizes a label may ask for.
+_LABEL_SIZES = range(6, 31)
+_SMALLEST_LABEL = 8
+
+
+def _label_sizes():
+    """One sheet rule per label size -- see ``qt_widgets.label``."""
+    return '\n'.join(
+        f'QLabel[pt="{size}"] {{ font-size: '
+        f'{font_pt(max(size, _SMALLEST_LABEL))}pt; }}'
+        for size in _LABEL_SIZES)
+
+
 def _stylesheet():
     pt = font_pt
     return f"""
-/* Nothing fills its own rectangle by default.  The backdrop is painted once,
-   at the root, and every panel above it is translucent — so a widget that
-   quietly painted an opaque background would punch a hole in the effect. */
+/* Nothing fills its own rectangle by default.  The window is either left to
+   the system's blur or filled once, at the root, and every panel above it is
+   translucent -- so a widget that quietly painted an opaque background would
+   punch a hole in the effect. */
 QWidget {{
     background: transparent;
     color: {TEXT};
     font-family: {FONT_UI};
     font-size: {FONT_SIZE}pt;
 }}
-QMainWindow, QDialog {{ background-color: {BG}; }}
+QMainWindow {{ background: {'transparent' if FROSTED else BG}; }}
+QDialog {{ background-color: {BG}; }}
 
-/* ---- Title bar ---------------------------------------------------- */
-#TitleName {{ color: {TEXT_BRIGHT}; font-size: {pt(10)}pt; }}
-#TitleSub  {{ color: {TEXT_DIM};    font-size: {pt(9)}pt; }}
+/* Labels made by qt_widgets.label() say how big they are and which face they
+   want through two properties.  Nothing is drawn below 8pt: that is the
+   smallest size that can still be read from where the operator stands. */
+QLabel[face="mono"] {{ font-family: {FONT_MONO}; }}
+{_label_sizes()}
 
-/* The run states that outlive a single screen -- poll rate, log file, LabVIEW
-   listener, sequence, graphs.  They read beside the app's name rather than
-   along the bottom of the window: the eye is already at the top of the screen
-   for the tab strip and the connection state, and a second strip at the far
-   edge meant looking away from the run to find out about it. */
+/* ---- Top row and sidebar ------------------------------------------ */
+/* There is no title bar.  The first row carries the tabs, the run controls
+   and, at its right-hand end, the window's own three buttons, which are
+   painted (see qt_main_window.WindowButton) so they look the way Windows
+   draws them. */
+#TitleName {{ color: {TEXT_BRIGHT}; font-size: {pt(10)}pt; font-weight: 600; }}
+#TitleSub  {{ color: {TEXT_MUTED};  font-size: {pt(8)}pt; }}
 #TitleStatus {{ color: {TEXT_MUTED}; font-size: {pt(8)}pt;
                 font-family: {FONT_MONO}; }}
-#TitleStatusSep {{ color: {rgba(hex_rgb(TEXT_DIM) + (110,))};
-                   font-size: {pt(8)}pt; }}
-#TitleDivider {{ background-color: rgba(255, 255, 255, 20); }}
-/* The settings control, and below it the window controls.  Neither sets a
-   font here: they are drawn from an icon font whose size means something
-   different from a text size, so the window picks the face and the size
-   together and a stylesheet rule would only overrule half of that.  Both do
-   clear the padding every other button gets, because these are square marks
-   at a size the window fixes: the inherited 9px 18px would leave a fixed
-   34x26 chip no room to draw the glyph in at all. */
+#TitleDivider {{ background-color: rgba(255, 255, 255, 24); }}
+
 #IconButton {{
-    background-color: rgba(255, 255, 255, 12);
+    background-color: rgba(255, 255, 255, 13);
     border: 1px solid rgba(255, 255, 255, 24);
     border-radius: {RADIUS_CONTROL}px;
     padding: 0;
-    color: {TEXT_MUTED};
 }}
-#IconButton:hover {{ background-color: rgba(255, 255, 255, 28);
-                     border-color: rgba(255, 255, 255, 50);
-                     color: {TEXT_BRIGHT}; }}
+#IconButton:hover {{ background-color: rgba(255, 255, 255, 26); }}
 
-/* Minimise, maximise, close -- the window controls, now that the window draws
-   its own frame.  Borderless and unfilled until the mouse is on them, because
-   they sit permanently in the corner of every screen and three lit chips there
-   would compete with the run controls that actually want to be noticed.  Close
-   is the one that turns red, on the same reasoning as the safety buttons: the
-   irreversible action should not look like its two harmless neighbours. */
-#WinButton, #WinClose {{
-    background-color: transparent;
-    border: none;
-    border-radius: {RADIUS_CONTROL}px;
-    padding: 0;
-    color: {TEXT_MUTED};
+/* The log state, in the top row.  Loud when nothing is being recorded,
+   because a run that was never logged cannot be recovered afterwards. */
+#LogButton {{ padding: 5px 11px; font-weight: 500; }}
+#LogButton[state="off"] {{
+    color: {WARN};
+    background-color: {rgba(hex_rgb(WARN) + (24,))};
+    border-color: {rgba(hex_rgb(WARN) + (95,))};
 }}
-#WinButton:hover   {{ background-color: rgba(255, 255, 255, 28);
-                      color: {TEXT_BRIGHT}; }}
-#WinButton:pressed {{ background-color: rgba(255, 255, 255, 14); }}
-#WinClose:hover    {{ background-color: {DANGER}; color: #ffffff; }}
-#WinClose:pressed  {{ background-color: {DANGER_HOVER}; color: #ffffff; }}
+#LogButton[state="off"]:hover {{
+    background-color: {rgba(hex_rgb(WARN) + (44,))}; }}
+#LogButton[state="rec"] {{
+    color: #ff8a7a;
+    background-color: {rgba(hex_rgb(DANGER) + (40,))};
+    border-color: {rgba(hex_rgb(DANGER_HOVER) + (130,))};
+}}
+#LogButton[state="idle"] {{ color: {TEXT_MUTED}; }}
+#TopButton {{ padding: 5px 11px; font-weight: 500; }}
+
+#SideHeading {{ color: {TEXT_DIM}; font-size: {pt(8)}pt; }}
+#SideMeta {{ color: {TEXT_DIM}; font-size: {pt(8)}pt;
+             font-family: {FONT_MONO}; }}
+#SideText {{ color: {TEXT_MUTED}; font-size: {pt(9)}pt; }}
+#SideNote {{ color: {TEXT_DIM}; font-size: {pt(8)}pt; }}
+#SideRow {{ border-radius: {RADIUS_CONTROL}px; }}
+#SideRow:hover {{ background-color: rgba(255, 255, 255, 13); }}
+#SideRow[on="1"] {{ background-color: rgba(255, 255, 255, 23); }}
+#SideRowName {{ color: {TEXT}; font-size: {pt(9)}pt; }}
+#SideRowSub {{ color: {TEXT_DIM}; font-size: {pt(8)}pt; }}
+#SideRow[on="1"] #SideRowSub {{ color: {INFO}; }}
+#MiniButton {{ padding: 2px 9px; font-size: {pt(8)}pt; }}
+
+/* The two stops.  Zero fuel is an outline, Zero all a filled block: the one
+   that shuts everything is the one the eye has to find first. */
+#StopFuel {{
+    color: {WARN}; font-weight: 600; text-align: left;
+    padding: 8px 12px;
+    background-color: {rgba(hex_rgb(WARN) + (24,))};
+    border: 1px solid {rgba(hex_rgb(WARN) + (120,))};
+    border-radius: {RADIUS_CONTROL}px;
+}}
+#StopFuel:hover {{ background-color: {rgba(hex_rgb(WARN) + (52,))};
+                   border-color: {WARN}; }}
+#StopAll {{
+    color: #ffffff; font-weight: 600; text-align: left;
+    padding: 11px 12px;
+    background-color: {DANGER};
+    border: 1px solid {DANGER};
+    border-radius: {RADIUS_CONTROL}px;
+}}
+#StopAll:hover {{ background-color: {DANGER_HOVER};
+                  border-color: {DANGER_HOVER}; }}
+#StopFuel:disabled, #StopAll:disabled {{
+    color: {TEXT_DIM};
+    background-color: rgba(255, 255, 255, 6);
+    border-color: rgba(255, 255, 255, 14);
+}}
 
 /* The one-click start beside a saved sequence.  Quiet until it is pointed at:
    it sits in a list that is mostly read, and a row of accent-coloured buttons
@@ -310,24 +365,25 @@ QMainWindow, QDialog {{ background-color: {BG}; }}
 
 /* ---- Tabs ---------------------------------------------------------- */
 QTabWidget::pane {{ border: none; background: transparent; }}
+/* Text and an icon, no box.  A soft block marks the tab the pointer is on and
+   a slightly stronger one the current tab.  Every state has the same padding
+   and weight, so choosing a tab never moves the ones beside it. */
+QTabBar {{ qproperty-drawBase: 0; }}
 QTabBar::tab {{
     background: transparent;
     color: {TEXT_MUTED};
-    padding: {PAD_MD}px {PAD_XL + 2}px;
-    margin-right: 4px;
+    padding: {scale(6)}px {scale(11)}px;
+    margin: 0 2px;
     border: none;
-    border-bottom: 2px solid transparent;
-    border-top-left-radius: {RADIUS_CONTROL}px;
-    border-top-right-radius: {RADIUS_CONTROL}px;
+    border-radius: {RADIUS_CONTROL - 1}px;
 }}
 QTabBar::tab:hover {{
-    color: {TEXT};
-    background-color: rgba(255, 255, 255, 12);
+    color: {TEXT_BRIGHT};
+    background-color: rgba(255, 255, 255, 13);
 }}
 QTabBar::tab:selected {{
     color: {TEXT_BRIGHT};
-    background-color: rgba(255, 255, 255, 20);
-    border-bottom: 2px solid {ACCENT};
+    background-color: rgba(255, 255, 255, 26);
 }}
 
 /* ---- Card interior ------------------------------------------------- */
@@ -341,7 +397,7 @@ QTabBar::tab:selected {{
 #CardIndex {{
     color: {ON_ACCENT};
     background-color: {ACCENT};
-    border-radius: 9px;
+    border-radius: 5px;
     font-size: {pt(8)}pt;
     font-weight: 700;
     min-width: 18px;  max-width: 18px;
@@ -505,14 +561,14 @@ QSlider::handle:horizontal {{ width: 14px; height: 14px; margin: -6px 0;
 
 /* ---- Buttons ------------------------------------------------------- */
 QPushButton {{
-    background-color: rgba(255, 255, 255, 16);
-    border: 1px solid rgba(255, 255, 255, 28);
+    background-color: rgba(255, 255, 255, 13);
+    border: 1px solid rgba(255, 255, 255, 24);
     border-radius: {RADIUS_CONTROL}px;
-    padding: 9px 18px;
+    padding: 7px 14px;
     color: {TEXT};
 }}
-QPushButton:hover   {{ background-color: rgba(255, 255, 255, 30);
-                       border-color: rgba(255, 255, 255, 52);
+QPushButton:hover   {{ background-color: rgba(255, 255, 255, 26);
+                       border-color: rgba(255, 255, 255, 44);
                        color: {TEXT_BRIGHT}; }}
 QPushButton:pressed {{ background-color: rgba(0, 0, 0, 60); }}
 QPushButton:disabled {{ color: {TEXT_DIM};
@@ -520,7 +576,7 @@ QPushButton:disabled {{ color: {TEXT_DIM};
                         border-color: rgba(255, 255, 255, 12); }}
 
 QPushButton[variant="accent"] {{
-    background-color: {ACCENT}; border-color: {ACCENT_HOVER};
+    background-color: {ACCENT}; border-color: {ACCENT};
     color: {ON_ACCENT}; font-weight: 600;
 }}
 QPushButton[variant="accent"]:hover   {{ background-color: {ACCENT_HOVER};
@@ -529,21 +585,21 @@ QPushButton[variant="accent"]:pressed {{ background-color: {ACCENT_PRESSED}; }}
 QPushButton[variant="accent"]:disabled {{
     background-color: {rgba(hex_rgb(ACCENT) + (55,))};
     border-color: {rgba(hex_rgb(ACCENT) + (60,))};
-    color: rgba(255, 220, 205, 90); }}
+    color: rgba(255, 255, 255, 90); }}
 
 QPushButton[variant="danger"] {{
     background-color: {rgba(hex_rgb(DANGER) + (34,))};
     border: 1px solid {rgba(hex_rgb(DANGER_HOVER) + (130,))};
-    color: #f9a8a8; font-weight: 600;
+    color: #ff9c8f; font-weight: 600;
 }}
 QPushButton[variant="danger"]:hover   {{ background-color: {DANGER};
                                          border-color: {DANGER_HOVER};
                                          color: #ffffff; }}
-QPushButton[variant="danger"]:pressed {{ background-color: #7f1d1d; }}
+QPushButton[variant="danger"]:pressed {{ background-color: {DANGER}; }}
 QPushButton[variant="danger"]:disabled {{
     background-color: {rgba(hex_rgb(DANGER) + (14,))};
     border-color: {rgba(hex_rgb(DANGER_HOVER) + (50,))};
-    color: rgba(249, 168, 168, 90); }}
+    color: rgba(255, 156, 143, 90); }}
 
 QPushButton[variant="ready"] {{
     background-color: {rgba(hex_rgb(WARN) + (26,))};
@@ -557,6 +613,15 @@ QPushButton[variant="ready"]:disabled {{
     background-color: {rgba(hex_rgb(WARN) + (10,))};
     border-color: {rgba(hex_rgb(WARN) + (45,))};
     color: {rgba(hex_rgb(WARN) + (95,))}; }}
+
+/* The one in force out of a set of alternatives -- the operating mode, list
+   or grid.  A soft block, like the current tab: it marks a state, and a fill
+   in the accent colour would read as the next thing to press. */
+QPushButton[variant="chosen"] {{
+    background-color: rgba(255, 255, 255, 30);
+    border-color: rgba(255, 255, 255, 60);
+    color: {TEXT_BRIGHT}; font-weight: 600;
+}}
 
 QPushButton[variant="quiet"] {{
     background-color: rgba(255, 255, 255, 8);
@@ -583,23 +648,39 @@ QPushButton[density="compact"] {{ padding: 7px 8px; }}
 #SafetyButton {{
     background-color: {rgba(hex_rgb(DANGER) + (38,))};
     border: 1px solid {rgba(hex_rgb(DANGER_HOVER) + (140,))};
-    color: #f9a8a8; font-weight: 700; font-size: {pt(9)}pt;
-    padding: 9px 18px; border-radius: {RADIUS_CONTROL}px;
+    color: #ff9c8f; font-weight: 700; font-size: {pt(9)}pt;
+    padding: 7px 14px; border-radius: {RADIUS_CONTROL}px;
 }}
 #SafetyButton:hover {{ background-color: {DANGER_HOVER}; color: #ffffff;
-                       border-color: #f87171; }}
+                       border-color: {DANGER_HOVER}; }}
 #SafetyButton:disabled {{ background-color: rgba(255, 255, 255, 6);
                           border-color: rgba(255, 255, 255, 14);
                           color: {TEXT_DIM}; }}
 
 /* ---- Splitter, scroll --------------------------------------------- */
-#PanelToggle {{ color: {TEXT_MUTED}; }}
+/* The second row: which parts of the page are showing.  Drawn like the main
+   tabs -- no box, a soft block when on -- because they do the same kind of
+   job one level down. */
+#PanelToggle {{ color: {TEXT_MUTED}; background: transparent;
+                border: 1px solid transparent; padding: 5px 11px; }}
+#PanelToggle:hover {{ color: {TEXT_BRIGHT};
+                      background-color: rgba(255, 255, 255, 13); }}
 #PanelToggle:checked {{
     color: {TEXT_BRIGHT};
-    background-color: {rgba(tint(ACCENT, 28))};
-    border-color: {rgba(tint(ACCENT, 120))};
+    background-color: rgba(255, 255, 255, 26);
 }}
-#PanelToggle:focus {{ border-color: {ACCENT}; }}
+#PanelToggle:focus {{ border-color: {rgba(tint(ACCENT, 150))}; }}
+
+/* The edge between the sidebar and the rest: one hairline to look at, a
+   wider strip to take hold of. */
+#ShellSplit::handle:horizontal {{
+    width: 5px; margin: 0; border-radius: 0;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 transparent, stop:0.39 transparent,
+        stop:0.4 rgba(255, 255, 255, 24), stop:0.6 rgba(255, 255, 255, 24),
+        stop:0.61 transparent, stop:1 transparent);
+}}
+#ShellSplit::handle:horizontal:hover {{ background: {rgba(tint(ACCENT, 160))}; }}
 
 QSplitter::handle {{ background-color: rgba(255, 255, 255, 14);
                      margin: 12px 0; border-radius: 2px; }}
@@ -610,8 +691,15 @@ QScrollArea {{ border: none; }}
 QScrollBar:vertical {{ background: transparent; width: 10px;
                        margin: 2px 0 2px 0; }}
 QScrollBar::handle:vertical {{ background: rgba(255, 255, 255, 34);
-                               border-radius: 5px; min-height: 32px; }}
+                               border-radius: 3px; min-height: 32px;
+                               margin: 0 2px; }}
 QScrollBar::handle:vertical:hover {{ background: rgba(255, 255, 255, 62); }}
+QScrollBar:horizontal {{ background: transparent; height: 10px;
+                         margin: 0 2px 0 2px; }}
+QScrollBar::handle:horizontal {{ background: rgba(255, 255, 255, 34);
+                                 border-radius: 3px; min-width: 32px;
+                                 margin: 2px 0; }}
+QScrollBar::handle:horizontal:hover {{ background: rgba(255, 255, 255, 62); }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 
@@ -627,9 +715,8 @@ QPlainTextEdit {{
 }}
 
 /* ---- Status bar ---------------------------------------------------- */
-/* All that is left down here is the one-off message; the standing fields
-   moved up beside the title.  The bar hides itself when there is nothing to
-   say, so an empty strip is never taking a line off the run. */
+/* The standing run state along the bottom, and under it the one-off message,
+   which hides itself when there is nothing to say. */
 #StatusBar QLabel {{ color: {TEXT}; font-size: {pt(8)}pt;
                      font-family: {FONT_MONO}; }}
 

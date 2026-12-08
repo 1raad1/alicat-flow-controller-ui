@@ -10,7 +10,7 @@
   <img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6">
   <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white">
   <img alt="Qt for Python (PySide6)" src="https://img.shields.io/badge/UI-PySide6%20%2F%20Qt-41CD52?logo=qt&logoColor=white">
-  <img alt="Version 3.0.0" src="https://img.shields.io/badge/version-3.0.0-informational">
+  <img alt="Version 4.0.0" src="https://img.shields.io/badge/version-4.0.0-informational">
 </p>
 
 <p align="center">
@@ -26,14 +26,15 @@ https://github.com/user-attachments/assets/5711b1a9-1fce-4921-918c-9869ef5d3f1e
 
 <p align="center"><sub>
   A recorded sequence replayed on the rig while the controller interface and
-  burner response are monitored. 90-second excerpt, shown at 2x speed.
+  burner response are monitored. 90-second excerpt, shown at 2x speed. Recorded with
+  version 3; the window is laid out differently in version 4.
 </sub></p>
 
 > [!WARNING]
 > This is a supervisory control interface, not a safety system. Physical
 > interlocks and independent emergency shutdown protection must not depend on
 > Windows, Python, or the USB serial connection. Closing the application does
-> not make a controller forget its last setpoint; use **ZERO ALL** before
+> not make a controller forget its last setpoint; use **Zero all** before
 > shutdown when the process requires it.
 
 This is the one manual for the application. Each calculation is explained once, and later sections
@@ -125,13 +126,13 @@ For a package installation, use `python -m pip install -e ".[pressure]"`.
 
 ### 1.3 First connection
 
-1. Open **Connection & Assignment**.
+1. Open **Connection**.
 2. Select the COM port and baud rate.
 3. Click **Scan A-Z**.
 4. Assign a gas and a zone to each controller you intend to use.
 5. Select those controllers and click **Connect Selected**.
 6. Click **Start Live Monitor** and confirm that the readings are plausible.
-7. Open **Operation & Monitoring** to enter set points, start logging or run a saved sequence.
+7. Open **Operation** to enter set points, start logging or run a saved sequence.
 
 | Rule | Value | Code |
 | --- | --- | --- |
@@ -177,25 +178,59 @@ The staged target-flow calculator is enabled for two assignments, each with exac
 The calculator takes thermal input, H2 fraction by volume, Stage 1 fuel split, Stage 1 phi and
 global phi, and evaluates the flow targets of [Section 3.5](#35-flow-targets). It stores the
 targets and sends nothing ([`session.py:2204`](flow_controller/core/session.py#L2204)). Review them
-before using **SET ALL FLOWS**.
+before using **Set all flows**.
 
 ### 2.2 Interface
 
 | Tab | What you do there |
 | --- | --- |
-| **Connection & Assignment** | choose serial settings, scan the bus, inspect gas tables, assign roles, connect controllers, check live telemetry |
-| **Operation & Monitoring** | enter set points, set ramps and display scales, start logs, calculate staged targets, run sequences, run the optimiser, read the system log |
-| **Logging & Graphs** | plot flow, set point, pressure, temperature, set-point error or valve drive, and export the retained history |
-| **MEXA analyser** | connect the analyser stream and configure received-data logging ([Section 2.7](#27-mexa-analyser-link)) |
+| **Connection** | choose serial settings, scan the bus, inspect gas tables, assign roles, connect controllers, check live telemetry |
+| **Operation** | enter set points, set ramps and display scales, start logs, calculate staged targets, run sequences, run the optimiser, read the system log |
+| **Graphs** | plot flow, set point, pressure, temperature, set-point error or valve drive, and export the retained history |
+| **MEXA** | connect the analyser stream and configure received-data logging ([Section 2.7](#27-mexa-analyser-link)) |
 | **Camera** | discover USB cameras, choose the photo folder, control live view and capture ([Camera setup](docs/CAMERA.md)) |
 
-**Layout.** The tabs sit in the centre of the title bar. Layout controls for the active tab are on
-the left of the row beneath, safety actions are on the right, and run status is along the bottom.
-**Controls**, **Sequence** and **Plot controls** fold or reopen their panels without stopping
-acquisition or a running sequence. Drag a divider to resize, or double-click it to reset the split.
+**Window.** There is no title bar. The first row holds the tabs, the logging state, **Set all
+flows**, Settings and the minimise, maximise and close buttons. Drag an empty part of that row, or
+the name at the top of the sidebar, to move the window, and drag an edge or a corner to resize it
+([`qt_main_window.py:411`](flow_controller/ui/qt_main_window.py#L411), [`qt_win_frame.py:254`](flow_controller/ui/qt_win_frame.py#L254)). Off Windows
+the system's own title bar is kept ([`qt_win_frame.py:136`](flow_controller/ui/qt_win_frame.py#L136)).
+
+| In the first row | Shows | Click to | Code |
+| --- | --- | --- | --- |
+| Logging state | **Not logging**, in amber while monitoring runs with no log open. **REC** and the file name while a log is being written. | start or stop the log | [`qt_main_window.py:659`](flow_controller/ui/qt_main_window.py#L659) |
+| **Set all flows** | the number of set-point fields not yet sent | review and send them ([Section 2.3](#23-controls-and-safety)) | [`qt_main_window.py:692`](flow_controller/ui/qt_main_window.py#L692) |
+| Gear | | open Settings | |
+
+**Sidebar.** Drag its right edge to set its width, from 216 to 460 pixels at the default scale
+([`qt_sidebar.py:37`](flow_controller/ui/qt_sidebar.py#L37)).
+
+| Section | Contents | Code |
+| --- | --- | --- |
+| **Sequences** | every saved sequence, newest first, with its duration and keyframe count ([Section 2.4](#24-sequences)) | [`qt_sidebar.py:103`](flow_controller/ui/qt_sidebar.py#L103) |
+| **Camera** | **Open** shows a small camera view with a **Live view** button. **Camera tab** opens the full controls. | [`qt_sidebar.py:368`](flow_controller/ui/qt_sidebar.py#L368) |
+| **Links** | state of the Alicat bus, the MEXA analyser, the LabVIEW UDP listener and the camera. Click a row to open the tab that manages it. | [`qt_sidebar.py:452`](flow_controller/ui/qt_sidebar.py#L452) |
+| **Stops** | **Zero fuel** and **Zero all** ([Section 2.3](#23-controls-and-safety)) | |
+
+**Look.** **Settings > Glass > Window background** sets the whole window to **Frosted glass** or
+**Opaque** ([`qt_theme.py:172`](flow_controller/ui/qt_theme.py#L172)). Frosted glass is the Windows 11 acrylic
+backdrop. It needs Windows 11 build 22621 or later with **Transparency effects** switched on in
+Windows. Without them the button is disabled and the window is opaque
+([`qt_win_frame.py:168`](flow_controller/ui/qt_win_frame.py#L168)). The look changes on **Apply**, including during a
+run. Other appearance changes made during a run apply when it stops
+([`qt_main_window.py:816`](flow_controller/ui/qt_main_window.py#L816)).
+
+**Layout.** Layout controls for the active tab are in the row under the first. Run status is along
+the bottom, with the optimiser's progress while a test is running
+([`qt_main_window.py:707`](flow_controller/ui/qt_main_window.py#L707)). **Controls**, **Sequence** and **Plot controls**
+fold or reopen their panels without stopping acquisition or a running sequence. Drag a divider to resize, or double-click it to reset the split.
 With a divider focused, the arrow keys resize by 10 pixels, or 50 with Shift
 ([`qt_motion_panels.py:405`](flow_controller/ui/qt_motion_panels.py#L405)), and Enter folds or
 reopens the panel. **Reset layout** restores the default columns.
+
+On the **Operation** tab, a cards column too narrow for a full controller row shows each
+temperature under its pressure ([`qt_operation_tab.py:1907`](flow_controller/ui/qt_operation_tab.py#L1907)). A column
+narrower than that scrolls sideways. Folding **Controls** gives the cards the full width.
 
 **Start and stop buttons.** Logging, camera live view, video, bulb exposures and the temporary MEXA
 relay each use one button that shows the action available next. The video button tracks commands
@@ -249,13 +284,36 @@ affects the display only. The log keeps its equivalence-ratio columns.
 
 ### 2.3 Controls and safety
 
-These controls are available from every tab.
+These controls are available from every tab. **Set all flows** is in the first row. The two
+stops are at the foot of the sidebar and act at once, with no confirmation.
 
 | Control | Action | Code |
 | --- | --- | --- |
-| **SET ALL FLOWS** | queue the set point shown on every controller card | |
-| **ZERO FUEL** | zero every assigned controller whose gas name, trimmed and ignoring case, is not `Air` | [`safety.py:30`](flow_controller/domain/safety.py#L30) |
-| **ZERO ALL** | zero every assigned controller | |
+| **Set all flows** | show every set-point field beside the set point its controller reports, then queue them all on **Send** | [`qt_operation_tab.py:880`](flow_controller/ui/qt_operation_tab.py#L880) |
+| **Zero fuel** | zero every assigned controller whose gas name, trimmed and ignoring case, is not `Air` | [`safety.py:30`](flow_controller/domain/safety.py#L30) |
+| **Zero all** | zero every assigned controller | |
+
+**Unsent set points.** A field is marked **NOT SENT** on its card, and counted on **Set all
+flows**, when it has changed since it was last sent and its number $x$ differs from the set point
+$s$ the controller reports. Targets the calculator writes into the fields count as changed. A
+field that is not a number is marked too, and is left out of the send. With every field already
+matching, **Set all flows** sends nothing and says so.
+
+```math
+|x-s| > 0.0005\ \mathrm{SLPM}
+```
+
+Code: [`qt_widgets.py:970`](flow_controller/ui/qt_widgets.py#L970).
+
+<!-- code: flow_controller/ui/qt_widgets.py:965-970 -->
+```python
+if not self._touched:
+    return False
+typed = self.typed_setpoint()
+if typed is None or self._held is None:
+    return True
+return abs(typed - self._held) > 5e-4
+```
 
 **Zero commands.** A zero outranks every other command for its units.
 
@@ -339,7 +397,7 @@ does not store the measured response of the rig.
 **Record.**
 
 1. Start monitoring.
-2. Expand **Record / Replay Sequence** and click **Record**.
+2. Open the **Sequence** panel and click **Record**.
 3. Send set points. Each command becomes a keyframe.
 4. Stop recording. The file is saved as `.fcseq.json` under `Documents\Flow Controller\sequences`
    ([`session.py:118`](flow_controller/core/session.py#L118)).
@@ -382,8 +440,11 @@ return left.value + (right.value - left.value) * fraction
 
 A smooth transition has zero slope at both keyframes and cannot overshoot either value.
 
-**Replay.** Click a saved sequence to load it without moving the rig. The play button beside it
-loads and runs it once. Replay uses the current assignment, so a role recorded on controller `A`
+**Replay.** Saved sequences are listed in the sidebar and in the **Sequences** card on the
+**Operation** tab. Click a name to load it into the editor without moving the rig. The play button
+beside it loads it and runs it once. While it runs, its sidebar row shows the elapsed time and the
+button stops it. In the card, ✎ renames the file and ✕ deletes it after confirmation. Replay uses
+the current assignment, so a role recorded on controller `A`
 can run on controller `D`, and it is refused when a required role is missing.
 
 Before a replay starts, each measured flow $q$ is compared with its track's opening set point
@@ -453,7 +514,7 @@ is off by default and remembered. It also applies to logs started by LabVIEW. Ca
 asynchronous, so the photo is not a synchronisation mark for the first data row. A disconnected or
 busy camera skips the photo, and a failed capture is reported while logging continues.
 
-**Graph-history export.** **Logging & Graphs > History & Export** writes the retained history of
+**Graph-history export.** **Graphs > History & Export** writes the retained history of
 every assigned controller, not only the plotted series. CSV is always available and `.xlsx` needs
 `openpyxl`. The export takes a snapshot and writes it on a background thread
 ([`history_export.py:136`](flow_controller/core/history_export.py#L136)), so monitoring and graph
@@ -473,14 +534,14 @@ The application listens for two UDP datagrams, read without regard to case
 | `stop` | close the active log; with an armed optimiser test, first complete the delayed NO collection ([Section 4.7](#47-no-response-time-and-window-timing)) | [`session.py:2946`](flow_controller/core/session.py#L2946) |
 
 The listener starts on `127.0.0.1:61557` when the application opens
-([`qt_main_window.py:268`](flow_controller/ui/qt_main_window.py#L268)). Its controls are under
-**Operation & Monitoring > Logging & Acquisition**: **LabVIEW UDP host**, **LabVIEW UDP port**
+([`qt_main_window.py:205`](flow_controller/ui/qt_main_window.py#L205)). Its controls are under
+**Operation > Logging & Acquisition**: **LabVIEW UDP host**, **LabVIEW UDP port**
 and one button that changes between **Stop Listener** and **Start Listener**. A listener you have
 stopped stays stopped. Rows are written only while monitoring is running.
 
 ### 2.7 MEXA analyser link
 
-The **MEXA analyser** tab receives the MEXA-584L stream from the bridge on the analyser PC.
+The **MEXA** tab receives the MEXA-584L stream from the bridge on the analyser PC.
 
 | Route | Use | Guide |
 | --- | --- | --- |
@@ -2213,7 +2274,7 @@ integrations ([`optimiser_controller.py:501`](flow_controller/core/optimiser_con
    field and the transition, apply the flows with the normal controls and let the rig settle.
 4. **Prepare the measurement.** Switch the pilot off. Tick **Pilot is off throughout this
    measurement** and **Burner and flows are settled; analyser is settled or a calibrated delay is
-   available**. For live NO and O2, connect the bridge on the **MEXA analyser** tab with **Save
+   available**. For live NO and O2, connect the bridge on the **MEXA** tab with **Save
    received MEXA logs on this PC** on, then select **Capture NO/O2 automatically from the MEXA
    network link**. Without live capture, average the analyser's uncorrected dry NO and O2 by hand
    over the window.
@@ -2482,7 +2543,7 @@ Text that begins with `=`, `+`, `-` or `@` is prefixed with an apostrophe
 | Optimiser campaigns | wherever the `.fcbo.json` file is saved | none | [Section 5.2](#52-campaign-set-up-and-the-campaign-file) |
 | Full scale, MAX FLOW and ramp settings per unit | `unit_prefs.json` beside the project | `FLOW_CONTROLLER_UNIT_PREFS` | [`unit_prefs.py:34`](flow_controller/core/unit_prefs.py#L34) |
 | Combustion inlet and refresh settings | `combustion_prefs.json` beside the project | `FLOW_CONTROLLER_COMBUSTION_PREFS` | [`combustion_prefs.py:31`](flow_controller/core/combustion_prefs.py#L31) |
-| UI theme | `ui_theme.json` beside the project | `FLOW_CONTROLLER_UI_CONFIG` | [`qt_config.py:133`](flow_controller/ui/qt_config.py#L133) |
+| UI theme | `ui_theme.json` beside the project | `FLOW_CONTROLLER_UI_CONFIG` | [`qt_config.py:125`](flow_controller/ui/qt_config.py#L125) |
 
 The JSON preference files are optional. A missing or malformed file falls back to safe defaults
 and does not stop the application from starting. Appearance settings are previewed with **Apply**
@@ -2558,8 +2619,8 @@ Two scripts keep this manual in step with the code:
 
 The tests use synthetic records and hardware-free sessions. They do not replace acceptance on the
 rig. Before an experiment, verify scanning, device gas tables, assignments, readback, individual
-and batch set points, ramping, logging, reconnecting, the UDP commands, **ZERO FUEL** and
-**ZERO ALL** against the real installation, and check the LabVIEW channels, calibration, clocks
+and batch set points, ramping, logging, reconnecting, the UDP commands, **Zero fuel** and
+**Zero all** against the real installation, and check the LabVIEW channels, calibration, clocks
 and analyser.
 
 ### 6.4 Troubleshooting
@@ -2570,6 +2631,8 @@ and analyser.
 | Installation fails on a long path | Use `install.bat`, which places the environment under `%USERPROFILE%`. If pip still reports a deeply nested `No such file or directory`, move the project nearer the drive root or enable Windows long paths. |
 | The environment was created in an unexpected location | Some Microsoft Store Python installations redirect file writes. Install 64-bit Python from python.org, put `python.exe` on `PATH` and run `install.bat` again. |
 | A telemetry field is blank | Alicat firmware varies. The application tries combined telemetry first and falls back to individual register reads. An unsupported field stays blank, and the system log records the detected capability and any communication failure. |
+| **Frosted glass** cannot be selected | It needs Windows 11 build 22621 or later, and **Transparency effects** on under Windows Settings > Personalisation > Colours ([Section 2.2](#22-interface)). |
+| Set-point fields are off the right edge of the **Operation** tab | The window is too narrow for the sidebar, the controls column and a controller row side by side. Fold **Controls**, drag the sidebar narrower or widen the window. |
 | The analyser stream times out | Network status is separate from analyser readiness. Check the listener, firewall and network, not the measurement limits ([MEXA setup](docs/MEXA_SETUP.md)). |
 
 ## 7. References

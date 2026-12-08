@@ -11,9 +11,9 @@ survives a restart.  Cancel restores whatever was in force when the dialog
 opened, including any Applies made since — otherwise "cancel" would leave the
 window in a state the operator never chose.
 
-The dialog does not attempt to expose everything in the config.  The backdrop
-blobs stay in the file: they are five-element lists whose useful edits are
-compositional, and a row of spin boxes would be a worse editor than the JSON.
+The first thing on the Glass page is the one choice most people will make: the
+whole window frosted, or the whole window opaque.  It is offered only where the
+system can actually blur behind a window; elsewhere the page says why not.
 """
 
 from __future__ import annotations
@@ -23,13 +23,14 @@ import copy
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QFontDatabase
 from PySide6.QtWidgets import (
-    QColorDialog, QComboBox, QDialog, QDoubleSpinBox, QFormLayout,
+    QColorDialog, QComboBox, QDialog, QFormLayout,
     QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSlider,
     QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from . import qt_config
 from . import qt_theme as theme
+from . import qt_win_frame
 from .qt_widgets import GlassBackdrop, label
 
 
@@ -60,15 +61,19 @@ SPACING_LABELS = {
 
 # (key, caption, minimum, maximum)
 GLASS_ALPHAS = (
-    ('tint_alpha', 'Card opacity', 0, 255),
-    ('tint_soft_alpha', 'Unit card opacity', 0, 255),
-    ('tint_bar_alpha', 'Title/status bar opacity', 0, 255),
+    ('tint_alpha', 'Card opacity (frosted)', 0, 255),
+    ('tint_soft_alpha', 'Controller card opacity (frosted)', 0, 255),
+    ('tint_bar_alpha', 'Top row and status bar opacity (frosted)', 0, 255),
+    ('opaque_alpha', 'Card lift (opaque)', 0, 60),
     ('inset_alpha', 'Metric tile lift', 0, 60),
-    ('rim', 'Rim', 0, 120),
-    ('rim_high', 'Rim highlight', 0, 200),
-    ('rim_low', 'Rim shadow', 0, 120),
+    ('rim', 'Edge', 0, 120),
+    ('rim_high', 'Edge, top-left', 0, 200),
+    ('rim_low', 'Edge, bottom-right', 0, 120),
     ('sheen', 'Sheen', 0, 90),
 )
+
+#: The two looks, in the order they are offered.
+LOOKS = (('frosted', 'Frosted glass'), ('opaque', 'Opaque'))
 
 
 class Swatch(QPushButton):
@@ -285,9 +290,8 @@ class SettingsDialog(QDialog):
         self._hint(layout,
                    'Base size scales the whole interface — every other point '
                    'size is derived from it. The fallback font chains stay in '
-                   'the config file — the interface asks for DM Sans and the '
-                   'readings for a monospace face, each walking down '
-                   'its own chain to whatever this machine has.')
+                   'the config file — each face walks down its own chain to '
+                   'whatever this machine has.')
 
         self._section(layout, 'Corner radius')
         layout.addLayout(self._spin_form(self._working['radius'],
@@ -327,6 +331,19 @@ class SettingsDialog(QDialog):
         page, layout = self._page()
         glass = self._working['glass']
 
+        self._section(layout, 'Window background')
+        layout.addLayout(self._look_picker(glass))
+        if qt_win_frame.can_frost():
+            self._hint(layout,
+                       'Frosted glass shows a blur of whatever is behind the '
+                       'window. Opaque is one plain dark surface. Either way '
+                       'it is the whole window, and Apply changes it at once.')
+        else:
+            self._hint(layout,
+                       'Frosted glass needs Windows 11 with Transparency '
+                       'effects turned on (Settings > Personalisation > '
+                       'Colours). Until then the window is opaque.')
+
         self._section(layout, 'Sheet tints')
         layout.addLayout(self._swatch_grid(
             glass, {'tint': 'Card', 'tint_soft': 'Unit card',
@@ -335,9 +352,9 @@ class SettingsDialog(QDialog):
 
         self._section(layout, 'Transparency')
         self._hint(layout,
-                   'Lower opacity lets more of the backdrop through. Readings '
-                   'have to stay legible at a glance, so there is a practical '
-                   'floor well above zero.')
+                   'Lower opacity lets more of what is behind the window '
+                   'through. Readings have to stay legible at a glance, so '
+                   'there is a practical floor well above zero.')
         form = QFormLayout()
         form.setHorizontalSpacing(theme.PAD_LG)
         form.setVerticalSpacing(theme.PAD_SM)
@@ -345,26 +362,7 @@ class SettingsDialog(QDialog):
             form.addRow(self._field(caption),
                         self._slider(glass, key, low, high))
 
-        grain = QDoubleSpinBox()
-        grain.setRange(0.0, 0.30)
-        grain.setSingleStep(0.01)
-        grain.setDecimals(2)
-        grain.setValue(float(glass['grain']))
-        grain.valueChanged.connect(
-            lambda value: glass.__setitem__('grain', value))
-        form.addRow(self._field('Grain'), grain)
         layout.addLayout(form)
-
-        self._section(layout, 'Backdrop')
-        layout.addLayout(self._swatch_grid(
-            {'0': glass['backdrop_base'][0], '1': glass['backdrop_base'][1],
-             '2': glass['backdrop_base'][2]},
-            {'0': 'Top', '1': 'Middle', '2': 'Bottom'},
-            ['0', '1', '2'], columns=1))
-        self._hint(layout,
-                   'The coloured blooms behind the glass are edited in the '
-                   'config file — each is a position, size, colour and '
-                   'strength, and they are chosen against each other.')
         layout.addStretch(1)
         return page
 
@@ -413,6 +411,37 @@ class SettingsDialog(QDialog):
         row.addWidget(slider, 1)
         row.addWidget(readout)
         return holder
+
+    def _look_picker(self, glass):
+        """Frosted or opaque: two buttons, one of them always down.
+
+        Buttons rather than a dropdown because there are two answers and both
+        fit on the row, so the choice can be read without opening anything.
+        """
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(theme.PAD_SM)
+        available = qt_win_frame.can_frost()
+        current = glass.get('mode', 'frosted')
+        self.look_buttons = {}
+
+        def choose(mode):
+            glass['mode'] = mode
+            for key, button in self.look_buttons.items():
+                button.setChecked(key == mode)
+
+        for mode, text in LOOKS:
+            button = QPushButton(text)
+            button.setObjectName('PanelToggle')
+            button.setCheckable(True)
+            button.setChecked(mode == current)
+            button.clicked.connect(lambda _checked=False, value=mode:
+                                   choose(value))
+            row.addWidget(button)
+            self.look_buttons[mode] = button
+        self.look_buttons['frosted'].setEnabled(available)
+        row.addStretch(1)
+        return row
 
     # -- commit -----------------------------------------------------------
     def _emit(self):

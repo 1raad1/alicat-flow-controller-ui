@@ -1,4 +1,4 @@
-"""Title navigation, workspace tools and default listener behavior."""
+"""First-row navigation, workspace tools and default listener behavior."""
 import os
 import tempfile
 import unittest
@@ -41,13 +41,19 @@ class WindowLayoutTests(unittest.TestCase):
         self.app.processEvents()
         self.addCleanup(self.window.close)
 
-    def test_navigation_is_centred_in_title_bar_and_switches_pages(self):
+    def test_navigation_starts_the_first_row_and_switches_pages(self):
         window = self.window
         nav = window._nav_tabs
         self.assertTrue(window.title_bar.isAncestorOf(nav))
         self.assertTrue(window._tabs.tabBar().isHidden())
-        centre = nav.mapTo(window.title_bar, nav.rect().center()).x()
-        self.assertAlmostEqual(centre, window.title_bar.rect().center().x(), delta=2)
+        # The tabs lead the row, beside the sidebar; the run controls and the
+        # window's own buttons follow them at its right-hand end.
+        left = nav.mapTo(window.title_bar, nav.rect().topLeft()).x()
+        self.assertLess(left, window.title_bar.width() // 8)
+        self.assertEqual(nav.count(), window._tabs.count())
+        self.assertLess(
+            window.sidebar.mapTo(window, window.sidebar.rect().topRight()).x(),
+            window.title_bar.mapTo(window, window.title_bar.rect().topLeft()).x())
         nav.setCurrentIndex(1)
         self.assertIs(window._tabs.currentWidget(), window.operation_tab)
         self.assertIs(window._layout_stack.currentWidget(), window.operation_tab.panel_bar)
