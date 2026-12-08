@@ -4,7 +4,7 @@
 > This document records an earlier design and implementation. The current
 > desktop interface mounts the Bayesian optimiser instead of the agent launcher
 > and does not start the agent IPC gateway. Do not use this plan as operating
-> guidance. See the project [README](../README.md#bayesian-optimiser) for current
+> guidance. See the project [README](../README.md#5-bayesian-optimiser-running-a-campaign) for current
 > behaviour.
 
 The sections below are retained as design history. References to the "current
