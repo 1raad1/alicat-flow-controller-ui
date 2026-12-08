@@ -94,6 +94,8 @@ NATIVE_STYLES = (WS_CAPTION | WS_THICKFRAME | WS_SYSMENU
 WM_NCCALCSIZE = 0x0083
 WM_NCHITTEST = 0x0084
 WM_SYSCOMMAND = 0x0112
+WM_ENTERSIZEMOVE = 0x0231
+WM_EXITSIZEMOVE = 0x0232
 
 #: What ``WM_NCHITTEST`` may answer.  ``HT_CAPTION`` is the one that makes an
 #: empty stretch of the top row drag the window, maximise on a double click and
@@ -170,10 +172,25 @@ def transparency_enabled():
 #: through the accent policy instead.
 BACKDROP_BUILD = 22621
 ACCENT_BUILD = 10240
+#: Windows 10 1803: the first build with the acrylic accent, whose blur is
+#: wider than the plain one's.
+ACRYLIC_ACCENT_BUILD = 17134
+#: The first Windows 11.  Before it, a window with the acrylic accent trails
+#: behind the mouse while it is dragged.
+SMOOTH_ACRYLIC_BUILD = 22000
 
 WCA_ACCENT_POLICY = 19
 ACCENT_DISABLED = 0
 ACCENT_ENABLE_BLURBEHIND = 3
+ACCENT_ENABLE_ACRYLICBLURBEHIND = 4
+#: The acrylic accent lays this colour over its blur: alpha, blue, green, red.
+#: With no alpha at all Windows draws no blur, so it is given the least there
+#: is; the window's own tint does the colouring.
+ACRYLIC_GRADIENT = 0x01000000
+
+#: Windows whose blur is the accent, by handle, so the blur can be made
+#: plain while one of them is being dragged.
+_ACCENT_WINDOWS = set()
 
 
 class _AccentPolicy(ctypes.Structure):
@@ -194,8 +211,7 @@ def frost_method():
     later, which brings its own tint.  ``'accent'`` is the blur-behind accent
     of Windows 10 and the first Windows 11, which is a blur and nothing else:
     the window has to lay its own tint over it (see ``qt_theme.FROST_TINT``).
-    Plain blur is used there rather than the acrylic accent, which makes a
-    window lag behind the mouse while it is dragged on Windows 10.
+    Which accent that is, is ``accent_policy``'s business.
     """
     if not is_native() or not transparency_enabled():
         return None
@@ -212,14 +228,32 @@ def can_frost():
     return frost_method() is not None
 
 
-def _set_accent(hwnd, enabled):
-    policy = _AccentPolicy(
-        ACCENT_ENABLE_BLURBEHIND if enabled else ACCENT_DISABLED, 0, 0, 0)
+def accent_policy(enabled, moving=False, build=None):
+    """The accent a window is given, as ``(state, gradient)``.
+
+    The acrylic accent is used wherever Windows has it, because its blur is
+    the widest the accent call offers; Windows fixes the width, and there is
+    nothing to ask for beyond it.  On Windows 10 a window with that accent
+    trails behind the mouse while it is dragged, so for as long as a window
+    is ``moving`` it is given the plain blur instead.
+    """
+    if not enabled:
+        return ACCENT_DISABLED, 0
+    build = sys.getwindowsversion().build if build is None else build
+    if build < ACRYLIC_ACCENT_BUILD or (moving and build < SMOOTH_ACRYLIC_BUILD):
+        return ACCENT_ENABLE_BLURBEHIND, 0
+    return ACCENT_ENABLE_ACRYLICBLURBEHIND, ACRYLIC_GRADIENT
+
+
+def _set_accent(hwnd, enabled, moving=False):
+    state, gradient = accent_policy(enabled, moving)
+    policy = _AccentPolicy(state, 0, gradient, 0)
     data = _CompositionData(WCA_ACCENT_POLICY, ctypes.pointer(policy),
                             ctypes.sizeof(policy))
     call = _user32.SetWindowCompositionAttribute
     call.argtypes = [wintypes.HWND, ctypes.POINTER(_CompositionData)]
     call.restype = ctypes.c_int
+    (_ACCENT_WINDOWS.add if enabled else _ACCENT_WINDOWS.discard)(hwnd.value)
     return bool(call(hwnd, ctypes.byref(data)))
 
 
@@ -356,6 +390,12 @@ def handle_native_event(widget, message_type, message, caption_at=None):
     if not is_native(widget) or bytes(message_type) not in _MSG_TYPES:
         return None
     msg = wintypes.MSG.from_address(int(message))
+    if msg.message in (WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE):
+        # The start and the end of a drag or a resize: see ``accent_policy``.
+        if msg.hWnd in _ACCENT_WINDOWS:
+            _set_accent(wintypes.HWND(msg.hWnd), True,
+                        moving=msg.message == WM_ENTERSIZEMOVE)
+        return None
     if msg.message == WM_NCCALCSIZE:
         # wParam clear means Windows is only asking where the client area
         # *would* be; there is no rectangle to adjust and the default answer

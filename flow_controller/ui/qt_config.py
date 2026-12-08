@@ -30,6 +30,9 @@ DEFAULTS = {
     # values below are the dark look; ``light`` further down lists what the
     # light look changes.
     'mode': 'dark',
+    # True paints the window in ``bg`` with nothing showing through it, on a
+    # machine that could have frosted it.
+    'opaque': False,
     'font': {
         # Split family from fallback so the settings dialog can drive the
         # family with an installed-font dropdown while the fallback chain --
@@ -298,10 +301,16 @@ def resolved(config):
 
 
 def save_mode(mode, config_path=None):
-    """Record light or dark in the file, leaving the rest of it alone.
+    """Record light or dark in the file, leaving the rest of it alone."""
+    return save_appearance(mode=mode, config_path=config_path)
 
-    Returns an error string, or None.  A file that cannot be read is
-    replaced: it was not being used anyway.
+
+def save_appearance(mode=None, opaque=None, config_path=None):
+    """Record the choices the window offers, leaving the rest of the file.
+
+    A choice left as ``None`` is not touched.  Returns an error string, or
+    None.  A file that cannot be read is replaced: it was not being used
+    anyway.
     """
     target = Path(config_path) if config_path else path()
     raw = {}
@@ -313,7 +322,10 @@ def save_mode(mode, config_path=None):
             raw = {}
         if not isinstance(raw, dict):
             raw = {}
-    raw['mode'] = mode if mode in MODES else MODES[0]
+    if mode is not None:
+        raw['mode'] = mode if mode in MODES else MODES[0]
+    if opaque is not None:
+        raw['opaque'] = bool(opaque)
     return save(raw, target)
 
 

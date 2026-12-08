@@ -14,11 +14,12 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (
-    QColor, QGuiApplication, QIcon, QPainter, QPainterPath, QPen,
+    QColor, QGuiApplication, QIcon, QKeySequence, QPainter, QPainterPath,
+    QPen, QShortcut,
 )
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QMessageBox, QPushButton, QSizePolicy, QSplitter,
+    QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSplitter,
     QSplitterHandle, QStackedWidget, QTabBar, QTabWidget, QVBoxLayout,
     QWidget,
 )
@@ -55,6 +56,10 @@ STATUS_FIELDS = (
 
 SEQ_WORDS = {SEQ_IDLE: 'idle', SEQ_RECORDING: 'RECORDING',
              SEQ_REPLAYING: 'REPLAYING'}
+
+#: The function key of each batch command, by the name ``SafetyBar`` gives
+#: its button.
+SAFETY_KEYS = {'SET ALL FLOWS': 'F5', 'ZERO FUEL': 'F9', 'ZERO ALL': 'F12'}
 
 #: Height of the first row, and so of the sidebar's brand row beside it.
 ROW_HEIGHT = 48
@@ -199,6 +204,7 @@ class MainWindow(QMainWindow):
         self._message_timer.timeout.connect(lambda: self.show_message(''))
 
         self._build_ui()
+        self._build_shortcuts()
         # Window-level connections survive UI rebuilds without duplication.
         self._connect_session()
         self._sync_from_session()
@@ -314,14 +320,14 @@ class MainWindow(QMainWindow):
         self._send_slot.setContentsMargins(0, 0, 0, 0)
         row.addLayout(self._send_slot)
 
-        # The one appearance choice: light or dark.
+        # Appearance: light or dark, and frosted or opaque, in a menu.
         mode = QPushButton()
         mode.setObjectName('IconButton')
         mode.setIconSize(QSize(theme.scale(15), theme.scale(15)))
         mode.setFixedSize(theme.scale(30), theme.scale(28))
         mode.setCursor(Qt.CursorShape.PointingHandCursor)
         mode.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        mode.clicked.connect(self.toggle_mode)
+        mode.clicked.connect(self._show_appearance_menu)
         self._mode_button = mode
         self._paint_mode_button()
         row.addWidget(mode)
@@ -532,7 +538,8 @@ class MainWindow(QMainWindow):
         send.setCursor(Qt.CursorShape.PointingHandCursor)
         send.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         send.setToolTip('Review every setpoint field against what its '
-                        'controller holds, then send them together.')
+                        'controller holds, then send them together '
+                        f"({SAFETY_KEYS['SET ALL FLOWS']}).")
         self._send_slot.addWidget(send)
         self._send_button = send
         for key, text, name, icon_color in (
@@ -544,6 +551,8 @@ class MainWindow(QMainWindow):
             button.setIcon(qt_icons.icon('octagon', icon_color, 15))
             button.setIconSize(QSize(theme.scale(15), theme.scale(15)))
             button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setToolTip(
+                f"{button.toolTip().rstrip('.')} ({SAFETY_KEYS[key]}).")
 
         sidebar = Sidebar(self.session, self.camera, self.operation_tab, stops,
                           row_height=theme.scale(ROW_HEIGHT),
@@ -568,6 +577,24 @@ class MainWindow(QMainWindow):
         """Set all flows: show what would change, send on confirmation."""
         self._tabs.setCurrentWidget(self.operation_tab)
         self.operation_tab.review_send_all()
+
+    def _build_shortcuts(self):
+        """Give each batch command its function key.
+
+        Built once and kept through every rebuild.  A key is a click on the
+        button, so it has the button's arming rule, and the send still asks
+        before it writes.  The keys answer on every page and in every window
+        of the application that is not shut out by a dialog; while a dialog
+        is open they do nothing, as the buttons under it do nothing.
+        """
+        self._shortcuts = {}
+        for name, key in SAFETY_KEYS.items():
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
+            shortcut.setAutoRepeat(False)
+            shortcut.activated.connect(
+                lambda name=name: self._safety.buttons[name].click())
+            self._shortcuts[name] = shortcut
 
     def _toggle_logging(self):
         """Start or stop the log, exactly as the Operation page's button does."""
@@ -807,22 +834,67 @@ class MainWindow(QMainWindow):
         config = self._pending_config or theme.CONFIG
         return 'light' if config.get('mode') == 'light' else 'dark'
 
+    def _wanted_opaque(self):
+        """Whether the window is opaque, now or once the run has stopped."""
+        return bool((self._pending_config or theme.CONFIG).get('opaque'))
+
     def _paint_mode_button(self):
         button = getattr(self, '_mode_button', None)
         if button is None:
             return
-        # The button shows where a click goes, not where the window is.
-        other = 'dark' if self._wanted_mode() == 'light' else 'light'
-        button.setIcon(qt_icons.icon('sun' if other == 'light' else 'moon',
-                                     theme.TEXT_BRIGHT, 15))
-        button.setToolTip(f'Switch to {other} mode')
+        button.setIcon(qt_icons.icon(
+            'sun' if self._wanted_mode() == 'light' else 'moon',
+            theme.TEXT_BRIGHT, 15))
+        button.setToolTip('Appearance')
+
+    def appearance_menu(self):
+        """The menu under the appearance button, ticked as things stand."""
+        # A child of the window, not of the button: choosing from it can
+        # rebuild the first row, and the button with it.
+        menu = QMenu(self)
+        wanted = self._wanted_mode()
+        for mode, text in (('dark', 'Dark'), ('light', 'Light')):
+            action = menu.addAction(text)
+            action.setCheckable(True)
+            action.setChecked(mode == wanted)
+            action.triggered.connect(
+                lambda _checked=False, mode=mode: self.set_mode(mode))
+        menu.addSeparator()
+        can_frost = qt_win_frame.can_frost()
+        opaque = menu.addAction('Opaque window')
+        opaque.setCheckable(True)
+        # Where Windows cannot blur behind the window there is no choice.
+        opaque.setChecked(self._wanted_opaque() or not can_frost)
+        opaque.setEnabled(can_frost)
+        opaque.triggered.connect(self.set_opaque)
+        return menu
+
+    def _show_appearance_menu(self):
+        menu = self.appearance_menu()
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        button = self._mode_button
+        corner = button.mapToGlobal(
+            QPoint(button.width(), button.height() + theme.PAD_XS))
+        menu.popup(QPoint(corner.x() - menu.sizeHint().width(), corner.y()))
+
+    def set_mode(self, mode):
+        """Light or dark, remembered."""
+        self._choose(mode='light' if mode == 'light' else 'dark')
 
     def toggle_mode(self):
         """Switch between light and dark, and remember the choice."""
-        mode = 'dark' if self._wanted_mode() == 'light' else 'light'
-        config = copy.deepcopy(theme.CONFIG)
-        config['mode'] = mode
-        error = qt_config.save_mode(mode)
+        self.set_mode('dark' if self._wanted_mode() == 'light' else 'light')
+
+    def set_opaque(self, opaque):
+        """An opaque window, or the frosted one, remembered."""
+        self._choose(opaque=bool(opaque))
+
+    def _choose(self, **choice):
+        config = copy.deepcopy(self._pending_config or theme.CONFIG)
+        if all(config.get(key) == value for key, value in choice.items()):
+            return
+        config.update(choice)
+        error = qt_config.save_appearance(**choice)
         self._retheme(config)
         if error:
             self.show_message(f'Could not save the choice: {error}')
@@ -839,11 +911,10 @@ class MainWindow(QMainWindow):
             self._pending_config = config if changes else None
             self._theme_pending = changes
             self._paint_mode_button()
-            mode = 'Light' if config.get('mode') == 'light' else 'Dark'
             self.show_message(
-                f'{mode} mode is saved. It applies when the controllers are '
+                'Saved. The appearance changes when the controllers are '
                 'disconnected, or the next time the application starts.'
-                if changes else f'Staying in {mode.lower()} mode.')
+                if changes else 'The appearance stays as it is.')
             return
         self._pending_config = config
         self._rebuild()
