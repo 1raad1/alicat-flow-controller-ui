@@ -19,9 +19,9 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSplitter,
-    QSplitterHandle, QStackedWidget, QTabBar, QTabWidget, QVBoxLayout,
-    QWidget,
+    QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSlider,
+    QSplitter, QSplitterHandle, QStackedWidget, QTabBar, QTabWidget,
+    QVBoxLayout, QWidget, QWidgetAction,
 )
 
 from .. import APP_VERSION
@@ -320,7 +320,7 @@ class MainWindow(QMainWindow):
         self._send_slot.setContentsMargins(0, 0, 0, 0)
         row.addLayout(self._send_slot)
 
-        # Appearance: light or dark, and frosted or opaque, in a menu.
+        # Appearance: light or dark, frosted or opaque, and how frosted.
         mode = QPushButton()
         mode.setObjectName('IconButton')
         mode.setIconSize(QSize(theme.scale(15), theme.scale(15)))
@@ -842,9 +842,7 @@ class MainWindow(QMainWindow):
         button = getattr(self, '_mode_button', None)
         if button is None:
             return
-        button.setIcon(qt_icons.icon(
-            'sun' if self._wanted_mode() == 'light' else 'moon',
-            theme.TEXT_BRIGHT, 15))
+        button.setIcon(qt_icons.icon('settings', theme.TEXT_BRIGHT, 15))
         button.setToolTip('Appearance')
 
     def appearance_menu(self):
@@ -867,7 +865,39 @@ class MainWindow(QMainWindow):
         opaque.setChecked(self._wanted_opaque() or not can_frost)
         opaque.setEnabled(can_frost)
         opaque.triggered.connect(self.set_opaque)
+        menu.blur_slider = None
+        if can_frost and not self._wanted_opaque():
+            menu.addAction(self._blur_row(menu))
         return menu
+
+    def _blur_row(self, menu):
+        """The blur-strength slider, as an entry of the appearance menu."""
+        row = QWidget()
+        row.setObjectName('MenuRow')
+        line = QHBoxLayout(row)
+        # The text of a menu entry starts past the column of ticks.
+        line.setContentsMargins(theme.scale(30), theme.PAD_XS,
+                                theme.scale(12), theme.PAD_XS)
+        line.setSpacing(theme.PAD_MD)
+        line.addWidget(label('Blur strength', size=10,
+                             object_name='MenuRowLabel'))
+        slider = QSlider(Qt.Orientation.Horizontal)
+        slider.setRange(0, 100)
+        slider.setPageStep(10)
+        slider.setFixedWidth(theme.scale(120))
+        slider.setCursor(Qt.CursorShape.PointingHandCursor)
+        slider.setAccessibleName('Blur strength')
+        slider.setValue(self._wanted_blur())
+        slider.valueChanged.connect(self.set_blur)
+        line.addWidget(slider)
+        menu.blur_slider = slider
+        # Dragging changes the window as it goes; the file is written once.
+        before = slider.value()
+        menu.aboutToHide.connect(
+            lambda: self._save_blur() if slider.value() != before else None)
+        action = QWidgetAction(menu)
+        action.setDefaultWidget(row)
+        return action
 
     def _show_appearance_menu(self):
         menu = self.appearance_menu()
@@ -888,6 +918,32 @@ class MainWindow(QMainWindow):
     def set_opaque(self, opaque):
         """An opaque window, or the frosted one, remembered."""
         self._choose(opaque=bool(opaque))
+
+    def _wanted_blur(self):
+        """Where the blur-strength slider stands, from 0 to 100."""
+        config = self._pending_config
+        if config is None:
+            return theme.BLUR
+        return theme.blur_strength(qt_config.resolved(config)['glass'],
+                                   qt_win_frame.frost_method(),
+                                   config.get('blur'))
+
+    def set_blur(self, strength):
+        """How much the frosted window hides, changed without a rebuild.
+
+        Nothing but the window's tint depends on it, so unlike the other
+        choices it is applied at once, during a run as well.
+        """
+        strength = max(0, min(100, int(strength)))
+        if self._pending_config is not None:
+            self._pending_config['blur'] = strength
+        theme.set_blur(strength)
+        self.centralWidget().update()
+
+    def _save_blur(self):
+        error = qt_config.save_appearance(blur=theme.CONFIG.get('blur'))
+        if error:
+            self.show_message(f'Could not save the choice: {error}')
 
     def _choose(self, **choice):
         config = copy.deepcopy(self._pending_config or theme.CONFIG)

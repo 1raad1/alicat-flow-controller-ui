@@ -124,6 +124,68 @@ def font_pt(size):
     return max(6, round(size * FONT_SCALE))
 
 
+#: The alpha of the tint the window lays over Windows' blur, at the two ends
+#: of the blur-strength slider.  Where the blur is the accent the window
+#: always lays a tint; over the system backdrop, which is tinted already, the
+#: slider starts from none.
+FROST_ALPHA_RANGE = {'accent': (128, 250), 'backdrop': (0, 235)}
+
+
+def _blur_setting(value):
+    """A saved blur strength as a number from 0 to 100, or ``None``."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return max(0.0, min(100.0, float(value)))
+
+
+def frost_alpha(glass, method, strength=None):
+    """The alpha of the window's own tint, for a blur strength.
+
+    Windows fixes how wide its blur is, so strength is given by the tint laid
+    over the blur: the more of it, the less of what is behind the window
+    comes through.  With no strength chosen the alpha is the configured one.
+    """
+    if method not in FROST_ALPHA_RANGE:
+        return 0
+    strength = _blur_setting(strength)
+    if strength is None:
+        return int(glass['frost_alpha']) if method == 'accent' else 0
+    low, high = FROST_ALPHA_RANGE[method]
+    return round(low + (high - low) * strength / 100)
+
+
+def blur_strength(glass, method, strength=None):
+    """Where the slider stands: the chosen strength, or the configured look's."""
+    chosen = _blur_setting(strength)
+    if chosen is not None:
+        return round(chosen)
+    if method not in FROST_ALPHA_RANGE:
+        return 0
+    low, high = FROST_ALPHA_RANGE[method]
+    alpha = frost_alpha(glass, method)
+    return max(0, min(100, round(100 * (alpha - low) / (high - low))))
+
+
+def frost_tint(glass, method, strength=None):
+    """The window's own tint over the blur, or ``None`` for no tint."""
+    alpha = frost_alpha(glass, method, strength)
+    return tint(glass['frost'], alpha) if alpha > 0 else None
+
+
+def set_blur(strength):
+    """Change the blur strength in place.
+
+    Only the window's tint depends on it, and that is read each time the
+    window is painted, so nothing has to be rebuilt: the caller repaints.
+    """
+    CONFIG['blur'] = strength
+    glass = qt_config.resolved(CONFIG)['glass']
+    method = qt_win_frame.frost_method()
+    globals().update(
+        BLUR=blur_strength(glass, method, strength),
+        FROST_TINT=frost_tint(glass, method, strength) if FROSTED else None)
+
+
 def scale(pixels):
     """Scale a design-time pixel width by the user's base font size.
 
@@ -223,9 +285,11 @@ def apply(config=None):
         INK=ink, WELL=hex_rgb(glass['well']),
         WELL_GAIN=float(glass['well_gain']),
         FROSTED=frosted, OPAQUE=opaque,
-        # The window's own tint, where the blur comes with none.
-        FROST_TINT=(tint(glass['frost'], glass['frost_alpha'])
-                    if frosted and method == 'accent' else None),
+        BLUR=blur_strength(glass, method, palette.get('blur')),
+        # The window's own tint: all the tint there is where the blur comes
+        # with none, and the chosen blur strength everywhere.
+        FROST_TINT=(frost_tint(glass, method, palette.get('blur'))
+                    if frosted else None),
         GLASS_TINT=(tint(glass['tint'], glass['tint_alpha'])
                     if frosted else lift),
         GLASS_TINT_SOFT=(tint(glass['tint_soft'], glass['tint_soft_alpha'])
@@ -552,6 +616,8 @@ QMenu::indicator {{
     margin-left: 8px;
 }}
 QMenu::indicator:checked {{ image: {_chevron('tick', ACCENT_LINE)}; }}
+#MenuRow {{ background-color: transparent; }}
+#MenuRowLabel {{ color: {TEXT}; }}
 QMenu#CombustionSettingsMenu {{
     background-color: {BG_CARD_ALT};
     border: 1px solid {BORDER};

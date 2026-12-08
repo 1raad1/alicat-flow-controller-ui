@@ -33,6 +33,10 @@ DEFAULTS = {
     # True paints the window in ``bg`` with nothing showing through it, on a
     # machine that could have frosted it.
     'opaque': False,
+    # Blur strength, 0 to 100: how much the frosted window hides of what is
+    # behind it (see ``qt_theme.frost_tint``).  ``None`` is the look the
+    # ``glass`` section describes.
+    'blur': None,
     'font': {
         # Split family from fallback so the settings dialog can drive the
         # family with an installed-font dropdown while the fallback chain --
@@ -305,7 +309,7 @@ def save_mode(mode, config_path=None):
     return save_appearance(mode=mode, config_path=config_path)
 
 
-def save_appearance(mode=None, opaque=None, config_path=None):
+def save_appearance(mode=None, opaque=None, blur=None, config_path=None):
     """Record the choices the window offers, leaving the rest of the file.
 
     A choice left as ``None`` is not touched.  Returns an error string, or
@@ -326,6 +330,8 @@ def save_appearance(mode=None, opaque=None, config_path=None):
         raw['mode'] = mode if mode in MODES else MODES[0]
     if opaque is not None:
         raw['opaque'] = bool(opaque)
+    if blur is not None:
+        raw['blur'] = max(0, min(100, int(blur)))
     return save(raw, target)
 
 
