@@ -489,6 +489,50 @@ class QtOptimiserTests(unittest.TestCase):
         self.assertIsNotNone(self.controller.experiment.pending, self.controller.last_message)
         self.assertTrue(self.session.setpoint_queue.empty())
 
+    def test_the_lane_has_one_entry_per_finished_test_and_the_test_in_hand(self):
+        pane = OptimiserPane(self.controller)
+        self.addCleanup(pane.close)
+        # setUp left one suggested test waiting: it is the entry in hand.
+        self.assertEqual(pane._entries, {})
+        self.assertFalse(pane.current_item.isHidden())
+        self.assertEqual(pane.current_title.text(), "Test 01")
+        self.assertIn("NH3 Stage 1", pane.current_targets.text())
+        self.assertEqual(pane.start_button.property("variant"), "accent")
+        self.assertIsNone(pane.ask_button.property("variant"))
+
+        self.controller.start_window(True, True)
+        self.publish(2)
+        self.publish(5)
+        self.controller.finish_window()
+        self.assertEqual(pane.save_button.property("variant"), "accent")
+        self.controller.complete(100, 10, basis_confirmed=True)
+        first = self.controller.experiment.trials[0]["id"]
+        self.assertEqual(list(pane._entries), [first])
+        self.assertEqual(pane._entries[first][1].state, "best")
+        self.assertTrue(pane._entries[first][1].last)
+        self.assertTrue(pane.current_item.isHidden())
+        self.assertEqual(pane.ask_button.property("variant"), "accent")
+
+        self.controller.experiment.add_trial({"point": [.4, 1.1, .8], "method": "test"})
+        self.controller.invalidate("flame lifted")
+        second = self.controller.experiment.trials[1]["id"]
+        self.assertEqual(list(pane._entries), [first, second])
+        self.assertEqual(pane._entries[second][1].state, "invalid")
+        self.assertFalse(pane._entries[first][1].last)
+        # An entry already drawn is kept, not rebuilt, when nothing about it changed.
+        kept = pane._entries[first][1]
+        pane.refresh()
+        self.assertIs(pane._entries[first][1], kept)
+
+    def test_the_model_views_sit_beside_the_lane(self):
+        pane = OptimiserPane(self.controller)
+        self.addCleanup(pane.close)
+        self.assertEqual([pane.tabs.tabText(i) for i in range(pane.tabs.count())],
+                         ["History", "Operating-space maps", "NO response time"])
+        self.assertIs(pane.splitter.widget(1), pane.tabs.parentWidget())
+        self.assertTrue(pane.splitter.widget(0).isAncestorOf(pane.lane_scroll))
+        self.assertTrue(pane.splitter.widget(0).isAncestorOf(pane.ask_button))
+
     def test_retheme_preserves_campaign_and_manual_text(self):
         self.session.is_monitoring = False
         self.session.controllers_connected = False

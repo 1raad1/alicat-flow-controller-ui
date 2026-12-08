@@ -2,14 +2,16 @@
 
 from pathlib import Path
 from copy import deepcopy
+from datetime import datetime
 
 import numpy as np
 
-from PySide6.QtCore import Qt, QThread, Signal, QRectF
+from PySide6.QtCore import Qt, QPoint, QPointF, QThread, QTimer, Signal, QRectF
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout,
-    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMessageBox, QPushButton, QScrollArea, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
+    QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QMessageBox, QPushButton, QScrollArea, QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget,
 )
 import pyqtgraph as pg
 
@@ -20,8 +22,9 @@ from ..domain.bayesian import SearchConfig, finite
 from ..domain.convergence import (DEFAULT_CONSECUTIVE, DEFAULT_MIN_IMPROVEMENT_PPM,
                                   MIN_TESTS_PER_VARIABLE)
 from ..domain.gas_properties import O2_CORRECTION_AIR_PERCENT
+from ..domain.roles import ROLE_LABELS
 from . import qt_theme as theme
-from .qt_widgets import Card
+from .qt_widgets import divider, label, paint_glass
 
 
 SUFFIX = ".fcbo.json"
@@ -30,6 +33,11 @@ PRESSURE_LABELS = {"rms_pa": "RMS", "peak_abs_pa": "Peak excursion",
 PRESSURE_UNITS = {"rms_pa": "Pa", "peak_abs_pa": "Pa", "dominant_amplitude_pa": "Pa RMS"}
 # Pressure response shown beside each test in History; the maps choose their own.
 HISTORY_PRESSURE_METRIC = "rms_pa"
+#: Widest the lane of tests and the bar under it are drawn, in logical pixels.
+#: A line of text much longer than this is hard to follow across a wide window.
+LANE_WIDTH = 780
+#: Width the model's views start at, beside the lane.
+MODEL_WIDTH = 440
 MAP_VARIABLES = {"h2_fraction": ("H2 in fuel", "%", 100),
                  "phi_stage1": ("Stage-1 phi", "", 1),
                  "phi_overall": ("Overall phi", "", 1),
@@ -722,50 +730,193 @@ class ExperimentDialog(QDialog):
         self.error.setText("")
 
 
-class OptimiserPane(Card):
-    """The optimiser's controls.  It fills its own page (``OptimiserTab``),
-    so it does not fold away."""
+def point_values(config, point):
+    """One operating point as (caption, value) pairs, in the order it is read."""
+    request = config.request(point)
+    pairs = [("H2 in fuel", f"{request.h2_fraction * 100:.4g} %"),
+             ("Stage-1 φ", f"{request.phi_stage1:.4g}"),
+             ("Overall φ", f"{request.phi_global:.4g}"),
+             ("Thermal input", f"{request.power_kw:.4g} kW")]
+    if config.throughput == "bulk_velocity":
+        pairs.append(("Inlet velocity", f"{config.values(point)['bulk_velocity']:.4g} m/s"))
+    if config.optimise_split:
+        pairs.append(("Stage-1 split", f"{request.split_rich * 100:.4g} %"))
+    return pairs
+
+
+def targets_text(config, point):
+    """The flows a point asks for, on one line."""
+    try:
+        targets = config.targets(point)
+    except ValueError as exc:
+        return str(exc)
+    # Lines the point leaves at zero are loaded as zero too, but listing them
+    # hides the ones that carry the test.
+    shown = [(ROLE_LABELS.get(key, key), value) for key, value in targets.items() if value > 0]
+    return "Target flows   " + "  ·  ".join(f"{name} {value:.4g}" for name, value in shown) + "  SLPM"
+
+
+def _clock(stamp):
+    """An ISO time as the short local time shown beside a test."""
+    try:
+        return datetime.fromisoformat(str(stamp)).astimezone().strftime("%d %b  %H:%M")
+    except ValueError:
+        return ""
+
+
+def _value_grid(pairs):
+    """Small captions over monospace values, side by side."""
+    holder = QWidget()
+    row = QHBoxLayout(holder)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(theme.scale(20))
+    for caption, value in pairs:
+        cell = QVBoxLayout()
+        cell.setSpacing(1)
+        cell.addWidget(label(caption, color=theme.TEXT_DIM, size=8))
+        cell.addWidget(label(value, color=theme.TEXT_BRIGHT, size=10, monospace=True))
+        row.addLayout(cell)
+    row.addStretch(1)
+    return holder
+
+
+class _Sheet(QFrame):
+    """A glass sheet without a title, for one block on the optimiser's lane."""
+
+    def paintEvent(self, _event):
+        paint_glass(self, radius=theme.RADIUS_TILE)
+
+
+class _TimelineItem(QWidget):
+    """One entry on the lane: a node on the rail down the left, the entry beside it.
+
+    The node says what became of the test: a tick for a completed one, filled
+    for the lowest NO so far, a dash for an invalid one and a dot for the test
+    in hand.
+    """
+
+    def __init__(self, content, state="done", last=False, parent=None):
+        super().__init__(parent)
+        self.state, self.last = state, last
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(30, 0, 0, 18)
+        layout.addWidget(content)
+
+    def set_state(self, state, last):
+        if (state, last) != (self.state, self.last):
+            self.state, self.last = state, last
+            self.update()
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        centre = QPointF(8.5, 11.5)
+        if not self.last:
+            painter.setPen(QPen(QColor(*theme.veil(34)), 1))
+            painter.drawLine(QPointF(8.5, 24), QPointF(8.5, self.height()))
+        ok, accent, dim = QColor(theme.OK), QColor(theme.ACCENT), QColor(theme.TEXT_DIM)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if self.state == "best":
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(ok)
+            painter.drawEllipse(centre, 7.5, 7.5)
+            self._tick(painter, QColor(theme.BG))
+        elif self.state == "done":
+            painter.setPen(QPen(ok, 1.2))
+            painter.drawEllipse(centre, 7, 7)
+            self._tick(painter, ok)
+        elif self.state == "invalid":
+            painter.setPen(QPen(dim, 1.2))
+            painter.drawEllipse(centre, 7, 7)
+            painter.drawLine(QPointF(5.5, 11.5), QPointF(11.5, 11.5))
+        else:
+            painter.setPen(QPen(accent, 1.2))
+            painter.drawEllipse(centre, 7, 7)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(accent)
+            painter.drawEllipse(centre, 3.5, 3.5)
+
+    @staticmethod
+    def _tick(painter, color):
+        pen = QPen(color, 1.8)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPolyline([QPointF(5.2, 11.8), QPointF(7.6, 14.1), QPointF(11.9, 9.2)])
+
+
+class OptimiserPane(QWidget):
+    """The optimiser's page, laid out as the record of a campaign.
+
+    Every test is an entry on a lane that scrolls, oldest at the top, with the
+    test in hand last.  The bar under the lane holds the next action.  The
+    model's views (history, maps, response time) are beside the lane.
+    """
 
     def __init__(self, controller, parent=None):
-        super().__init__("Bayesian optimiser", collapsible=False,
-                         help_text="Live/manual NO/O2 experiments. Bayesian suggestions never actuate the rig. "
-                         "The separate response test commands its confirmed A-to-B transition through the normal "
-                         "setpoint and ramp safety path.",
-                         parent=parent)
+        super().__init__(parent)
         self.controller = controller
         self._trial_id = None
         self.map_worker = None
         self._map_result = None
         self._map_signature = None
-        self.add(note("MEXA-584L  ·  live or manual NO + O2  ·  pilot off"))
-        actions = QHBoxLayout()
-        self.new_button = self._button("New experiment", self._new, actions)
-        self.open_button = self._button("Open…", self._open, actions)
-        self.import_trials_button = self._button("Import earlier tests…", self._import_trials, actions)
-        self.import_trials_button.setToolTip(
-            "Copy the completed tests of earlier campaign files into this campaign as training "
-            "data. Tests outside this campaign's limits or recorded with different fixed "
-            "settings are skipped. Sends no commands.")
-        self.add_layout(actions)
-        self.summary = note("")
-        self.add(self.summary)
+        self._entries = {}          # trial id -> (what it was drawn from, its entry)
+        self._lane_state = None     # what the lane last scrolled to the end for
+        self._shown_pending = None
+        self.status = note(controller.last_message)
+        self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.tabs = QTabWidget()
-        self.add(self.tabs, 1)
-        self._build_test()
+
+        main = QWidget()
+        column = QVBoxLayout(main)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        column.addWidget(self._build_header())
+        column.addWidget(divider())
+        column.addWidget(self._build_lane(), 1)
+        dock = QVBoxLayout()
+        dock.setContentsMargins(24, 0, 24, 10)
+        dock.setSpacing(6)
+        for widget in (self._build_composer(), self.status):
+            row = QHBoxLayout()
+            row.addStretch(1)
+            row.addWidget(widget, 100)
+            row.addStretch(1)
+            dock.addLayout(row)
+        self.status.setMaximumWidth(theme.scale(LANE_WIDTH))
+        column.addLayout(dock)
+
         self._build_history()
         self._build_maps()
         self._build_response()
-        self.status = note(controller.last_message)
-        self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.add(self.status)
+        panel = QWidget()
+        panel.setMinimumWidth(theme.scale(340))
+        side = QVBoxLayout(panel)
+        side.setContentsMargins(12, 10, 14, 8)
+        side.addWidget(self.tabs)
+
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.addWidget(main)
+        self.splitter.addWidget(panel)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 0)
+        self.splitter.setSizes([theme.scale(900), theme.scale(MODEL_WIDTH)])
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self.splitter)
+
         controller.changed.connect(self.refresh)
         controller.message.connect(self.status.setText)
         controller.progress.connect(self.status.setText)
         controller.response.changed.connect(self.refresh)
         self.refresh()
 
-    def _button(self, title, callback, layout):
+    def _button(self, title, callback, layout, compact=False):
         button = QPushButton(title)
+        if compact:
+            button.setProperty("density", "compact")
         button.clicked.connect(lambda _checked=False: self._run(callback))
         layout.addWidget(button)
         return button
@@ -776,73 +927,130 @@ class OptimiserPane(Card):
         except (ValueError, OSError) as exc:
             self.status.setText(str(exc))
 
-    def _build_test(self):
-        # Two columns in the order the work goes: propose and measure on the
-        # left, the pressure record and the result on the right.
-        page = QWidget()
-        columns = QHBoxLayout(page)
-        columns.setSpacing(28)
-        sides = []
-        for _side in range(2):
-            side = QVBoxLayout()
-            side.setAlignment(Qt.AlignmentFlag.AlignTop)
-            columns.addLayout(side, 1)
-            sides.append(side)
-        layout, right = sides
+    @staticmethod
+    def _discard(widget):
+        """Remove a widget now.  ``deleteLater`` alone leaves it drawn, out of
+        its layout, until the event loop next comes round."""
+        widget.hide()
+        widget.deleteLater()
 
-        def heading(text, column):
-            title = QLabel(text)
-            title.setObjectName("SectionLabel")
-            column.addWidget(title)
+    def _add_tab(self, page, title):
+        """A model view, scrolling on its own when the window is short."""
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.viewport().setAutoFillBackground(False)
+        scroll.setWidget(page)
+        self.tabs.addTab(scroll, title)
 
-        heading("Next test", layout)
-        self.candidate = note("No pending test.")
-        self.candidate.setObjectName("")
-        self.candidate.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout.addWidget(self.candidate)
-        line = QHBoxLayout()
-        self.ask_button = self._button("Suggest next test", self.controller.ask, line)
-        self.load_button = self._button("Load target fields", self.controller.prepare_targets, line)
-        self.load_button.setToolTip("Populate the existing controller fields. Does not send commands.")
-        layout.addLayout(line)
+    # -- the campaign, above the lane ----------------------------------- #
+    def _build_header(self):
+        header = QWidget()
+        row = QHBoxLayout(header)
+        row.setContentsMargins(24, 12, 16, 10)
+        row.setSpacing(8)
+        self.summary = note("")
+        row.addWidget(self.summary, 1)
+        self.new_button = self._button("New experiment", self._new, row, compact=True)
+        self.open_button = self._button("Open…", self._open, row, compact=True)
+        self.import_trials_button = self._button(
+            "Import earlier tests…", self._import_trials, row, compact=True)
+        self.import_trials_button.setToolTip(
+            "Copy the completed tests of earlier campaign files into this campaign as training "
+            "data. Tests outside this campaign's limits or recorded with different fixed "
+            "settings are skipped. Sends no commands.")
+        return header
+
+    # -- the lane: what the campaign is, then every test in order -------- #
+    def _build_lane(self):
+        self.lane_scroll = QScrollArea()
+        self.lane_scroll.setWidgetResizable(True)
+        self.lane_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.lane_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.lane_scroll.viewport().setAutoFillBackground(False)
+        outer = QWidget()
+        centred = QHBoxLayout(outer)
+        centred.setContentsMargins(24, 20, 24, 12)
+        lane = QWidget()
+        lane.setMaximumWidth(theme.scale(LANE_WIDTH))
+        centred.addStretch(1)
+        centred.addWidget(lane, 100)
+        centred.addStretch(1)
+        column = QVBoxLayout(lane)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        self.intro_title = label("", color=theme.TEXT_BRIGHT, size=15, bold=True)
+        column.addWidget(self.intro_title)
+        column.addSpacing(4)
+        self.intro_text = note("")
+        column.addWidget(self.intro_text)
+        column.addSpacing(8)
+        self.facts = QLabel("")
+        self.facts.setWordWrap(True)
+        self.facts.setTextFormat(Qt.TextFormat.RichText)
+        column.addWidget(self.facts)
+        column.addSpacing(6)
         self.plan_status = note("")
         self.plan_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout.addWidget(self.plan_status)
-        row = QHBoxLayout()
-        self.extend_count = QSpinBox()
-        self.extend_count.setRange(1, MAX_TRIALS)
-        self.extend_count.setValue(5)
-        self.extend_count.setAccessibleName("Tests to add to the plan")
-        self.extend_count.setToolTip("Completed tests to add to the plan. Does not change any flow.")
-        row.addWidget(self.extend_count)
-        self.extend_button = self._button(
-            "Extend plan", lambda: self.controller.extend_plan(self.extend_count.value()), row)
-        row.addStretch(1)
-        layout.addLayout(row)
-        layout.addWidget(note("Review all fields on the Operation page, then apply through the "
-                              "existing controls. Switch off the pilot using your established procedure."))
-        layout.addSpacing(10)
-        heading("Measurement window", layout)
-        self.pilot = QCheckBox("Pilot is off throughout this measurement")
-        self.settled = QCheckBox(
-            "Burner and flows are settled; analyser is settled\nor a calibrated delay is available")
-        layout.addWidget(self.pilot)
-        layout.addWidget(self.settled)
-        self.live = QCheckBox("Capture NO/O2 automatically\nfrom the MEXA network link")
-        self.live.setChecked(self.controller.live_mode)
-        self.live.toggled.connect(lambda checked: setattr(self.controller, "live_mode", checked))
-        layout.addWidget(self.live)
-        layout.addWidget(note("Connect in the MEXA analyser tab with receiver logging enabled. Live capture requires validated, "
-                              "uncorrected dry readings, with no gaps or alarms. Simulation is excluded."))
-        line = QHBoxLayout()
-        self.start_button = self._button("Start window", self._start, line)
-        self.finish_button = self._button("Finish window", self.controller.finish_window, line)
-        self.cancel_button = self._button("Discard window", self.controller.cancel_window, line)
-        layout.addLayout(line)
+        column.addWidget(self.plan_status)
+        column.addSpacing(12)
+        column.addWidget(divider())
+        column.addSpacing(16)
+        self.trials_box = QVBoxLayout()
+        self.trials_box.setSpacing(0)
+        column.addLayout(self.trials_box)
+        self.empty_note = note("No tests yet. Suggest next test proposes the first one.")
+        column.addWidget(self.empty_note)
+        column.addWidget(self._build_current())
+        column.addStretch(1)
+        self.lane_scroll.setWidget(outer)
+        return self.lane_scroll
+
+    def _section(self, title, layout):
+        heading = QLabel(title)
+        heading.setObjectName("SectionLabel")
+        layout.addWidget(heading)
+
+    def _build_current(self):
+        """The test in hand: its point, its measurement window, the pressure
+        record and the result.  One entry, kept and refilled, because it holds
+        what the operator is typing."""
+        holder = QWidget()
+        column = QVBoxLayout(holder)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(8)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        self.current_title = label("", color=theme.TEXT_BRIGHT, size=10, bold=True)
+        self.current_method = label("", color=theme.TEXT_MUTED, size=9)
+        head.addWidget(self.current_title)
+        head.addWidget(self.current_method)
+        head.addStretch(1)
+        column.addLayout(head)
+        sheet = _Sheet()
+        layout = QVBoxLayout(sheet)
+        layout.setContentsMargins(14, 12, 14, 14)
+        layout.setSpacing(8)
+        self.current_point = QVBoxLayout()
+        layout.addLayout(self.current_point)
+        self.current_targets = label("", color=theme.TEXT_MUTED, size=8, monospace=True)
+        self.current_targets.setWordWrap(True)
+        self.current_targets.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(self.current_targets)
+
+        layout.addWidget(divider())
+        self._section("Measurement window", layout)
         self.window_label = note("No measurement window saved.")
         layout.addWidget(self.window_label)
-        layout = right
-        heading("Pressure record", layout)
+        line = QHBoxLayout()
+        self.finish_button = self._button("Finish window", self.controller.finish_window, line, compact=True)
+        self.cancel_button = self._button("Discard window", self.controller.cancel_window, line, compact=True)
+        line.addStretch(1)
+        layout.addLayout(line)
+
+        layout.addWidget(divider())
+        self._section("Pressure record", layout)
         self.pressure_label = note("No pressure summary attached.")
         self.pressure_label.setObjectName("")
         self.pressure_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -860,18 +1068,18 @@ class OptimiserPane(Card):
         self.labview_status.setObjectName("")
         layout.addWidget(self.labview_status)
         line = QHBoxLayout()
-        self.arm_button = self._button("Arm LabVIEW trigger", self._arm_labview, line)
-        self.disarm_button = self._button("Disarm", lambda: self.controller.disarm_labview(), line)
+        self.arm_button = self._button("Arm LabVIEW trigger", self._arm_labview, line, compact=True)
+        self.disarm_button = self._button("Disarm", lambda: self.controller.disarm_labview(), line, compact=True)
         self.disarm_button.setToolTip("Disable new LabVIEW start triggers. An active measurement continues; use Discard window to cancel it.")
-        layout.addLayout(line)
-        line = QHBoxLayout()
-        self.tdms_source_button = self._button("TDMS source…", self._configure_tdms, line)
-        self.pressure_import_button = self._button("Choose TDMS file…", self._import_tdms, line)
-        self.labview_export_button = self._button("Export LabVIEW request…", self._export_labview, line)
+        self.tdms_source_button = self._button("TDMS source…", self._configure_tdms, line, compact=True)
+        self.pressure_import_button = self._button("Choose TDMS file…", self._import_tdms, line, compact=True)
+        self.labview_export_button = self._button("Export LabVIEW request…", self._export_labview, line, compact=True)
         self.labview_export_button.hide()
+        line.addStretch(1)
         layout.addLayout(line)
-        layout.addSpacing(10)
-        heading("Result", layout)
+
+        layout.addWidget(divider())
+        self._section("Result", layout)
         form = QFormLayout()
         self.inputs = {}
         for key, title, placeholder in (
@@ -893,10 +1101,219 @@ class OptimiserPane(Card):
                               "O2 uncertainty and calibration bias are not propagated. Live samples "
                               "may be autocorrelated, so their SD is recorded but not treated as SEM."))
         line = QHBoxLayout()
-        self.save_button = self._button("Save result", self._save, line)
-        self.invalid_button = self._button("Mark test invalid…", self._invalid, line)
+        self.save_button = self._button("Save result", self._save, line, compact=True)
+        self.invalid_button = self._button("Mark test invalid…", self._invalid, line, compact=True)
+        line.addStretch(1)
         layout.addLayout(line)
-        self.tabs.addTab(page, "Current test")
+        column.addWidget(sheet)
+        self.current_item = _TimelineItem(holder, "run", last=True)
+        return self.current_item
+
+    # -- the bar under the lane: the next action ------------------------- #
+    def _build_composer(self):
+        sheet = _Sheet()
+        sheet.setMaximumWidth(theme.scale(LANE_WIDTH))
+        box = QVBoxLayout(sheet)
+        box.setContentsMargins(14, 11, 12, 11)
+        box.setSpacing(9)
+        self.candidate = QLabel("No pending test.")
+        self.candidate.setWordWrap(True)
+        self.candidate.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        box.addWidget(self.candidate)
+        checks = QHBoxLayout()
+        checks.setSpacing(theme.scale(18))
+        self.pilot = QCheckBox("Pilot off")
+        self.pilot.setToolTip("The pilot is off throughout this measurement. Switch it off using your "
+                              "established procedure.")
+        self.settled = QCheckBox("Flows settled")
+        self.settled.setToolTip("Burner and flows are settled; the analyser is settled or a calibrated "
+                                "delay is available.")
+        self.live = QCheckBox("Live MEXA capture")
+        self.live.setToolTip(
+            "Capture NO/O2 automatically from the MEXA network link. Connect in the MEXA analyser tab "
+            "with receiver logging enabled. Live capture requires validated, uncorrected dry readings, "
+            "with no gaps or alarms. Simulation is excluded.")
+        self.live.setChecked(self.controller.live_mode)
+        self.live.toggled.connect(lambda checked: setattr(self.controller, "live_mode", checked))
+        for check in (self.pilot, self.settled, self.live):
+            checks.addWidget(check)
+        checks.addStretch(1)
+        box.addLayout(checks)
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        self.extend_count = QSpinBox()
+        self.extend_count.setRange(1, MAX_TRIALS)
+        self.extend_count.setValue(5)
+        self.extend_count.setAccessibleName("Tests to add to the plan")
+        self.extend_count.setToolTip("Completed tests to add to the plan. Does not change any flow.")
+        actions.addWidget(self.extend_count)
+        self.extend_button = self._button(
+            "Extend plan", lambda: self.controller.extend_plan(self.extend_count.value()), actions,
+            compact=True)
+        actions.addStretch(1)
+        self.load_button = self._button("Load target fields", self.controller.prepare_targets, actions,
+                                        compact=True)
+        self.load_button.setToolTip(
+            "Fill the controller fields on the Operation page with this test's flows. Does not send "
+            "commands: review the fields there, then apply through the existing controls.")
+        self.start_button = self._button("Start window", self._start, actions, compact=True)
+        self.ask_button = self._button("Suggest next test", self.controller.ask, actions, compact=True)
+        box.addLayout(actions)
+        box.addWidget(note("Suggestions fill the target fields only. No flow command is sent."))
+        return sheet
+
+    def _mark_next(self, button):
+        """Draw the one button that moves the test on in the accent colour."""
+        for candidate in (self.new_button, self.ask_button, self.start_button, self.save_button):
+            wanted = "accent" if candidate is button else None
+            if candidate.property("variant") != wanted:
+                candidate.setProperty("variant", wanted)
+                candidate.style().unpolish(candidate)
+                candidate.style().polish(candidate)
+
+    def _trial_entry(self, experiment, trial, best):
+        """One finished test as an entry on the lane."""
+        config = experiment.config
+        completed = trial["status"] == "completed"
+        holder = QWidget()
+        column = QVBoxLayout(holder)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(8)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        head.addWidget(label(f"Test {trial['number']:02d}", color=theme.TEXT_BRIGHT, size=10, bold=True))
+        origin = trial.get("imported_from")
+        head.addWidget(label(trial["method"] + (f"  ·  from {origin['file']}" if origin else ""),
+                             color=theme.TEXT_MUTED, size=9))
+        head.addStretch(1)
+        result = trial.get("result") or {}
+        head.addWidget(label(_clock(result.get("recorded_at") or trial.get("created_at")),
+                             color=theme.TEXT_DIM, size=8, monospace=True))
+        column.addLayout(head)
+        sheet = _Sheet()
+        body = QVBoxLayout(sheet)
+        body.setContentsMargins(14, 11, 14, 12)
+        body.setSpacing(8)
+        body.addWidget(_value_grid(point_values(config, trial["point"])))
+        targets = label(targets_text(config, trial["point"]), color=theme.TEXT_MUTED, size=8,
+                        monospace=True)
+        targets.setWordWrap(True)
+        body.addWidget(targets)
+        window = trial.get("window")
+        if window:
+            mexa = window.get("mexa")
+            line = QHBoxLayout()
+            line.addWidget(label(
+                "Window saved" + (f"  ·  {window['duration_s']:.1f} s" if 'duration_s' in window else "")
+                + (f"  ·  MEXA {mexa['samples']} samples" if mexa else "  ·  manual entry"),
+                color=theme.TEXT_MUTED, size=9))
+            line.addStretch(1)
+            if completed and 'no_ppm' in result and 'o2_percent' in result:
+                line.addWidget(label(f"NO {result['no_ppm']:.4g} ppm raw  ·  O2 {result['o2_percent']:.4g} %",
+                                     color=theme.TEXT_MUTED, size=8, monospace=True))
+            body.addLayout(line)
+        pressure = trial.get("pressure")
+        pairs = _dual_transducers(pressure)
+        if pairs:
+            values = [(item["label"], _transducer_metric(item, HISTORY_PRESSURE_METRIC)) for item in pairs]
+            text = "  ·  ".join(f"{name} {value:.4g} Pa" for name, value in values if value is not None)
+        elif pressure and HISTORY_PRESSURE_METRIC in pressure:
+            text = f"{pressure[HISTORY_PRESSURE_METRIC]:.4g} Pa"
+        else:
+            text = ""
+        if text:
+            body.addWidget(label("Pressure RMS  ·  " + text, color=theme.TEXT_MUTED, size=9))
+        body.addWidget(divider())
+        if completed:
+            line = QHBoxLayout()
+            line.setSpacing(10)
+            line.addWidget(label(f"{result['corrected_no']:.1f}", color=theme.TEXT_BRIGHT, size=14,
+                                 bold=True, monospace=True))
+            line.addWidget(label(f"ppm NO, dry, corrected to {config.reference_o2:g} % O2",
+                                 color=theme.TEXT_MUTED, size=9))
+            line.addStretch(1)
+            if best:
+                line.addWidget(label("lowest so far", color=theme.OK, size=9, bold=True))
+            body.addLayout(line)
+        else:
+            reason = str(trial.get("reason") or "").strip()
+            body.addWidget(label("Marked invalid" + (f"  ·  {reason}" if reason else ""),
+                                 color=theme.TEXT_DIM, size=9))
+        column.addWidget(sheet)
+        return _TimelineItem(holder, "best" if best else "done" if completed else "invalid")
+
+    def _refresh_lane(self, experiment, pending, window, capturing):
+        """Bring the lane in line with the campaign: what it is, one entry per
+        finished test, and the test in hand."""
+        if experiment is None:
+            self.intro_title.setText("No campaign open")
+            self.intro_text.setText("Create a campaign with New experiment, or open a saved one. "
+                                    "Each test then appears here in the order it was run.")
+            self.facts.setText("")
+        else:
+            config = experiment.config
+            planned = experiment.planned_tests
+            self.intro_title.setText(f"Lowest NO at {config.reference_o2:g} % O2, pilot off")
+            self.intro_text.setText(
+                "The optimiser proposes an operating point. Load its target fields, send the flows "
+                "from the Operation page, and one measurement window gives one corrected NO value "
+                "for the test.")
+            facts = [("Variables", ", ".join(MAP_VARIABLES[name][0] for name in config.variable_names)),
+                     ("Initial points", f"{config.initial_points}"),
+                     ("Plan", "open" if planned is None else f"{planned} tests"),
+                     ("Window", f"{config.window_seconds:g} s")]
+            self.facts.setText("&nbsp;&nbsp;·&nbsp;&nbsp;".join(
+                f'<span style="color:{theme.TEXT_DIM}">{caption}</span>&nbsp;'
+                f'<span style="color:{theme.TEXT}">{value}</span>' for caption, value in facts))
+        trials = [t for t in (experiment.trials if experiment else []) if t["status"] != "pending"]
+        completed = [t for t in trials if t["status"] == "completed"]
+        best_id = min(completed, key=lambda t: t["result"]["corrected_no"])["id"] if completed else None
+        keep = {t["id"] for t in trials}
+        for trial_id in [key for key in self._entries if key not in keep]:
+            entry = self._entries.pop(trial_id)[1]
+            self.trials_box.removeWidget(entry)
+            self._discard(entry)
+        for index, trial in enumerate(trials):
+            drawn_from = (trial["status"], trial["id"] == best_id, bool(trial.get("pressure")))
+            known = self._entries.get(trial["id"])
+            if known is None or known[0] != drawn_from:
+                entry = self._trial_entry(experiment, trial, trial["id"] == best_id)
+                if known is None:
+                    self.trials_box.insertWidget(index, entry)
+                else:
+                    self.trials_box.replaceWidget(known[1], entry)
+                    self._discard(known[1])
+                self._entries[trial["id"]] = (drawn_from, entry)
+            entry = self._entries[trial["id"]][1]
+            entry.set_state(entry.state, index == len(trials) - 1 and not pending)
+        self.empty_note.setVisible(bool(experiment) and not trials and not pending)
+        self.current_item.setVisible(bool(pending))
+        if pending and pending["id"] != self._shown_pending:
+            while self.current_point.count():
+                self._discard(self.current_point.takeAt(0).widget())
+            self.current_point.addWidget(_value_grid(point_values(experiment.config, pending["point"])))
+            self.current_title.setText(f"Test {pending['number']:02d}")
+            self.current_method.setText(pending["method"])
+            self.current_targets.setText(targets_text(experiment.config, pending["point"]))
+        self._shown_pending = pending["id"] if pending else None
+        self._mark_next(self.new_button if experiment is None else
+                        self.ask_button if not pending else
+                        self.save_button if window else
+                        None if capturing else self.start_button)
+        state = (len(trials), self._shown_pending)
+        if state != self._lane_state:
+            self._lane_state = state
+            QTimer.singleShot(60, self._show_latest)
+
+    def _show_latest(self):
+        """Scroll to the newest entry: the head of the test in hand, or the end
+        of the lane when there is none."""
+        bar = self.lane_scroll.verticalScrollBar()
+        if self.current_item.isVisibleTo(self):
+            top = self.current_item.mapTo(self.lane_scroll.widget(), QPoint(0, 0)).y()
+            bar.setValue(min(bar.maximum(), max(0, top - 12)))
+        else:
+            bar.setValue(bar.maximum())
 
     def _build_history(self):
         page = QWidget()
@@ -930,7 +1347,7 @@ class OptimiserPane(Card):
         layout.addWidget(note("Lowest observed value is provisional. Repeat promising points and "
                               "reference conditions; this does not prove a global minimum."))
         layout.addStretch(1)
-        self.tabs.addTab(page, "History")
+        self._add_tab(page, "History")
 
     def _build_maps(self):
         page = QWidget()
@@ -995,7 +1412,7 @@ class OptimiserPane(Card):
             self.map_colours.append(colours)
         self.map_status = note("Complete the initial design to view operating-space slices.")
         layout.addWidget(self.map_status)
-        self.tabs.addTab(page, "Operating-space maps")
+        self._add_tab(page, "Operating-space maps")
 
     def _map_axes_changed(self, *_args):
         if self.map_x.count() < 2:
@@ -1233,7 +1650,7 @@ class OptimiserPane(Card):
             "delay. Transient readings remain in the receiver audit log but are excluded from the "
             "Bayesian NO/O2 mean."))
         layout.addStretch(1)
-        self.tabs.addTab(page, "NO response time")
+        self._add_tab(page, "NO response time")
 
     def _start_response(self):
         try:
@@ -1339,7 +1756,6 @@ class OptimiserPane(Card):
         item = self.history.currentItem()
         if item:
             self.controller.repeat(item.data(Qt.ItemDataRole.UserRole))
-            self.tabs.setCurrentIndex(0)
 
     def _export(self):
         experiment = self.controller.experiment
@@ -1633,23 +2049,15 @@ class OptimiserPane(Card):
             self._invalidate_maps()
         self._update_map_controls()
         self._selection()
+        self._refresh_lane(experiment, pending, window, capturing)
 
 
 class OptimiserTab(QWidget):
-    """The optimiser's page: its pane, with room for the maps."""
+    """The optimiser's page in the main window."""
 
     def __init__(self, controller, parent=None):
         super().__init__(parent)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        scroll.viewport().setAutoFillBackground(False)
-        content = QWidget()
-        scroll.setWidget(content)
-        outer.addWidget(scroll)
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(16, 16, 16, 16)
         self.pane = OptimiserPane(controller)
-        layout.addWidget(self.pane, 1)
+        outer.addWidget(self.pane)
