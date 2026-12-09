@@ -309,7 +309,7 @@ the set point is sent and the button takes its new state before anything has fin
 | Set-point field just sent, on its card and in the sidebar | an accent edge, held for 250 ms and then faded out over 650 ms | 900 ms | [`qt_motion.py:320`](flow_controller/ui/qt_motion.py#L320), [`qt_widgets.py:929`](flow_controller/ui/qt_widgets.py#L929) |
 | Mark beside **Scan A-Z** and beside the connection state | a ring turns while the scan or the connection is under way, then a tick is drawn. The scan's tick stays until the next scan; the connection's is shown for 1.6 s. A scan or connection that fails ends with no tick. | 900 ms a turn, 200 ms for the tick | [`qt_motion.py:340`](flow_controller/ui/qt_motion.py#L340), [`qt_connection_tab.py:778`](flow_controller/ui/qt_connection_tab.py#L778) |
 | Card opening or closing | height | 160 ms | [`qt_widgets.py:350`](flow_controller/ui/qt_widgets.py#L350) |
-| **Controls**, **Sequence** and **Plot controls** folding | width or height | 220 ms | [`qt_motion_panels.py:124`](flow_controller/ui/qt_motion_panels.py#L124) |
+| Panels folding for **Controller only view**, **Sequence** and **Plot controls** | width or height | 220 ms | [`qt_motion_panels.py:124`](flow_controller/ui/qt_motion_panels.py#L124) |
 
 The standard question and error boxes (for example "Connection failed") and the file choosers are
 drawn by Qt and Windows and open without a fade.
@@ -321,15 +321,16 @@ jumps, windows open whole, the ring stands still and the tick is drawn complete.
 
 **Layout.** Layout controls for the active tab are in the row under the first. Run status is along
 the bottom, with the optimiser's progress while a test is running
-([`qt_main_window.py:763`](flow_controller/ui/qt_main_window.py#L763)). **Controls**, **Sequence** and **Plot controls**
-fold or reopen their panels without stopping acquisition or a running sequence. Drag a divider to resize, or double-click it to reset the split.
+([`qt_main_window.py:763`](flow_controller/ui/qt_main_window.py#L763)). **Controller only view** folds the
+**Operation** tab's setup controls so only the controllers show, and **Sequence** and **Plot controls**
+fold or reopen their panels. None of them stops acquisition or a running sequence. Drag a divider to resize, or double-click it to reset the split.
 With a divider focused, the arrow keys resize by 10 pixels, or 50 with Shift
 ([`qt_motion_panels.py:407`](flow_controller/ui/qt_motion_panels.py#L407)), and Enter folds or
 reopens the panel. **Reset layout** restores the default columns.
 
 On the **Operation** tab, a cards column too narrow for a full controller row shows each
 temperature under its pressure ([`qt_operation_tab.py:1769`](flow_controller/ui/qt_operation_tab.py#L1769)). A column
-narrower than that scrolls sideways. Folding **Controls** gives the cards the full width.
+narrower than that scrolls sideways. **Controller only view** gives the cards the full width.
 
 **Start and stop buttons.** Logging, camera live view, video, bulb exposures and the temporary MEXA
 relay each use one button that shows the action available next. The video button tracks commands
@@ -2905,7 +2906,7 @@ and analyser.
 | A telemetry field is blank | Alicat firmware varies. The application tries combined telemetry first and falls back to individual register reads. An unsupported field stays blank, and the system log records the detected capability and any communication failure. |
 | The window is opaque, not frosted | Untick **Opaque window** in the appearance menu. If it is ticked and greyed out, switch **Transparency effects** on under Windows Settings > Personalisation > Colours. Battery saver switches it off ([Section 2.2](#22-interface)). |
 | The frosted window turns a flat colour when another window is in front | Windows 11 draws its acrylic backdrop that way for a window that is not active. It returns when the window is clicked. |
-| Set-point fields are off the right edge of the **Operation** tab | The window is too narrow for the sidebar, the controls column and a controller row side by side. Fold **Controls**, drag the sidebar narrower or widen the window. |
+| Set-point fields are off the right edge of the **Operation** tab | The window is too narrow for the sidebar, the controls column and a controller row side by side. Turn on **Controller only view**, drag the sidebar narrower or widen the window. |
 | The analyser stream times out | Network status is separate from analyser readiness. Check the listener, firewall and network, not the measurement limits ([MEXA setup](docs/MEXA_SETUP.md)). |
 
 ## 7. References

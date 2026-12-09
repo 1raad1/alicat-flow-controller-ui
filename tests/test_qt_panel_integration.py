@@ -83,24 +83,26 @@ class QtPanelIntegrationTests(unittest.TestCase):
         controls = tab._columns_splitter.widget(0)
         live_view = tab._columns_splitter.widget(1)
 
-        self.assertTrue(tab.controls_panel_btn.isChecked())
+        self.assertEqual(tab.controllers_only_btn.text(),
+                         'Controller only view')
+        self.assertFalse(tab.controllers_only_btn.isChecked())
         self.assertGreater(tab._columns_splitter.sizes()[0], 0)
         self.assertGreater(live_view.geometry().width(), 0)
         self.assertGreaterEqual(controls.width(),
                                 controls.content.minimumSizeHint().width())
 
-        QTest.mouseClick(tab.controls_panel_btn,
+        QTest.mouseClick(tab.controllers_only_btn,
                          Qt.MouseButton.LeftButton)
         self._settle()
-        self.assertFalse(tab.controls_panel_btn.isChecked())
+        self.assertTrue(tab.controllers_only_btn.isChecked())
         self.assertEqual(tab._columns_splitter.sizes()[0], 0)
         self.assertGreater(tab._columns_splitter.sizes()[1], 0)
         self.assertGreater(live_view.geometry().width(), 0)
 
-        QTest.mouseClick(tab.controls_panel_btn,
+        QTest.mouseClick(tab.controllers_only_btn,
                          Qt.MouseButton.LeftButton)
         self._settle()
-        self.assertTrue(tab.controls_panel_btn.isChecked())
+        self.assertFalse(tab.controllers_only_btn.isChecked())
         self.assertGreater(tab._columns_splitter.sizes()[0], 0)
         self.assertIs(tab._columns_splitter.widget(0), controls)
         self.assertIs(tab._columns_splitter.widget(1), live_view)
@@ -149,13 +151,13 @@ class QtPanelIntegrationTests(unittest.TestCase):
         tab._columns_splitter.set_panel_collapsed(0, True)
         tab._split.set_panel_collapsed(1, False)
         self._settle()
-        self.assertFalse(tab.controls_panel_btn.isChecked())
+        self.assertTrue(tab.controllers_only_btn.isChecked())
         self.assertTrue(tab.sequence_panel_btn.isChecked())
 
         QTest.mouseClick(self._reset_button(tab),
                          Qt.MouseButton.LeftButton)
         self._settle()
-        self.assertTrue(tab.controls_panel_btn.isChecked())
+        self.assertFalse(tab.controllers_only_btn.isChecked())
         self.assertFalse(tab.sequence_panel_btn.isChecked())
         self.assertFalse(tab.sequence_btn.isChecked())
         self.assertTrue(tab._columns_splitter.widget(0).isEnabled())
