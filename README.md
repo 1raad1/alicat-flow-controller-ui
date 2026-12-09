@@ -306,9 +306,9 @@ the set point is sent and the button takes its new state before anything has fin
 | Tab highlight in the first row | slides to the tab just chosen | 180 ms | [`qt_motion.py:116`](flow_controller/ui/qt_motion.py#L116) |
 | Menus, and the dialogs and message boxes the application builds itself | fade in | 150 ms | [`qt_motion.py:97`](flow_controller/ui/qt_motion.py#L97) |
 | **Set all flows** | cross-fades between its outline and its filled look | 150 ms | [`qt_motion.py:190`](flow_controller/ui/qt_motion.py#L190), [`qt_main_window.py:761`](flow_controller/ui/qt_main_window.py#L761) |
-| Set-point field just sent, on its card and in the sidebar | an accent edge, held for 250 ms and then faded out over 650 ms | 900 ms | [`qt_motion.py:320`](flow_controller/ui/qt_motion.py#L320), [`qt_widgets.py:920`](flow_controller/ui/qt_widgets.py#L920) |
+| Set-point field just sent, on its card and in the sidebar | an accent edge, held for 250 ms and then faded out over 650 ms | 900 ms | [`qt_motion.py:320`](flow_controller/ui/qt_motion.py#L320), [`qt_widgets.py:929`](flow_controller/ui/qt_widgets.py#L929) |
 | Mark beside **Scan A-Z** and beside the connection state | a ring turns while the scan or the connection is under way, then a tick is drawn. The scan's tick stays until the next scan; the connection's is shown for 1.6 s. A scan or connection that fails ends with no tick. | 900 ms a turn, 200 ms for the tick | [`qt_motion.py:340`](flow_controller/ui/qt_motion.py#L340), [`qt_connection_tab.py:778`](flow_controller/ui/qt_connection_tab.py#L778) |
-| Card opening or closing | height | 160 ms | [`qt_widgets.py:341`](flow_controller/ui/qt_widgets.py#L341) |
+| Card opening or closing | height | 160 ms | [`qt_widgets.py:350`](flow_controller/ui/qt_widgets.py#L350) |
 | **Controls**, **Sequence** and **Plot controls** folding | width or height | 220 ms | [`qt_motion_panels.py:124`](flow_controller/ui/qt_motion_panels.py#L124) |
 
 The standard question and error boxes (for example "Connection failed") and the file choosers are
@@ -406,9 +406,9 @@ matching, **Set all flows** sends nothing and says so.
 |x-s| > 0.0005\ \mathrm{SLPM}
 ```
 
-Code: [`qt_widgets.py:995`](flow_controller/ui/qt_widgets.py#L995).
+Code: [`qt_widgets.py:1004`](flow_controller/ui/qt_widgets.py#L1004).
 
-<!-- code: flow_controller/ui/qt_widgets.py:990-995 -->
+<!-- code: flow_controller/ui/qt_widgets.py:999-1004 -->
 ```python
 if not self._touched:
     return False
