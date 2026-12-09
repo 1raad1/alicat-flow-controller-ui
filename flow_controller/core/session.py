@@ -10,6 +10,7 @@ verified zero uses transient connections on the same serial worker.
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
 import math
 import time
 from datetime import datetime
@@ -251,6 +252,8 @@ class FlowSession(QObject):
         self.combustion_prefs = combustion_prefs.load()
         self.assignments = {key: None for key, _label in roles.ROLES}
         self.custom_assignments = {}
+        self._assignments_version = 0
+        self._phi_cache = None
         self.autocalc_available = True
         self.autocalc_config = None
         # The last complete condition used by Auto-Calculate. Keeping the
@@ -264,6 +267,8 @@ class FlowSession(QObject):
         self._monitor_future = None
         self._monitor_port = None
         self._monitor_baudrate = None
+        self._poll_wake = None
+        self._poll_loop = None
         self._restart_pending = False
         self._restart_reason = None
         self._reconnect_active = False
@@ -677,6 +682,8 @@ class FlowSession(QObject):
     def _rebuild_assignments(self):
         self.assignments, self.custom_assignments = roles.build_assignments(
             self.selection)
+        self._assignments_version += 1
+        self._phi_cache = None
 
     def assigned_units(self):
         units = {unit for unit in self.assignments.values() if unit}
@@ -1056,8 +1063,19 @@ class FlowSession(QObject):
             return False
         return True
 
+    def _wake_monitor(self):
+        """Wake a sleeping monitor poll immediately on stop or priority zero."""
+        loop = self._poll_loop
+        wake = self._poll_wake
+        if loop is not None and wake is not None:
+            try:
+                loop.call_soon_threadsafe(wake.set)
+            except RuntimeError:
+                pass
+
     def stop_monitoring(self):
         self.is_monitoring = False
+        self._wake_monitor()
         self._restart_pending = False
         self._restart_reason = None
         self._ramps.cancel_all()
@@ -1142,6 +1160,7 @@ class FlowSession(QObject):
         self.restart_status.emit("Closing flow meters…", 'warn')
         if self.is_monitoring:
             self.is_monitoring = False
+            self._wake_monitor()
             self.monitoring_changed.emit(False)
         if self._monitor_future is None or self._monitor_future.done():
             self._begin_serial_restart()
@@ -1155,6 +1174,7 @@ class FlowSession(QObject):
         self._log("COM timeout limit reached — stopping monitor for auto-restart…")
         self.banner.emit("COM TIMEOUT — auto-restarting monitor…", 'warn')
         self.is_monitoring = False
+        self._wake_monitor()
         self.monitoring_changed.emit(False)
         if self._monitor_future is None or self._monitor_future.done():
             self._begin_serial_restart()
@@ -1240,8 +1260,11 @@ class FlowSession(QObject):
         self._live_samples.clear()
         self._telemetry.reset()
         event_loop = asyncio.get_running_loop()
+        self._poll_loop = event_loop
+        self._poll_wake = asyncio.Event()
         previous_pass_start = None
         period_ema = None
+        last_rate_emit = None
         try:
             all_units = {}
             for key, unit in self.assignments.items():
@@ -1283,7 +1306,10 @@ class FlowSession(QObject):
                     measured = pass_started - previous_pass_start
                     period_ema = (measured if period_ema is None
                                   else 0.8 * period_ema + 0.2 * measured)
-                    if period_ema > 0:
+                    if period_ema > 0 and (
+                            last_rate_emit is None
+                            or pass_started - last_rate_emit >= 0.25):
+                        last_rate_emit = pass_started
                         self.poll_rate.emit(1.0 / period_ema, period_ema * 1000.0)
                 previous_pass_start = pass_started
 
@@ -1322,6 +1348,8 @@ class FlowSession(QObject):
 
                 await self._wait_for_next_poll()
         finally:
+            self._poll_wake = None
+            self._poll_loop = None
             for controller in controllers.values():
                 try:
                     await controller.__aexit__(None, None, None)
@@ -1439,12 +1467,30 @@ class FlowSession(QObject):
 
     async def _wait_for_next_poll(self):
         """Wait between polls, yielding promptly to stop and priority zero."""
-        remaining = self.poll_interval_s
-        while (self.is_monitoring and remaining > 0
-               and self._zero_request_queue.empty()):
-            chunk = min(0.05, remaining)
-            await asyncio.sleep(chunk)
-            remaining -= chunk
+        interval = self.poll_interval_s
+        if interval <= 0:
+            return
+        wake = self._poll_wake
+        if wake is None:
+            remaining = interval
+            while (self.is_monitoring and remaining > 0
+                   and self._zero_request_queue.empty()):
+                chunk = min(0.05, remaining)
+                await asyncio.sleep(chunk)
+                remaining -= chunk
+            return
+        deadline = asyncio.get_running_loop().time() + interval
+        while self.is_monitoring and self._zero_request_queue.empty():
+            wake.clear()
+            if not self.is_monitoring or not self._zero_request_queue.empty():
+                return
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return
+            try:
+                await asyncio.wait_for(wake.wait(), timeout=remaining)
+            except asyncio.TimeoutError:
+                return
 
     def _publish_pass(self, timestamp, pass_samples, good):
         """One acquisition pass, delivered on the GUI thread."""
@@ -1570,15 +1616,23 @@ class FlowSession(QObject):
 
     def phi_values(self, samples=None):
         """``(stage 1, stage 2, global)`` equivalence ratios."""
+        if samples is None:
+            cache_key = (self._generation, self._assignments_version)
+            cached = self._phi_cache
+            if cached is not None and cached[0] == cache_key:
+                return cached[1]
         stage1, air1, _ = self.combustion_flows(SCOPE_STAGE1, samples)
         stage2, air2, _ = self.combustion_flows(SCOPE_STAGE2, samples)
         # Global phi covers the staged rig, including its pilot. General
         # assignments participate only in the whole-rig combustion estimate.
         combined = {fuel: stage1[fuel] + stage2[fuel] for fuel in stage1}
-        return tuple(
+        result = tuple(
             self.calc.phi(fuels['NH3'], fuels['H2'], air, fuels['CH4'])
             for fuels, air in ((stage1, air1), (stage2, air2),
                                (combined, air1 + air2)))
+        if samples is None:
+            self._phi_cache = (cache_key, result)
+        return result
 
     # ------------------------------------------------------------------ #
     #  Live combustion estimate                                          #
@@ -1918,6 +1972,7 @@ class FlowSession(QObject):
         for unit in units:
             self._last_sp[unit] = 0.0
         self._zero_request_queue.put(request)
+        self._wake_monitor()
         self._post(self._announce_watchdog_zero, request, str(reason))
         return True
 
@@ -1995,6 +2050,7 @@ class FlowSession(QObject):
                            and not self._monitor_future.done())
         if monitor_running:
             self._zero_request_queue.put(request)
+            self._wake_monitor()
             return True
 
         if self._monitor_future is not None and not self._monitor_future.done():
@@ -2097,29 +2153,44 @@ class FlowSession(QObject):
             self.setpoint_queue.put(item)
 
     async def _zero_controllers_async(self, port, baudrate, units):
-        """Write zero and confirm the reported setpoint, one handle per unit."""
+        """Write zero and confirm the reported setpoint, sharing the port on pass 1."""
         confirmed = {}
         errors = {}
-        for unit in units:
-            last_error = None
-            for attempt in range(1, 3):
+        retry_units = []
+        async with AsyncExitStack() as stack:
+            for unit in units:
                 try:
-                    async with FlowController(
-                            address=port, unit=unit, baudrate=baudrate,
-                            timeout=0.3) as controller:
-                        await asyncio.wait_for(
-                            controller.set_flow_rate(0.0), timeout=2.5)
-                        reading = await asyncio.wait_for(controller.get(), timeout=1.5)
+                    controller = await stack.enter_async_context(
+                        FlowController(address=port, unit=unit, baudrate=baudrate,
+                                       timeout=0.3))
+                    await asyncio.wait_for(
+                        controller.set_flow_rate(0.0), timeout=2.5)
+                    reading = await asyncio.wait_for(controller.get(), timeout=1.5)
                     setpoint = float(reading['setpoint'])
                     if not math.isfinite(setpoint) or abs(setpoint) > 0.001:
                         raise OSError(
                             f"zero readback not confirmed (setpoint={setpoint})")
                     confirmed[unit] = setpoint
-                    break
                 except Exception as exc:
-                    last_error = f"attempt {attempt}: {type(exc).__name__}: {exc}"
-            if unit not in confirmed:
-                errors[unit] = last_error or "zero command was not confirmed"
+                    errors[unit] = f"attempt 1: {type(exc).__name__}: {exc}"
+                    retry_units.append(unit)
+        # Retry any unconfirmed units after cleanly releasing the shared port.
+        for unit in retry_units:
+            try:
+                async with FlowController(
+                        address=port, unit=unit, baudrate=baudrate,
+                        timeout=0.3) as controller:
+                    await asyncio.wait_for(
+                        controller.set_flow_rate(0.0), timeout=2.5)
+                    reading = await asyncio.wait_for(controller.get(), timeout=1.5)
+                setpoint = float(reading['setpoint'])
+                if not math.isfinite(setpoint) or abs(setpoint) > 0.001:
+                    raise OSError(
+                        f"zero readback not confirmed (setpoint={setpoint})")
+                confirmed[unit] = setpoint
+                errors.pop(unit, None)
+            except Exception as exc:
+                errors[unit] = f"attempt 2: {type(exc).__name__}: {exc}"
         return confirmed, errors
 
     def _finish_direct_zero(self, request, future):
@@ -2878,7 +2949,9 @@ class FlowSession(QObject):
         if not self._csv.active:
             return None
         with self._csv_lock:
-            path = self._csv.stop()
+            path, handle = self._csv.detach()
+        # Flush, fsync and close off-lock so disk latency cannot block the serial thread.
+        CsvLogger.close_handle(handle)
         self._log(f"Logging stopped: {path}")
         self.logging_changed.emit(False, path)
         return path
@@ -2888,16 +2961,18 @@ class FlowSession(QObject):
         if not self._csv.active:
             return
         phi_values = self.phi_values(pass_samples)
+        mexa_snapshot = self.mexa.csv_snapshot(timestamp) if self._csv.mexa else None
+        handle = None
         with self._csv_lock:
             if not self._csv.active:
                 return
             written = self._csv.write_row(
-                pass_samples, phi_values, timestamp,
-                mexa=self.mexa.csv_snapshot(timestamp))
+                pass_samples, phi_values, timestamp, mexa=mexa_snapshot)
             if written:
                 return
             error = self._csv.last_error or "The CSV row could not be written."
-            path = self._csv.stop()
+            path, handle = self._csv.detach()
+        CsvLogger.close_handle(handle)
         self._post(self._on_logging_failure, path, error)
 
     def _on_logging_failure(self, path, error):
@@ -3003,6 +3078,7 @@ class FlowSession(QObject):
         if self._recorder.active:
             self.stop_recording()
         self.is_monitoring = False
+        self._wake_monitor()
         self._restart_pending = False
         self.stop_udp()
         self.mexa.shutdown()

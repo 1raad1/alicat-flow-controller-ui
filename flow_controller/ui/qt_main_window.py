@@ -661,8 +661,16 @@ class MainWindow(QMainWindow):
     #  Chrome state                                                      #
     # ================================================================== #
     def _set_field(self, key, text):
+        if self._status_text.get(key) == text:
+            return
         self._status_text[key] = text
-        self._paint_status()
+        labels = getattr(self, '_status_labels', None)
+        if labels is None:
+            return
+        widget = labels.get(key)
+        if widget is not None:
+            widget.setText(text)
+            widget.setToolTip(text)
 
     def _paint_status(self):
         # Tabs may report state before the message line has been built.
@@ -761,7 +769,10 @@ class MainWindow(QMainWindow):
         button.restyle(change)
 
     def _on_optimiser_progress(self, text):
-        self._optimiser_text = str(text or '')
+        cleaned = str(text or '')
+        if cleaned == self._optimiser_text:
+            return
+        self._optimiser_text = cleaned
         self._paint_optimiser()
 
     def _paint_optimiser(self):

@@ -7,12 +7,37 @@ maps. No Qt, persistence, serial I/O or actuation.
 
 from __future__ import annotations
 
+from collections import OrderedDict
+import threading
+
 import numpy as np
 
 from .bayesian import finite, fit_gp, latent_prediction
 
 
 PRESSURE_METRICS = ("rms_pa", "dominant_amplitude_pa")
+_GP_CACHE_MAX = 16
+_GP_CACHE: OrderedDict = OrderedDict()
+_GP_CACHE_LOCK = threading.Lock()
+
+
+def _fit_gp_cached(x, response, sem, scale, seed=0):
+    x_arr = np.ascontiguousarray(x, dtype=np.float64)
+    r_arr = np.ascontiguousarray(response, dtype=np.float64)
+    s_arr = np.ascontiguousarray(sem, dtype=np.float64)
+    key = (x_arr.shape, x_arr.tobytes(), r_arr.tobytes(), s_arr.tobytes(), float(scale), int(seed))
+    with _GP_CACHE_LOCK:
+        hit = _GP_CACHE.get(key)
+        if hit is not None:
+            _GP_CACHE.move_to_end(key)
+            return hit
+    fitted = fit_gp(x_arr, r_arr, s_arr, scale, seed=seed)
+    with _GP_CACHE_LOCK:
+        _GP_CACHE[key] = fitted
+        _GP_CACHE.move_to_end(key)
+        while len(_GP_CACHE) > _GP_CACHE_MAX:
+            _GP_CACHE.popitem(last=False)
+    return fitted
 
 
 def pressure_values(metric, trials):
@@ -71,23 +96,29 @@ def predict_maps(config, trials, points, metric="rms_pa"):
     if len(completed) < config.initial_points:
         raise ValueError("Maps require the completed initial design.")
     points = list(points)
-    for point in points:
-        config.targets(point)
+    if points:
+        if hasattr(config, "targets_batch"):
+            config.targets_batch(points, raise_on_invalid=True)
+        else:
+            for point in points:
+                config.targets(point)
     bounds = np.asarray(config.bounds)
     lower, span = bounds[:, 0], bounds[:, 1] - bounds[:, 0]
 
     def coordinates(tests):
         return (np.asarray([config.observed_vector(t["window"]) for t in tests]) - lower) / span
 
+    completed_coords = coordinates(completed)
     no = np.asarray([finite(t["result"]["corrected_no"], "Corrected NO") for t in completed])
     sem = np.asarray([0 if t["result"].get("corrected_sem") is None
                       else finite(t["result"]["corrected_sem"], "Corrected NO SEM")
                       for t in completed])
     if np.any(sem < 0):
         raise ValueError("Corrected NO SEM must be nonnegative.")
-    responses = [("no", completed, no, sem, max(float(no.std()), 1.0))]
+    responses = [("no", completed_coords, no, sem, max(float(no.std()), 1.0))]
     measured = [trial for trial in completed if trial.get("pressure")]
     if len(measured) >= config.initial_points:
+        measured_coords = coordinates(measured)
         pressure = pressure_values(metric, measured)
         columns = ([("pressure", pressure)] if pressure.ndim == 1 else
                    [("pressure_1", pressure[:, 0]), ("pressure_2", pressure[:, 1]),
@@ -96,14 +127,14 @@ def predict_maps(config, trials, points, metric="rms_pa"):
             # Use actual response units even below 1 Pa; a unit-size floor would
             # change the map when the same pressure data are rescaled.
             scale = float(column.std()) or max(abs(float(column.mean())), 1.0)
-            responses.append((name, measured, column, np.zeros(len(measured)), scale))
+            responses.append((name, measured_coords, column, np.zeros(len(measured)), scale))
     result = {f"{name}_{suffix}": [] for name, *_rest in responses for suffix in ("mean", "sd")}
     if not points:
         return result
     x = (np.asarray(points, dtype=float) - lower) / span
     with threadpool_limits(limits=1):
-        for name, tests, response, errors, scale in responses:
-            gp, centre = fit_gp(coordinates(tests), response, errors, scale)
+        for name, coords, response, errors, scale in responses:
+            gp, centre = _fit_gp_cached(coords, response, errors, scale)
             mean, variance = latent_prediction(gp, x)
             result[name + "_mean"] = (mean * scale + centre).tolist()
             result[name + "_sd"] = (np.sqrt(variance) * scale).tolist()
@@ -146,7 +177,7 @@ def predict_slice(config, trials, points):
     scale = max(float(no.std()), 1.0)
     x = (np.asarray(points, dtype=float).reshape(-1, len(lower)) - lower) / span
     with threadpool_limits(limits=1):
-        gp, centre = fit_gp(train, no, sem, scale)
+        gp, centre = _fit_gp_cached(train, no, sem, scale)
         mean, variance = latent_prediction(gp, x)
     return {"mean": (mean * scale + centre).tolist(),
             "sd": (np.sqrt(variance) * scale).tolist(),

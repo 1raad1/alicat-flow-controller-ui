@@ -190,6 +190,9 @@ class TimelineStrip(QWidget):
         self._total = 1
         self._holding = False
         self._hold_reason = ''
+        self._label_font = self.font()
+        self._label_font.setFamilies(theme.FONT_MONO_FAMILIES)
+        self._label_font.setPointSizeF(theme.font_pt(9))
         self.setFixedHeight(theme.scale(34))
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -301,10 +304,7 @@ class TimelineStrip(QWidget):
             text = "no sequence"
             color = theme.TEXT_DIM
         painter.setPen(QColor(color))
-        font = painter.font()
-        font.setFamilies(theme.FONT_MONO_FAMILIES)
-        font.setPointSizeF(theme.font_pt(9))
-        painter.setFont(font)
+        painter.setFont(self._label_font)
         painter.drawText(rect.adjusted(theme.PAD_MD, 0, -theme.PAD_MD, 0),
                          Qt.AlignmentFlag.AlignVCenter
                          | Qt.AlignmentFlag.AlignLeft, text)
@@ -606,6 +606,27 @@ class CurveEditor(pg.PlotWidget):
         if track is None or track.key in self._hidden:
             self._points.setData([], [])
             return
+        self._redraw_active_points(track)
+
+    def _redraw_active_track(self):
+        """Fast-path redraw during drag: update only the active curve and handles."""
+        track = self.active_track
+        if self._sequence is None or track is None:
+            self._redraw()
+            return
+        curve = self._curves.get(track.key)
+        if curve is not None:
+            if track.key in self._hidden:
+                curve.setData([], [])
+            else:
+                times, values = track.samples()
+                curve.setData(times, values)
+        if track.key in self._hidden:
+            self._points.setData([], [])
+            return
+        self._redraw_active_points(track)
+
+    def _redraw_active_points(self, track):
         frames = track.sorted_frames()
         color = QColor(self.color_for(track.key))
         selected = self._selected_indices
@@ -688,7 +709,7 @@ class CurveEditor(pg.PlotWidget):
         # starts from whatever the rig happened to be doing beforehand.
         when = 0.0 if self._drag_index == 0 else point.x()
         track.move(self._drag_index, when, max(0.0, point.y()))
-        self._redraw()
+        self._redraw_active_track()
         self.edited.emit()
 
     def mouseReleaseEvent(self, event):
@@ -935,6 +956,8 @@ class SequencePanel(QWidget):
         body.addLayout(editor_column, 1)
         outer.addLayout(body, 1)
 
+        self._last_progress = None
+        self._progress_dirty = False
         session.sequence_state_changed.connect(self._on_state)
         session.sequence_progress.connect(self._on_progress)
         session.sequence_changed.connect(self._on_sequence)
@@ -942,8 +965,8 @@ class SequencePanel(QWidget):
         session.sequence_saved.connect(self._on_saved)
         session.sequence_cycle.connect(self.timeline.set_cycle)
         session.sequence_hold.connect(self.timeline.set_hold)
-        session.connection_changed.connect(lambda _on: self._sync())
-        session.monitoring_changed.connect(lambda _on: self._sync())
+        session.connection_changed.connect(self._sync)
+        session.monitoring_changed.connect(self._sync)
 
         self._on_sequence(session.sequence)
         self._sync()
@@ -1175,7 +1198,37 @@ class SequencePanel(QWidget):
         self._describe_sequence()
         self._sync()
 
+    def _progress_deferred(self):
+        win = self.window()
+        if win is not self and win.isVisible() and not self.isVisible():
+            return True
+        if self.isVisible() and (self.width() <= 0 or self.height() <= 0):
+            return True
+        return False
+
+    def _flush_progress(self):
+        if self._progress_dirty and self._last_progress is not None:
+            self._progress_dirty = False
+            position, duration = self._last_progress
+            self.timeline.set_progress(position, duration)
+            if self.session.sequence_state == SEQ_REPLAYING:
+                self.editor.set_playhead(position)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._flush_progress()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.width() > 0 and self.height() > 0:
+            self._flush_progress()
+
     def _on_progress(self, position, duration):
+        self._last_progress = (position, duration)
+        if self._progress_deferred():
+            self._progress_dirty = True
+            return
+        self._progress_dirty = False
         self.timeline.set_progress(position, duration)
         if self.session.sequence_state == SEQ_REPLAYING:
             self.editor.set_playhead(position)
@@ -1434,7 +1487,7 @@ class SequencePanel(QWidget):
         self._describe_frame()
 
     # -- enabling -------------------------------------------------------- #
-    def _sync(self):
+    def _sync(self, *_args):
         state = self.session.sequence_state
         recording = state == SEQ_RECORDING
         replaying = state == SEQ_REPLAYING

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import Counter
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -20,9 +21,46 @@ from ..domain.bayesian import finite, suggest
 from ..domain.convergence import DEFAULT_CONSECUTIVE, DEFAULT_MIN_IMPROVEMENT_PPM
 from ..domain.pressure import load_pressure_result, process_pressure_file
 from ..domain.tdms_capture import (validate_tdms_source, folder_snapshot, find_tdms_capture,
-                                   locate_tdms_capture, match_tdms_capture, process_tdms_capture)
+                                   index_tdms_folder, locate_tdms_capture, match_tdms_capture,
+                                   match_tdms_capture_indexed, process_tdms_capture)
 from ..domain.roles import ROLE_MAP
 from mexa_bridge.records import LiveWindow, epoch
+
+
+def _project_trials_for_suggest(trials):
+    """Copy only the fields ``suggest()`` reads instead of deep-copying full trial records."""
+    projected = []
+    for trial in trials:
+        entry = {
+            "id": trial.get("id"),
+            "status": trial.get("status"),
+            "point": list(trial["point"]),
+        }
+        if trial.get("status") == "completed":
+            window = trial.get("window")
+            result = trial.get("result")
+            if isinstance(window, dict):
+                w = {}
+                if "observed_point" in window:
+                    w["observed_point"] = list(window["observed_point"])
+                if "mean_flows" in window:
+                    w["mean_flows"] = dict(window["mean_flows"])
+                if "power_kw" in window:
+                    w["power_kw"] = window["power_kw"]
+                if "split_rich" in window:
+                    w["split_rich"] = window["split_rich"]
+                entry["window"] = w
+            else:
+                entry["window"] = deepcopy(window)
+            if isinstance(result, dict):
+                entry["result"] = {
+                    "corrected_no": result["corrected_no"],
+                    "corrected_sem": result.get("corrected_sem"),
+                }
+            else:
+                entry["result"] = deepcopy(result)
+        projected.append(entry)
+    return projected
 
 
 class SuggestionWorker(QThread):
@@ -31,7 +69,7 @@ class SuggestionWorker(QThread):
 
     def __init__(self, config, trials, limits, parent=None):
         super().__init__(parent)
-        self.config, self.trials, self.limits = config, deepcopy(trials), dict(limits)
+        self.config, self.trials, self.limits = config, _project_trials_for_suggest(trials), dict(limits)
 
     def run(self):
         try:
@@ -87,11 +125,14 @@ class TdmsWorker(QThread):
                 self.failed.emit(f"TDMS check: {exc} Choose the matching TDMS file to retry.")
 
 
-def read_recording(job):
+def read_recording(job, *, folder_index=None):
     """Read one saved test's recording: the file its check found, else the match in the folder."""
     path = job["path"]
     if path is None or not Path(path).is_file():
-        path = match_tdms_capture(dict(job["source"], folder=job["folder"]), job["capture"])
+        if folder_index is not None:
+            path = match_tdms_capture_indexed(folder_index, job["capture"])
+        else:
+            path = match_tdms_capture(dict(job["source"], folder=job["folder"]), job["capture"])
     return process_tdms_capture(path, dict(job["source"], folder=str(Path(path).parent)), job["capture"])
 
 
@@ -107,13 +148,23 @@ class PressureReadWorker(QThread):
         self.jobs = deepcopy(jobs)
 
     def run(self):
+        folder_indices = {}
         for index, job in enumerate(self.jobs, 1):
             if self.isInterruptionRequested():
                 return
             self.progress.emit(f"Reading the pressure recording of test {job['number']} "
                                f"({index} of {len(self.jobs)}).")
             try:
-                summary = read_recording(job)
+                folder_index = None
+                path = job["path"]
+                if path is None or not Path(path).is_file():
+                    source_with_folder = dict(job["source"], folder=job["folder"])
+                    cache_key = json.dumps(source_with_folder, sort_keys=True)
+                    folder_index = folder_indices.get(cache_key)
+                    if folder_index is None:
+                        folder_index = index_tdms_folder(source_with_folder)
+                        folder_indices[cache_key] = folder_index
+                summary = read_recording(job, folder_index=folder_index)
             except Exception as exc:
                 self.unread.emit(job["number"], str(exc))
             else:
@@ -149,6 +200,7 @@ class OptimiserController(QObject):
         self._recorder = None
         self._capture_delay = 0.0
         self._response_run_id = None
+        self._last_tail_label = None
         self._clock = clock
         self.live_mode = False
         # Whether the page's start button arms the LabVIEW trigger (the usual
@@ -609,10 +661,20 @@ class OptimiserController(QObject):
                                          run["no_start"].timestamp() + minimum)):
             return False
         if self.mexa_capture:
-            selected = [s for s in self.mexa_capture.samples
-                        if run["no_start"].timestamp() <= epoch(s.packet["acquired_at"]) <= last.timestamp()]
-            if (len(selected) < 3 or epoch(selected[-1].packet["acquired_at"]) -
-                    epoch(selected[0].packet["acquired_at"]) < minimum):
+            samples = self.mexa_capture.samples
+            if len(samples) < 3:
+                return False
+            no_start_ts = run["no_start"].timestamp()
+            last_ts = last.timestamp()
+            def _ts(s):
+                fn = getattr(s, "acquired_epoch", None)
+                return fn() if fn is not None else epoch(s.packet["acquired_at"])
+            start_idx = bisect_left(samples, no_start_ts, key=_ts)
+            end_idx = len(samples)
+            while end_idx > start_idx and _ts(samples[end_idx - 1]) > last_ts:
+                end_idx -= 1
+            if (end_idx - start_idx < 3
+                    or _ts(samples[end_idx - 1]) - _ts(samples[start_idx]) < minimum):
                 return False
         return True
 
@@ -623,9 +685,13 @@ class OptimiserController(QObject):
             except OSError as exc:
                 self._say(f"Could not save the NO window: {exc}. Recording continues; check the save location.")
         elif self.trigger_collecting_after_stop:
-            self.progress.emit(f"Keep condition steady: {self.labview_tail_remaining_s:.0f} s NO tail remaining; "
-                               "waiting for full fresh NO/flow coverage.")
-            self.changed.emit()
+            remaining = self.labview_tail_remaining_s
+            tail_label = f"{remaining:.1f}"
+            if tail_label != self._last_tail_label:
+                self._last_tail_label = tail_label
+                self.progress.emit(f"Keep condition steady: {remaining:.0f} s NO tail remaining; "
+                                   "waiting for full fresh NO/flow coverage.")
+                self.changed.emit()
 
     def _packet_trial(self, packet):
         if not isinstance(packet, dict) or packet.get("protocol") != "flow-pressure-v1":
@@ -845,7 +911,7 @@ class OptimiserController(QObject):
 
     def _recording_read(self, number, summary):
         try:
-            self.experiment.attach_pressure(summary)
+            self.experiment.attach_pressure(summary, defer_exports=True)
             self._pressure_read["read"].append(number)
         except (ValueError, OSError, KeyError, TypeError) as exc:
             self._pressure_read["unread"].append((number, str(exc)))
@@ -856,6 +922,8 @@ class OptimiserController(QObject):
 
     def _pressure_read_finished(self):
         report = self._pressure_read
+        if report and report["read"] and self.experiment is not None:
+            self.experiment.refresh_exports()
         text = f"Pressure read for {len(report['read'])} of {report['total']} tests."
         if report["unread"]:
             text += " Not read: " + " ".join(
@@ -1032,6 +1100,7 @@ class OptimiserController(QObject):
         self._capture_delay = 0.0
         self._response_run_id = None
         self._trigger_run = None
+        self._last_tail_label = None
         self.session.labview_stop_deferred = False
         self.labview_armed = False
         if self._labview_log_owned is not None and self.session.log_path == self._labview_log_owned:
@@ -1059,6 +1128,7 @@ class OptimiserController(QObject):
         self._capture_delay = 0.0
         self._response_run_id = None
         self._trigger_run = None
+        self._last_tail_label = None
         self.session.labview_stop_deferred = False
         self.labview_armed = False
         self._labview_started = False
@@ -1094,8 +1164,10 @@ class OptimiserController(QObject):
     def _mexa_sample(self, sample):
         if self._recorder is not None:
             run = self._trigger_run
+            ts_fn = getattr(sample, "acquired_epoch", None)
+            sample_ts = ts_fn() if ts_fn is not None else epoch(sample.packet["acquired_at"])
             early = bool(self.settle_wait) or bool(
-                run and epoch(sample.packet["acquired_at"]) < run["no_start"].timestamp())
+                run and sample_ts < run["no_start"].timestamp())
             self._recorder.add_analyser(sample, PHASE_DELAY if early else PHASE_WINDOW)
         if self.mexa_capture:
             try:
@@ -1193,6 +1265,7 @@ class OptimiserController(QObject):
         self.mexa_capture = None
         self.settle_wait = None
         self._trigger_run = None
+        self._last_tail_label = None
         self.session.labview_stop_deferred = False
         self.response.shutdown()
         self._freshness_timer.stop()

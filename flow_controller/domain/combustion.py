@@ -225,23 +225,32 @@ def estimate(fuels, air, diameter_mm=None, inert=0.0):
     fuels = normalise(fuels)
     air = _clean(air)
     inert = _clean(inert)
-    fuel_total = sum(fuels.values())
-    need = stoich_air_for(fuels)
-
-    fuel_mass = mass_flow_kg_s(fuels)
+    ch4 = fuels['CH4']
+    h2 = fuels['H2']
+    nh3 = fuels['NH3']
+    fuel_total = ch4 + h2 + nh3
+    need = (O2_PER_FUEL['CH4'] * ch4 + O2_PER_FUEL['H2'] * h2 + O2_PER_FUEL['NH3'] * nh3) / O2_IN_AIR
+    fuel_mass = (
+        DENSITY['CH4'] * ch4 / 60000.0
+        + DENSITY['H2'] * h2 / 60000.0
+        + DENSITY['NH3'] * nh3 / 60000.0
+    )
+    power = KW_PER_SLPM['CH4'] * ch4 + KW_PER_SLPM['H2'] * h2 + KW_PER_SLPM['NH3'] * nh3
+    blend = ({'CH4': ch4 / fuel_total, 'H2': h2 / fuel_total, 'NH3': nh3 / fuel_total}
+             if fuel_total > 0.0 else {})
     return CombustionEstimate(
         fuels=fuels,
         fuel_total=fuel_total,
         air=air,
         stoich_air=need,
         phi=(need / air if air > 0.0 and need > 0.0 else 0.0),
-        power_kw=power_kw(fuels),
+        power_kw=power,
         velocity=bulk_velocity(fuel_total + air + inert, diameter_mm),
         afr_volume=(air / fuel_total if fuel_total > 0.0 else None),
         afr_stoich_volume=(need / fuel_total if fuel_total > 0.0 else None),
-        afr_stoich_mass=(mass_flow_kg_s({'Air': need}) / fuel_mass
+        afr_stoich_mass=((DENSITY['Air'] * need / 60000.0) / fuel_mass
                          if fuel_mass > 0.0 else None),
-        blend=blend_fractions(fuels),
+        blend=blend,
         inert=inert,
     )
 
@@ -264,12 +273,17 @@ class CombustionCalculator:
     N2_IN_AIR = N2_IN_AIR
 
     def stoich_air(self, nh3_flow, h2_flow, ch4_flow=0.0):
-        return stoich_air_for(
-            {'NH3': nh3_flow, 'H2': h2_flow, 'CH4': ch4_flow})
+        oxygen = (O2_PER_FUEL['CH4'] * _clean(ch4_flow)
+                  + O2_PER_FUEL['H2'] * _clean(h2_flow)
+                  + O2_PER_FUEL['NH3'] * _clean(nh3_flow))
+        return oxygen / O2_IN_AIR
 
     def phi(self, nh3_flow, h2_flow, air_flow, ch4_flow=0.0):
-        return phi_for({'NH3': nh3_flow, 'H2': h2_flow, 'CH4': ch4_flow},
-                       air_flow)
+        air = _clean(air_flow)
+        if air <= 0.0:
+            return 0.0
+        need = self.stoich_air(nh3_flow, h2_flow, ch4_flow)
+        return need / air if need > 0.0 else 0.0
 
     def power_kw(self, fuels):
         return power_kw(fuels)

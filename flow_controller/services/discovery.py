@@ -95,15 +95,33 @@ class DiscoveryService:
 
         # Raw gas-table transactions open the port separately, so this phase
         # must remain after the shared FlowMeter connection has closed.
-        if scan_error is None and should_continue():
+        if scan_error is None and should_continue() and controllers:
             controller_count = len(controllers)
-            for index, controller in enumerate(controllers, start=1):
-                if not should_continue():
-                    break
-                if on_gas_progress is not None:
-                    on_gas_progress(index, controller_count, controller)
-                controller.supported_gases = self._protocol.query_gases(
-                    port, controller.unit, baudrate)
+            query_all = getattr(self._protocol, 'query_all_gases', None)
+            if callable(query_all):
+                by_unit = {controller.unit: controller for controller in controllers}
+                tables = query_all(
+                    port,
+                    [controller.unit for controller in controllers],
+                    baudrate,
+                    should_continue=should_continue,
+                    on_progress=(
+                        None if on_gas_progress is None else
+                        lambda index, total, unit: on_gas_progress(
+                            index, total, by_unit[unit])
+                    ),
+                )
+                for controller in controllers:
+                    if controller.unit in tables:
+                        controller.supported_gases = tables[controller.unit]
+            else:
+                for index, controller in enumerate(controllers, start=1):
+                    if not should_continue():
+                        break
+                    if on_gas_progress is not None:
+                        on_gas_progress(index, controller_count, controller)
+                    controller.supported_gases = self._protocol.query_gases(
+                        port, controller.unit, baudrate)
 
         return DiscoveryResult(controllers, scan_error, port=port, baudrate=baudrate)
 

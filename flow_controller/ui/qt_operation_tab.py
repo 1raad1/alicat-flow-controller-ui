@@ -367,7 +367,7 @@ class OperationTab(QWidget):
         session.mode_changed.connect(self._on_mode)
         session.connection_changed.connect(self._on_connection)
         session.monitoring_changed.connect(self._on_monitoring)
-        session.assignments_changed.connect(lambda _map: self._rebuild_cards())
+        session.assignments_changed.connect(self._rebuild_cards)
         session.autocalc_changed.connect(self._on_autocalc)
         session.targets_changed.connect(self._on_targets)
         session.samples_updated.connect(self._on_samples)
@@ -378,9 +378,8 @@ class OperationTab(QWidget):
         # A sequence just saved has to appear in the quick-play list without the
         # operator hunting for a refresh, and the list must not offer a second
         # run while one is already going out.
-        session.sequence_saved.connect(lambda _path: self._refresh_saved())
-        session.combustion_changed.connect(
-            lambda _prefs: self._apply_combustion_prefs())
+        session.sequence_saved.connect(self._refresh_saved)
+        session.combustion_changed.connect(self._apply_combustion_prefs)
 
         self._apply_combustion_prefs()
         self._on_mode(session.operating_mode)
@@ -826,7 +825,7 @@ class OperationTab(QWidget):
         return True
 
     # -- sequence --------------------------------------------------------- #
-    def _refresh_saved(self):
+    def _refresh_saved(self, *_args):
         """Re-read the sequence folder, newest first, and say it changed.
 
         Cheap enough to do on every relevant event rather than watching the
@@ -1399,7 +1398,7 @@ class OperationTab(QWidget):
         self.session.set_combustion_live(running)
         self._apply_combustion_prefs()
 
-    def _apply_combustion_prefs(self):
+    def _apply_combustion_prefs(self, *_args):
         """Draw the stored settings onto both cards, then catch the tiles up."""
         for scope, entries in self._combustion_geometry_entries.items():
             mode = self.session.combustion_geometry(scope)
@@ -1556,7 +1555,7 @@ class OperationTab(QWidget):
         self._sync_cards_view_buttons()
         self._rebuild_cards()
 
-    def _rebuild_cards(self):
+    def _rebuild_cards(self, *_args):
         """Rebuild the controller cards from the current assignment.
 
         Rebuilt rather than patched because a reassignment can change which

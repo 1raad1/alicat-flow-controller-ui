@@ -58,6 +58,7 @@ class ExperimentPlanController(QObject):
         self._watchdog_generation = 0
         self._watchdog_lock = threading.Lock()
         self._abort_request = None
+        self._last_emitted_state = None
 
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -110,6 +111,7 @@ class ExperimentPlanController(QObject):
         self._frozen_sequences = {}
         self._agent_started = False
         self.plan_changed.emit(plan)
+        self._last_emitted_state = RUN_IDLE
         self.state_changed.emit(RUN_IDLE)
         self.session._log(
             f"Experiment plan loaded: '{plan.name}' ({len(plan.stages)} stage(s)).")
@@ -130,6 +132,7 @@ class ExperimentPlanController(QObject):
         self._frozen_sequences = {}
         self._agent_started = False
         self.plan_changed.emit(plan)
+        self._last_emitted_state = RUN_IDLE
         self.state_changed.emit(RUN_IDLE)
         return True
 
@@ -145,6 +148,7 @@ class ExperimentPlanController(QObject):
             if maximum is not None:
                 ceilings[role] = maximum
         plan.validate_for(roles=roles, ceilings=ceilings)
+        validated_sequences = {}
         for stage in plan.stages:
             if stage.sequence:
                 if frozen_sequences is None:
@@ -163,7 +167,8 @@ class ExperimentPlanController(QObject):
                     raise PlanValidationError(
                         f"Stage '{stage.name}' has an invalid sequence:\n"
                         + "\n".join(errors))
-        return True
+                validated_sequences[stage.sequence] = sequence
+        return validated_sequences
 
     def start(self, *, frozen_plan=None, frozen_sequences=None,
               agent_started=False):
@@ -194,20 +199,14 @@ class ExperimentPlanController(QObject):
             execution_plan = (
                 ExperimentPlan.from_dict(frozen_plan)
                 if frozen_plan is not None else self.plan)
-            self._validate(
+            validated = self._validate(
                 execution_plan, plan_path=self.plan_path,
                 frozen_sequences=frozen_sequences)
             if frozen_sequences is None:
-                captured_sequences = {}
-                for stage in execution_plan.stages:
-                    if stage.sequence:
-                        sequence = Sequence.load(
-                            self._resolve_sequence(stage.sequence))
-                        errors = self.session.sequence_validation_errors(sequence)
-                        if errors:
-                            raise PlanValidationError("\n".join(errors))
-                        captured_sequences[stage.sequence] = Sequence.from_dict(
-                            sequence.to_dict())
+                captured_sequences = {
+                    reference: Sequence.from_dict(sequence.to_dict())
+                    for reference, sequence in validated.items()
+                }
             else:
                 captured_sequences = {
                     str(reference): Sequence.from_dict(raw)
@@ -288,7 +287,9 @@ class ExperimentPlanController(QObject):
             elif event.kind in ("held", "operator_required"):
                 self.attention_required.emit(event.detail)
         state = self.state
-        self.state_changed.emit(state)
+        if state != self._last_emitted_state or events:
+            self._last_emitted_state = state
+            self.state_changed.emit(state)
         if state not in (RUN_RUNNING,):
             self._timer.stop()
             self._cancel_stage_watchdog()

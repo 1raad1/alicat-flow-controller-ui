@@ -20,7 +20,9 @@ import warnings
 
 import numpy as np
 
+from .combustion import DENSITY, KW_PER_SLPM, O2_IN_AIR, O2_PER_FUEL
 from .gas_properties import O2_CORRECTION_AIR_PERCENT
+from .roles import LHV_H2, LHV_NH3
 from .rql import (AutoCalcRequest, auto_calc, power_for_stage1_velocity,
                   stage1_bulk_velocity)
 
@@ -120,7 +122,12 @@ class SearchConfig:
         object.__setattr__(self, "candidate_pool_size", pool_size)
         if len(self.bounds) != dimensions or any(len(pair) != 2 for pair in self.bounds):
             raise ValueError(f"Supply lower and upper bounds for all {dimensions} variables.")
-        names = self.variable_names
+        names = list(BASE_VARIABLES)
+        enabled = {"bulk_velocity": velocity,
+                   "power_kw": self.optimise_power, "split_rich": self.optimise_split}
+        names.extend(name for name in OPTIONAL_VARIABLES if enabled[name])
+        names = tuple(names)
+        object.__setattr__(self, "_variable_names", names)
         bounds = tuple(tuple(finite(v, name) for v in pair)
                        for name, pair in zip(names, self.bounds))
         object.__setattr__(self, "bounds", bounds)
@@ -143,11 +150,7 @@ class SearchConfig:
 
     @property
     def variable_names(self):
-        names = list(BASE_VARIABLES)
-        enabled = {"bulk_velocity": self.throughput == "bulk_velocity",
-                   "power_kw": self.optimise_power, "split_rich": self.optimise_split}
-        names.extend(name for name in OPTIONAL_VARIABLES if enabled[name])
-        return tuple(names)
+        return self._variable_names
 
     @property
     def dimensions(self):
@@ -202,6 +205,98 @@ class SearchConfig:
             raise ValueError("These settings produce non-finite or negative flow targets.")
         return targets
 
+    def targets_batch(self, points, *, limits=None, raise_on_invalid=True):
+        """Vectorised equivalent of ``targets()`` over an (M, D) point array.
+
+        Matches ``rql.auto_calc`` and ``power_for_stage1_velocity`` in float64.
+        When ``limits`` is provided, returns a boolean feasibility mask of shape
+        ``(M,)``; otherwise returns a dict of role flow arrays. Any invalid row
+        delegates to scalar ``self.targets()`` when ``raise_on_invalid=True``
+        so error messages remain identical.
+        """
+        pts = np.asarray(points, dtype=np.float64)
+        if pts.ndim != 2 or pts.shape[1] != self.dimensions:
+            raise ValueError(f"An operating point must have {self.dimensions} coordinates.")
+        count = len(pts)
+        if count == 0:
+            if limits is not None:
+                return np.empty(0, dtype=bool)
+            return {role: np.empty(0, dtype=np.float64)
+                    for role in ("nh3_rich", "h2_rich", "nh3_lean", "h2_lean", "rich_air", "lean_air")}
+        names = self._variable_names
+        valid = np.all(np.isfinite(pts), axis=1)
+        for col, (lo, hi) in enumerate(self.bounds):
+            valid &= (pts[:, col] >= lo) & (pts[:, col] <= hi)
+        h2_frac = pts[:, 0]
+        phi_s1 = pts[:, 1]
+        phi_ov = pts[:, 2]
+        nh3_frac = 1.0 - h2_frac
+        if self.optimise_split:
+            split_rich = pts[:, names.index("split_rich")]
+        else:
+            split_rich = np.full(count, self.split_rich, dtype=np.float64)
+        valid &= (split_rich > 0.0) & (split_rich <= 1.0) & (h2_frac > 0.0) & (h2_frac < 1.0)
+        valid &= (phi_s1 > 0.0) & (phi_ov > 0.0)
+        o2_nh3 = O2_PER_FUEL["NH3"]
+        o2_h2 = O2_PER_FUEL["H2"]
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+            if self.throughput == "bulk_velocity":
+                vel = pts[:, names.index("bulk_velocity")]
+                stage1_total = vel * self.inlet_area_mm2 * 1e-6 * 60000.0
+                stoich_blend = (o2_nh3 * np.maximum(nh3_frac, 0.0)
+                                + o2_h2 * np.maximum(h2_frac, 0.0)) / O2_IN_AIR
+                air_per_fuel = stoich_blend / phi_s1
+                fuel_stage1 = stage1_total / (1.0 + air_per_fuel)
+                fuel_total = fuel_stage1 / split_rich
+                power_kw = (np.maximum(fuel_total * nh3_frac, 0.0) * KW_PER_SLPM["NH3"]
+                            + np.maximum(fuel_total * h2_frac, 0.0) * KW_PER_SLPM["H2"])
+            elif self.optimise_power:
+                power_kw = pts[:, names.index("power_kw")]
+            else:
+                power_kw = np.full(count, self.power_kw, dtype=np.float64)
+            valid &= np.isfinite(power_kw) & (power_kw > 0.0)
+            rho_mix = nh3_frac * DENSITY["NH3"] + h2_frac * DENSITY["H2"]
+            m_nh3 = nh3_frac * DENSITY["NH3"] / rho_mix
+            m_h2 = h2_frac * DENSITY["H2"] / rho_mix
+            lhv_mix = m_nh3 * LHV_NH3 + m_h2 * LHV_H2
+            m_dot = power_kw / (lhv_mix * 1000.0)
+            v_total = m_dot / rho_mix * 60.0 * 1000.0
+            v_rich = v_total * split_rich
+            v_lean = v_total * (1.0 - split_rich)
+            nh3_rich = v_rich * nh3_frac
+            h2_rich = v_rich * h2_frac
+            nh3_lean = v_lean * nh3_frac
+            h2_lean = v_lean * h2_frac
+            air_stoich_rich = (o2_nh3 * np.maximum(nh3_rich, 0.0)
+                               + o2_h2 * np.maximum(h2_rich, 0.0)) / O2_IN_AIR
+            air_stoich_total = (o2_nh3 * np.maximum(nh3_rich + nh3_lean, 0.0)
+                                + o2_h2 * np.maximum(h2_rich + h2_lean, 0.0)) / O2_IN_AIR
+            air_rich = air_stoich_rich / phi_s1
+            air_total = air_stoich_total / phi_ov
+            air_lean = air_total - air_rich
+        role_arrays = {
+            "nh3_rich": nh3_rich,
+            "h2_rich": h2_rich,
+            "nh3_lean": nh3_lean,
+            "h2_lean": h2_lean,
+            "rich_air": air_rich,
+            "lean_air": air_lean,
+        }
+        for arr in role_arrays.values():
+            valid &= np.isfinite(arr) & (arr >= 0.0)
+        if not np.all(valid) and raise_on_invalid:
+            bad_idx = int(np.flatnonzero(~valid)[0])
+            self.targets(pts[bad_idx])
+        if limits is not None:
+            feasible = valid.copy()
+            for role, ceiling in limits.items():
+                if role in role_arrays:
+                    feasible &= role_arrays[role] <= ceiling
+                elif 0.0 > ceiling:
+                    feasible[:] = False
+            return feasible
+        return role_arrays
+
     def to_dict(self):
         return asdict(self)
 
@@ -226,19 +321,31 @@ def corrected_no(no_ppm, o2_percent, reference_o2, no_sem=None):
     return no * factor, None if sem is None else sem * factor
 
 
-def _latent_posterior(gp, baseline, candidates):
+def _latent_posterior(gp, baseline, candidates, *, baseline_train_idx=None):
     """Latent posterior blocks, excluding observation (WhiteKernel) noise."""
     from scipy.linalg import solve_triangular
     kernel = gp.kernel_.k1
-    all_x = np.vstack((baseline, candidates))
-    cross = kernel(all_x, gp.X_train_)
-    v = solve_triangular(gp.L_, cross.T, lower=True, check_finite=False)
-    mean = cross @ gp.alpha_
+    cross_c = kernel(candidates, gp.X_train_)
+    v_c = solve_triangular(gp.L_, cross_c.T, lower=True, check_finite=False)
+    mu_c = cross_c @ gp.alpha_
+    variance = np.maximum(kernel.diag(candidates) - np.einsum("ij,ij->j", v_c, v_c), 0.0)
     n = len(baseline)
-    cov_bb = kernel(baseline) - v[:, :n].T @ v[:, :n]
-    cov_bc = kernel(baseline, candidates) - v[:, :n].T @ v[:, n:]
-    variance = np.maximum(kernel.diag(candidates) - np.sum(v[:, n:] ** 2, axis=0), 0)
-    return mean[:n], mean[n:], cov_bb, cov_bc, variance
+    if n == 0:
+        return (np.empty(0, dtype=float), mu_c,
+                np.empty((0, 0), dtype=float), np.empty((0, len(candidates)), dtype=float),
+                variance)
+    cross_b = kernel(baseline, gp.X_train_)
+    v_b = solve_triangular(gp.L_, cross_b.T, lower=True, check_finite=False)
+    mu_b = cross_b @ gp.alpha_
+    if baseline_train_idx is not None:
+        k_bb = cross_b[:, baseline_train_idx]
+        k_bc = cross_c[:, baseline_train_idx].T
+    else:
+        k_bb = kernel(baseline)
+        k_bc = kernel(baseline, candidates)
+    cov_bb = k_bb - v_b.T @ v_b
+    cov_bc = k_bc - v_b.T @ v_c
+    return mu_b, mu_c, cov_bb, cov_bc, variance
 
 
 def fit_gp(x, response, sem, scale, seed=0):
@@ -265,25 +372,51 @@ def fit_gp(x, response, sem, scale, seed=0):
 
 def latent_prediction(gp, points):
     """Latent posterior mean and variance at ``points``, in standardised units."""
-    _, mean, _, _, variance = _latent_posterior(gp, np.empty((0, points.shape[1])), points)
+    from scipy.linalg import solve_triangular
+    kernel = gp.kernel_.k1
+    cross = kernel(points, gp.X_train_)
+    v = solve_triangular(gp.L_, cross.T, lower=True, check_finite=False)
+    mean = cross @ gp.alpha_
+    variance = np.maximum(kernel.diag(points) - np.einsum("ij,ij->j", v, v), 0.0)
     return mean, variance
+
+
+def _noisy_expected_improvement(gp, baseline, candidates, rng, draws=MONTE_CARLO_DRAWS,
+                                *, baseline_train_idx=None):
+    """Integrate conditional analytic EI over posterior baseline fantasies."""
+    from scipy.linalg import solve_triangular
+    from scipy.special import ndtr
+    mu_b, mu_c, cov_b, cov_bc, var_c = _latent_posterior(
+        gp, baseline, candidates, baseline_train_idx=baseline_train_idx)
+    jitter = max(1e-10, float(np.max(np.diag(cov_b))) * 1e-8)
+    chol = np.linalg.cholesky(cov_b + np.eye(len(baseline)) * jitter)
+    z_draws = rng.standard_normal((len(baseline), draws))
+    fantasies = mu_b[:, None] + chol @ z_draws
+    min_fantasy = fantasies.min(axis=0)[:, None]
+    u = solve_triangular(chol, cov_bc, lower=True, check_finite=False)
+    inv_sqrt_2pi = 1.0 / math.sqrt(2.0 * math.pi)
+    z_draws_t = z_draws.T
+    count = len(candidates)
+    ei_out = np.empty(count, dtype=np.float64)
+    block = 4096
+    for start in range(0, count, block):
+        stop = min(count, start + block)
+        u_blk = u[:, start:stop]
+        mu_blk = mu_c[start:stop]
+        var_blk = var_c[start:stop]
+        means = mu_blk[None, :] + z_draws_t @ u_blk
+        sigma = np.sqrt(np.maximum(var_blk - np.einsum("ij,ij->j", u_blk, u_blk), 1e-12))
+        improvement = min_fantasy - means
+        z = improvement / sigma[None, :]
+        ei = improvement * ndtr(z) + sigma[None, :] * np.exp(-0.5 * z * z) * inv_sqrt_2pi
+        ei_out[start:stop] = np.maximum(ei.mean(axis=0), 0.0)
+    return ei_out, mu_c, np.sqrt(var_c), mu_b
 
 
 def noisy_expected_improvement(gp, baseline, candidates, rng, draws=MONTE_CARLO_DRAWS):
     """Integrate conditional analytic EI over posterior baseline fantasies."""
-    from scipy.linalg import cho_solve
-    from scipy.special import ndtr
-    mu_b, mu_c, cov_b, cov_bc, var_c = _latent_posterior(gp, baseline, candidates)
-    jitter = max(1e-10, float(np.max(np.diag(cov_b))) * 1e-8)
-    chol = np.linalg.cholesky(cov_b + np.eye(len(baseline)) * jitter)
-    fantasies = mu_b[:, None] + chol @ rng.standard_normal((len(baseline), draws))
-    weights = cho_solve((chol, True), cov_bc, check_finite=False)
-    means = mu_c[None, :] + (fantasies - mu_b[:, None]).T @ weights
-    sigma = np.sqrt(np.maximum(var_c - np.sum(cov_bc * weights, axis=0), 1e-12))
-    improvement = fantasies.min(axis=0)[:, None] - means
-    z = improvement / sigma[None, :]
-    ei = improvement * ndtr(z) + sigma[None, :] * np.exp(-0.5 * z * z) / math.sqrt(2 * math.pi)
-    return np.maximum(ei.mean(axis=0), 0), mu_c, np.sqrt(var_c)
+    ei, mu_c, std_c, _mu_b = _noisy_expected_improvement(gp, baseline, candidates, rng, draws=draws)
+    return ei, mu_c, std_c
 
 
 def suggest(config, trials, limits=None, seed=0, pool_size=None):
@@ -314,18 +447,21 @@ def suggest(config, trials, limits=None, seed=0, pool_size=None):
             centre + rng.normal(0, .08, (128, dimensions)), 0, 1)))
     generated_count = len(pool)
     tried = np.array([(np.asarray(t["point"]) - lower) / span for t in trials])
+    pool_distance = None
     if len(tried):
-        distance = np.linalg.norm(pool[:, None, :] - tried[None, :, :], axis=2).min(axis=1)
-        pool = pool[distance > 1e-4]
-    feasible = []
-    for candidate in pool:
-        point = lower + candidate * span
-        targets = config.targets(point)
-        if all(targets.get(role, 0) <= ceiling for role, ceiling in (limits or {}).items()):
-            feasible.append(candidate)
-    if not feasible:
+        from scipy.spatial import cKDTree
+        distance = cKDTree(tried).query(pool)[0]
+        keep = distance > 1e-4
+        pool = pool[keep]
+        pool_distance = distance[keep]
+    if len(pool):
+        feasible_mask = config.targets_batch(lower + pool * span, limits=limits or {},
+                                             raise_on_invalid=True)
+        pool = pool[feasible_mask]
+        if pool_distance is not None:
+            pool_distance = pool_distance[feasible_mask]
+    if not len(pool):
         raise ValueError("No candidate in this sampling pool fits the current flow ceilings. Review bounds and limits.")
-    pool = np.asarray(feasible)
     observed = [config.observed_vector(trial["window"]) for trial in completed]
     training_payload = [{
         "id": trial.get("id"),
@@ -349,8 +485,7 @@ def suggest(config, trials, limits=None, seed=0, pool_size=None):
     }
     if len(completed) < config.initial_points:
         if len(tried):
-            scores = np.linalg.norm(pool[:, None, :] - tried[None, :, :], axis=2).min(axis=1)
-            index = int(np.argmax(scores))
+            index = int(np.argmax(pool_distance))
         else:
             index = int(np.argmin(np.linalg.norm(pool - .5, axis=1)))
         return {"point": (lower + pool[index] * span).tolist(),
@@ -360,13 +495,11 @@ def suggest(config, trials, limits=None, seed=0, pool_size=None):
     y = np.array([t["result"]["corrected_no"] for t in completed])
     scale = max(float(y.std()), 1.0)
     errors = np.array([t["result"].get("corrected_sem") or 0 for t in completed])
-    tested = np.unique(x, axis=0)
+    tested, unique_idx = np.unique(x, axis=0, return_index=True)
     with threadpool_limits(limits=1):
         gp, centre = fit_gp(x, y, errors, scale, seed)
-        acquisition, mean, std = noisy_expected_improvement(gp, tested, pool, rng)
-        # Convergence diagnostics only: computed after the acquisition, with no
-        # further use of rng, so they cannot change the suggested point.
-        tested_mean, _ = latent_prediction(gp, tested)
+        acquisition, mean, std, tested_mean = _noisy_expected_improvement(
+            gp, tested, pool, rng, baseline_train_idx=unique_idx)
     index = int(np.argmax(acquisition))
     best_index = int(np.argmin(tested_mean))
     best_location = tested[best_index]

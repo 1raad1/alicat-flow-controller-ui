@@ -274,8 +274,9 @@ class AnalyserResponseController(QObject):
             if not sample.log_path or sample.log_path != self._log_path:
                 raise ValueError("The MEXA receiver log or acquisition changed.")
             packet = sample.packet
+            acquired_ts = sample.acquired_epoch()
             result = self.detector.add_sample(
-                epoch(packet["acquired_at"]), packet["no_ppm"],
+                acquired_ts, packet["no_ppm"],
                 packet["source_id"], packet["seq"],
                 allow_stable=self.flow_reached_at is not None)
             if self.phase == "baseline":
@@ -290,7 +291,7 @@ class AnalyserResponseController(QObject):
             elif result is not None:
                 self._finish(result)
             else:
-                elapsed = epoch(packet["acquired_at"]) - self.detector.command_at
+                elapsed = acquired_ts - self.detector.command_at
                 state = "change detected" if self.detector.change_detected else "waiting for NO change"
                 flow = "B flows stable" if self.flow_reached_at is not None else "waiting for B flows"
                 self.progress.emit(f"Response: {elapsed:.0f} s; {state}; {flow}.")

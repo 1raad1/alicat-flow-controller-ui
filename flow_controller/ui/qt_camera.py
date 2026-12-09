@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from PySide6.QtCore import QRect, QSize, QSettings, QStandardPaths, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QImage, QPainter
+from PySide6.QtGui import QDesktopServices, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QLabel,
     QLineEdit, QListWidget, QPushButton, QScrollArea, QSizePolicy, QSpinBox,
@@ -28,6 +28,9 @@ class CameraImage(QWidget):
     def __init__(self, camera, parent=None, *, fit_height_to_width=True):
         super().__init__(parent)
         self.image = QImage()
+        self._scaled_pixmap = None
+        self._scaled_key = None
+        self._dirty = False
         self._fit_height_to_width = fit_height_to_width
         policy = QSizePolicy.Policy.Expanding
         vertical_policy = (QSizePolicy.Policy.Preferred
@@ -46,9 +49,32 @@ class CameraImage(QWidget):
     def set_image(self, image):
         previous_ratio = self._aspect_ratio()
         self.image = QImage(image)
+        self._scaled_pixmap = None
+        self._scaled_key = None
+        win = self.window()
+        hidden_in_bg = win is not self and win.isVisible() and not self.isVisible()
+        collapsed = self.isVisible() and (self.width() <= 0 or self.height() <= 0)
+        if hidden_in_bg or collapsed:
+            self._dirty = True
+            return
+        self._dirty = False
         if self._aspect_ratio() != previous_ratio:
             self.updateGeometry()
         self.update()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._dirty:
+            self._dirty = False
+            self.updateGeometry()
+            self.update()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._dirty and self.width() > 0 and self.height() > 0:
+            self._dirty = False
+            self.updateGeometry()
+            self.update()
 
     def _aspect_ratio(self):
         if not self.image.isNull() and self.image.height() > 0:
@@ -92,8 +118,19 @@ class CameraImage(QWidget):
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
                              'No camera image\nStart live view to begin')
             return
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        painter.drawImage(self.image_rect(), self.image)
+        target = self.image_rect()
+        if target.isEmpty():
+            return
+        cache_key = (self.image.cacheKey(), target.width(), target.height())
+        if self._scaled_key != cache_key or self._scaled_pixmap is None:
+            scaled = self.image.scaled(
+                target.size(),
+                Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            self._scaled_pixmap = QPixmap.fromImage(scaled)
+            self._scaled_key = cache_key
+        painter.drawPixmap(target.topLeft(), self._scaled_pixmap)
 
 
 class _CameraPopout(QWidget):
@@ -591,13 +628,43 @@ class CameraTab(QWidget):
                 selected and not blocked and writable)
 
     def _rebuild_properties(self, properties):
-        self.properties_table.setRowCount(0)
-        self._property_editors.clear()
+        valid_specs = [
+            spec for spec in (properties or [])
+            if isinstance(spec, dict) and spec.get('name')
+        ]
+        schema = tuple(
+            (
+                str(spec['name']),
+                str(spec.get('label', spec['name'])),
+                tuple(str(value) for value in spec.get('values', [])),
+                bool(spec.get('readonly', False)),
+            )
+            for spec in valid_specs
+        )
         can_set = (bool(self._state.get('selected')) and not self._busy
                    and not self._state.get('busy') and not self._state.get('workflow'))
-        for spec in properties or []:
-            if not isinstance(spec, dict) or not spec.get('name'):
-                continue
+        if getattr(self, '_property_schema', None) == schema and self.properties_table.rowCount() == len(valid_specs):
+            for row_number, spec in enumerate(valid_specs):
+                name = str(spec['name'])
+                value_text = str(spec.get('value', ''))
+                val_item = self.properties_table.item(row_number, 1)
+                if val_item is not None and val_item.text() != value_text:
+                    val_item.setText(value_text)
+                editor = self._property_editors.get(name)
+                if editor is not None and not editor.hasFocus():
+                    if isinstance(editor, QComboBox):
+                        if editor.currentText() != value_text:
+                            editor.setCurrentText(value_text)
+                    elif editor.text() != value_text:
+                        editor.setText(value_text)
+                apply_btn = self.properties_table.cellWidget(row_number, 3)
+                if apply_btn is not None:
+                    apply_btn.setEnabled(can_set and not bool(spec.get('readonly', False)))
+            return
+        self._property_schema = schema
+        self.properties_table.setRowCount(0)
+        self._property_editors.clear()
+        for spec in valid_specs:
             row_number = self.properties_table.rowCount()
             self.properties_table.insertRow(row_number)
             name = str(spec['name'])
@@ -632,6 +699,8 @@ class CameraTab(QWidget):
 
     def _captured(self, path):
         self.recent.insertItem(0, str(path))
+        while self.recent.count() > 200:
+            self.recent.takeItem(self.recent.count() - 1)
         self.recent.setCurrentRow(0)
         self.open_capture_button.setEnabled(True)
         self.connection_status.setText(f'Photo saved: {Path(path).name}')

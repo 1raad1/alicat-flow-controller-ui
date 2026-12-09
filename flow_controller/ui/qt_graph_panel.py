@@ -109,6 +109,7 @@ class QtGraphPanel(QWidget):
         self._selected = []
         self._plots = {}
         self._curves = {}
+        self._curve_all_finite = {}
         self._frame_index = 0
         self._last_render_revision = _NO_REVISION
         self._limits_pending = False
@@ -185,6 +186,7 @@ class QtGraphPanel(QWidget):
         self._graphics.clear()
         self._plots = {}
         self._curves = {}
+        self._curve_all_finite = {}
 
         groups = [
             group for group in GROUP_ORDER
@@ -326,15 +328,15 @@ class QtGraphPanel(QWidget):
         for (unit, metric), curve in self._curves.items():
             values = self._history.values(unit, metric)
             if not values:
+                self._curve_all_finite[(unit, metric)] = True
                 curve.setData(empty, empty)
                 continue
-            # Missing readings become NaN so the trace breaks instead of
-            # interpolating across a gap; 'finite' makes Qt honour that.
-            ys = np.fromiter(
-                (np.nan if value is None else value for value in values),
-                dtype=float, count=len(values))
+            # NumPy's float fromiter converts Python None directly to NaN in C,
+            # avoiding per-element Python generator overhead.
+            ys = np.fromiter(values, dtype=float, count=len(values))
             count = min(len(ys), len(times))
             if count == 0:
+                self._curve_all_finite[(unit, metric)] = True
                 curve.setData(empty, empty)
                 continue
             xs, ys = times[-count:], ys[-count:]
@@ -342,7 +344,9 @@ class QtGraphPanel(QWidget):
             # which costs far more than the isfinite scan that detects whether
             # it is needed at all.  Clean data -- the overwhelmingly common
             # case -- therefore draws as one polyline.
-            if self._gap_aware and not np.isfinite(ys).all():
+            all_finite = bool(np.isfinite(ys).all())
+            self._curve_all_finite[(unit, metric)] = all_finite
+            if self._gap_aware and not all_finite:
                 curve.setData(xs, ys, connect='finite')
             else:
                 curve.setData(xs, ys)
@@ -364,19 +368,27 @@ class QtGraphPanel(QWidget):
 
     def _group_bounds(self, group):
         low = high = None
-        for (_unit, metric), curve in self._curves.items():
-            if GRAPH_METRICS[metric][1] != group:
+        for key, curve in self._curves.items():
+            if GRAPH_METRICS[key[1]][1] != group:
                 continue
             _xs, ys = curve.getData()
             if ys is None or len(ys) == 0:
                 continue
-            finite = ys[np.isfinite(ys)]
-            if finite.size == 0:
-                continue
-            value_low, value_high = float(finite.min()), float(finite.max())
+            if self._curve_all_finite.get(key, False):
+                value_low, value_high = float(ys.min()), float(ys.max())
+            else:
+                finite = ys[np.isfinite(ys)]
+                if finite.size == 0:
+                    continue
+                value_low, value_high = float(finite.min()), float(finite.max())
             low = value_low if low is None else min(low, value_low)
             high = value_high if high is None else max(high, value_high)
         return low, high
+
+    @staticmethod
+    def _range_matches(current, target):
+        return (abs(current[0] - target[0]) <= 1e-12
+                and abs(current[1] - target[1]) <= 1e-12)
 
     def _update_limits(self, force=False):
         """Apply manual limits, or auto-scale only when it is worth it.
@@ -388,22 +400,29 @@ class QtGraphPanel(QWidget):
             return
         x_limits = self._manual_limits.get('x')
         times = self._history.times
+        primary_plot = None
         for group, plot in self._plots.items():
+            if primary_plot is None:
+                primary_plot = plot
             box = plot.getViewBox()
+            current_y = tuple(box.viewRange()[1])
             y_limits = self._manual_limits.get(group)
             if y_limits is not None:
-                plot.setYRange(*y_limits, padding=0)
+                if force or not self._range_matches(current_y, y_limits):
+                    plot.setYRange(*y_limits, padding=0)
             else:
                 low, high = self._group_bounds(group)
-                current = tuple(box.viewRange()[1])
                 if low is not None and (force or should_rescale(
-                        current, low, high)):
+                        current_y, low, high)):
                     plot.setYRange(*padded_limits(low, high), padding=0)
+        # All plots share one X link, so updating the primary plot updates all.
+        if primary_plot is not None:
+            current_x = tuple(primary_plot.getViewBox().viewRange()[0])
             if x_limits is not None:
-                plot.setXRange(*x_limits, padding=0)
+                if force or not self._range_matches(current_x, x_limits):
+                    primary_plot.setXRange(*x_limits, padding=0)
             elif len(times):
                 first, last = times[0], times[-1]
-                current = tuple(box.viewRange()[0])
-                if force or should_rescale(current, first, last):
-                    plot.setXRange(
+                if force or should_rescale(current_x, first, last):
+                    primary_plot.setXRange(
                         *padded_limits(first, last, pad=0.02), padding=0)

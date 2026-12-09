@@ -160,8 +160,8 @@ class LoggingTab(QWidget):
         outer.addWidget(panel_bar)
         outer.addWidget(self._split, 1)
 
-        session.assignments_changed.connect(lambda _map: self._refresh_units())
-        session.monitoring_changed.connect(lambda _on: self._update_status())
+        session.assignments_changed.connect(self._refresh_units)
+        session.monitoring_changed.connect(self._update_status)
         session.history_export.active_changed.connect(self._export_active_changed)
         session.history_export.completed.connect(self._export_finished)
         session.history_export.failed.connect(self._export_failed)
@@ -251,7 +251,7 @@ class LoggingTab(QWidget):
         card.add(row(*presets, None))
         return card
 
-    def _refresh_units(self):
+    def _refresh_units(self, *_args):
         """Rebuild the unit rows to match the current assignment."""
         self._units = list(self.session.assigned_units())
         colors = trace_colors(self._units, self.session.selection)
@@ -535,7 +535,8 @@ class LoggingTab(QWidget):
         column.addWidget(row(label('LIVE TRENDS', color=theme.TEXT_DIM, size=7,
                                    bold=True), None, self._status))
 
-        self.graph = QtGraphPanel(self._history_view)
+        self.graph = QtGraphPanel(
+            self._history_view, downsample=True, clip_to_view=True)
         column.addWidget(self.graph, 1)
         return holder
 
@@ -549,7 +550,7 @@ class LoggingTab(QWidget):
         self._status.setText(text)
         self.graphs_status.emit(text)
 
-    def _update_status(self):
+    def _update_status(self, *_args):
         selection = self._selection()
         if not selection:
             self._set_graphs_status(

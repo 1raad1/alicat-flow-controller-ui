@@ -119,6 +119,10 @@ class SequenceRow(QFrame):
     def __init__(self, path, summary, parent=None):
         super().__init__(parent)
         self.path = str(path)
+        try:
+            self.resolved_path = str(Path(path).resolve())
+        except OSError:
+            self.resolved_path = self.path
         self._summary = summary
         self._running = False
         self._idle = True
@@ -293,8 +297,11 @@ class FlowRow(QFrame):
         self.entry.returnPressed.connect(self._send)
         card.entry.textChanged.connect(self._card_typed)
         card.unsent_changed.connect(self._paint_unsent)
-        card.sent.connect(lambda: motion.flash(self.entry))
+        card.sent.connect(self._flash_sent)
         self._paint_unsent()
+
+    def _flash_sent(self):
+        motion.flash(self.entry)
 
     # -- the field ------------------------------------------------------
     def _typed(self, text):
@@ -314,7 +321,8 @@ class FlowRow(QFrame):
         self._paint_unsent()
 
     def _paint_unsent(self):
-        if self._card.typed_setpoint() is None:
+        typed = self._card.typed_setpoint()
+        if typed is None:
             return              # a bad number keeps its red edge
         self._edge(theme.WARN if self._card.has_unsent() else None)
 
@@ -332,6 +340,7 @@ class FlowRow(QFrame):
     # -- the reading ----------------------------------------------------
     def set_reading(self, flow, setpoint):
         """Show one pass.  ``None`` means the controller did not answer."""
+        sp_changed = setpoint != self._setpoint
         self._card.note_held(setpoint)
         text = '—' if flow is None else f'{float(flow):.2f}'
         if self.reading.text() != text:
@@ -341,7 +350,8 @@ class FlowRow(QFrame):
         if (flow, setpoint, span) != (self._flow, self._setpoint, self._span):
             self._flow, self._setpoint, self._span = flow, setpoint, span
             self.update()
-        self._paint_unsent()
+        if sp_changed:
+            self._paint_unsent()
 
     def paintEvent(self, _event):
         painter = QPainter(self)
@@ -381,8 +391,18 @@ class Sidebar(QWidget):
         self.camera = camera
         self.operation_tab = operation_tab
         self._rows = []
-        self._summaries = {}
+        self._running_row = None
+        # Share the summary cache on the session so theme rebuilds do not re-parse every file.
+        summaries = getattr(session, '_sequence_summaries', None)
+        if summaries is None:
+            summaries = {}
+            try:
+                session._sequence_summaries = summaries
+            except AttributeError:
+                pass
+        self._summaries = summaries
         self._progress = ''
+        self._link_state = {}
         self.setMinimumWidth(theme.scale(MIN_WIDTH))
         self.setMaximumWidth(theme.scale(MAX_WIDTH))
 
@@ -507,7 +527,8 @@ class Sidebar(QWidget):
     def _paint_flows(self, *_args):
         shown = bool(self._flow_rows) and bool(
             self.session.controllers_connected)
-        self._flows_box.setVisible(shown)
+        if self._flows_box.isVisible() != shown:
+            self._flows_box.setVisible(shown)
         if not shown:
             return
         samples = self.session.live_samples()
@@ -582,13 +603,12 @@ class Sidebar(QWidget):
     def _paint_rows(self):
         running = self._running_path()
         idle = self.session.sequence_state == SEQ_IDLE
+        self._running_row = None
         for row in self._rows:
-            try:
-                here = str(Path(row.path).resolve())
-            except OSError:
-                here = row.path
-            row.set_state(running is not None and here == running, idle,
-                          self._progress)
+            is_running = running is not None and row.resolved_path == running
+            if is_running:
+                self._running_row = row
+            row.set_state(is_running, idle, self._progress)
 
     def _on_sequence_state(self, _state):
         self._progress = ''
@@ -600,9 +620,15 @@ class Sidebar(QWidget):
     def _on_sequence_progress(self, position, duration):
         if self.session.sequence_state != SEQ_REPLAYING:
             return
-        self._progress = (f'running · {clock(position)} / {clock(duration)}'
-                          if duration > 0 else f'running · {clock(position)}')
-        self._paint_rows()
+        progress = (f'running · {clock(position)} / {clock(duration)}'
+                    if duration > 0 else f'running · {clock(position)}')
+        if progress == self._progress:
+            return
+        self._progress = progress
+        if self._running_row is not None:
+            self._running_row.sub.set_full_text(progress)
+        else:
+            self._paint_rows()
 
     def _run(self, path):
         # The page first, so the timeline and its Stop are on screen before
@@ -726,6 +752,10 @@ class Sidebar(QWidget):
         return holder
 
     def _set_link(self, key, kind, name, meta, tip=''):
+        state = (kind, name, meta, tip)
+        if self._link_state.get(key) == state:
+            return
+        self._link_state[key] = state
         dot, name_label, meta_label, row = self._links[key]
         dot.set_color({'ok': theme.OK, 'busy': theme.WARN,
                        'bad': theme.DANGER_HOVER}.get(kind, theme.TEXT_DIM))

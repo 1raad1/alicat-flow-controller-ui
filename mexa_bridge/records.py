@@ -177,16 +177,25 @@ class ReceivedSample:
     received_mono: float
     log_path: str
 
+    def acquired_epoch(self):
+        raw = self.packet["acquired_at"]
+        cached = self.__dict__.get("_acquired_epoch")
+        if cached is None or cached[0] != raw:
+            val = epoch(raw)
+            object.__setattr__(self, "_acquired_epoch", (raw, val))
+            return val
+        return cached[1]
+
     def freshness_problem(self, *, now=None, mono=None):
         now = time.time() if now is None else now
         mono = time.monotonic() if mono is None else mono
-        age = now - epoch(self.packet["acquired_at"])
+        age = now - self.acquired_epoch()
         if not -1 <= age <= MAX_AGE or not 0 <= mono - self.received_mono <= MAX_AGE:
             return "Stale reading or PC clocks disagree (synchronise both clocks)"
         return ""
 
-    def problem(self, *, experimental=False, now=None, mono=None):
-        freshness = self.freshness_problem(now=now, mono=mono)
+    def problem(self, *, experimental=False, now=None, mono=None, freshness=None):
+        freshness = self.freshness_problem(now=now, mono=mono) if freshness is None else freshness
         if freshness:
             return freshness
         if self.packet["cycle_s"] > 3:
@@ -239,14 +248,15 @@ def additional_reading_text(sample):
 
 
 def summarise(samples, start, end, minimum):
-    selected = [s for s in samples if start <= epoch(s.packet["acquired_at"]) <= end]
+    selected = [s for s in samples if start <= s.acquired_epoch() <= end]
     if len(selected) < 3:
         raise ValueError("At least three new MEXA samples inside the flow window are required")
     first, last = selected[0].packet, selected[-1].packet
-    duration = epoch(last["acquired_at"]) - epoch(first["acquired_at"])
+    first_epoch, last_epoch = selected[0].acquired_epoch(), selected[-1].acquired_epoch()
+    duration = last_epoch - first_epoch
     if duration < minimum:
         raise ValueError(f"MEXA samples span {duration:.1f} s; keep capturing for at least {minimum:g} s")
-    if epoch(first["acquired_at"]) - start > MAX_AGE or end - epoch(last["acquired_at"]) > MAX_AGE:
+    if first_epoch - start > MAX_AGE or end - last_epoch > MAX_AGE:
         raise ValueError("MEXA coverage does not reach the flow-window boundaries")
     no = [s.packet["no_ppm"] for s in selected]
     o2 = [s.packet["o2_percent"] for s in selected]
@@ -285,6 +295,11 @@ def summarise(samples, start, end, minimum):
                                      for message in sample.packet["warnings"]})}
 
 
+def _sample_epoch(sample):
+    fn = getattr(sample, "acquired_epoch", None)
+    return fn() if fn is not None else epoch(sample.packet["acquired_at"])
+
+
 class LiveWindow:
     """Only new, contiguous, validated readings from one acquisition run."""
 
@@ -296,7 +311,7 @@ class LiveWindow:
             raise ValueError(RECEIVER_LOG_REQUIRED)
         self.source_id = baseline.packet["source_id"]
         self.seq = baseline.packet["seq"]
-        self.last_stamp = epoch(baseline.packet["acquired_at"])
+        self.last_stamp = _sample_epoch(baseline)
         self.log_path = baseline.log_path
         self.samples = []
 
@@ -305,7 +320,7 @@ class LiveWindow:
         if problem:
             raise ValueError(problem)
         p = sample.packet
-        stamp = epoch(p["acquired_at"])
+        stamp = _sample_epoch(sample)
         if p["source_id"] != self.source_id or sample.log_path != self.log_path:
             raise ValueError("MEXA acquisition or receiver restarted")
         if p["seq"] != self.seq + 1:

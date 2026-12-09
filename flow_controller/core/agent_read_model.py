@@ -9,7 +9,9 @@ session's command queues.
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from datetime import datetime
+from itertools import islice
 import math
 
 from ..domain import roles
@@ -184,8 +186,7 @@ def _window_start(times, window_s):
         raise ValueError('window_s must be a non-negative finite number') from exc
     if not math.isfinite(duration) or duration < 0.0:
         raise ValueError('window_s must be a non-negative finite number')
-    return next((index for index, moment in enumerate(times)
-                 if moment >= times[-1] - duration), len(times))
+    return bisect_left(times, times[-1] - duration)
 
 
 def windowed_history(history, *, window_s=None, units=None, metric_keys=None):
@@ -196,14 +197,35 @@ def windowed_history(history, *, window_s=None, units=None, metric_keys=None):
     if unknown:
         raise ValueError(f"unknown metric key(s): {', '.join(sorted(unknown))}")
 
+    raw_times = history.times()
+    all_times = list(raw_times) if raw_times else []
+    total_times = len(all_times)
+    if window_s is not None and total_times:
+        global_start = _window_start(all_times, window_s)
+    elif window_s is not None:
+        # Still validate window_s even when history is empty.
+        _window_start([0.0], window_s)
+        global_start = 0
+    else:
+        global_start = 0
+
     series = {}
     end_s = None
     for unit in units:
         per_unit = {}
         for key in keys:
-            times, values = history.series(unit, key)
-            start = _window_start(times, window_s) if times else 0
-            times, values = times[start:], values[start:]
+            raw_values = history.raw(unit, key)
+            count = min(len(raw_values), total_times) if raw_values else 0
+            if count == 0:
+                per_unit[key] = {'times_s': [], 'values': []}
+                continue
+            series_start = total_times - count
+            start = max(series_start, global_start)
+            val_offset = start - series_start
+            times = all_times[start:]
+            raw_len = len(raw_values)
+            val_start = raw_len - count + val_offset
+            values = list(islice(raw_values, val_start, None))
             if times:
                 end_s = times[-1] if end_s is None else max(end_s, times[-1])
             per_unit[key] = {'times_s': times, 'values': [_finite_or_none(v) for v in values]}
@@ -236,7 +258,7 @@ def flow_stability(history, unit, *, duration_s, tolerance):
     flow_times, flows, setpoints = (flow_times[-count:], flows[-count:], setpoints[-count:])
     end_s = flow_times[-1]
     start_s = end_s - duration
-    index = next((i for i, moment in enumerate(flow_times) if moment >= start_s), count)
+    index = bisect_left(flow_times, start_s)
     checked_times, checked_flows, checked_setpoints = (
         flow_times[index:], flows[index:], setpoints[index:])
     if not checked_times:

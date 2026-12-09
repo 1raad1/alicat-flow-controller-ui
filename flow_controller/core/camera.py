@@ -154,17 +154,25 @@ class DirectCamera(QObject):
         self._timer.stop()
         return True
 
+    def _sync_timer_interval(self):
+        active = self.previewing or self.busy or bool(self.state.get('workflow'))
+        target = 33 if active else 150
+        if self._timer.interval() != target:
+            self._timer.setInterval(target)
+
     def _set_busy(self, busy):
         if self.busy != busy:
             self.busy = busy
             self._busy_since = time.monotonic() if busy else None
             self._slow_reported = False
+            self._sync_timer_interval()
             self.busy_changed.emit(busy)
 
     def _set_previewing(self, previewing):
         previewing = bool(previewing)
         if self.previewing != previewing:
             self.previewing = previewing
+            self._sync_timer_interval()
             self.previewing_changed.emit(previewing)
 
     def _drain(self):
@@ -175,6 +183,7 @@ class DirectCamera(QObject):
                 break
             if kind == 'state':
                 self.state = value
+                self._sync_timer_interval()
                 self.state_changed.emit(value)
             elif kind == 'error':
                 self.error.emit(value)
@@ -256,7 +265,12 @@ def _camera_worker(control, factory):
         nonlocal live, capture_waiting
         # Canon has a dedicated live-view shutter path. Suspend frame reads,
         # but leave that mode active when the selected image format supports it.
-        keep_live = live and engine.snapshot().get('capture_preserves_live_view', False)
+        if live:
+            keep_live = (engine.capture_preserves_live_view()
+                         if hasattr(engine, 'capture_preserves_live_view')
+                         else engine.snapshot().get('capture_preserves_live_view', False))
+        else:
+            keep_live = False
         params = dict(params)
         if keep_live:
             params['live_view_capture'] = True
@@ -330,7 +344,12 @@ def _camera_worker(control, factory):
                             result = trigger_capture(name, params)
                         else:
                             result = engine.execute(name, params)
-                        snapshot()
+                        if isinstance(result, dict) and isinstance(result.get('snapshot'), dict):
+                            state = dict(result['snapshot'])
+                            state['workflow'] = workflow['kind'] if workflow else ''
+                            control.emit('state', state)
+                        else:
+                            snapshot()
                     succeeded = True
                 except Exception as exc:
                     control.emit('error', str(exc))
@@ -406,7 +425,9 @@ def _camera_worker(control, factory):
                         stop_live()
                     now = time.monotonic()
                     if workflow and workflow.get('waiting'):
-                        if workflow.get('received') and not engine.snapshot().get('busy', False):
+                        busy_now = (engine.is_busy() if hasattr(engine, 'is_busy')
+                                    else engine.snapshot().get('busy', False))
+                        if workflow.get('received') and not busy_now:
                             workflow['waiting'] = False
                             if workflow['done'] >= workflow['count']:
                                 end_workflow()
@@ -460,7 +481,13 @@ def _camera_worker(control, factory):
                     if control.desired_preview and not live:
                         control.desired_preview = False
                     next_frame = now + 1
-            control.wake.wait(0.02 if engine is not None else 0.2)
+            if engine is None:
+                wait_s = 0.2
+            elif live or capture_waiting or workflow or not control.commands.empty():
+                wait_s = 0.02
+            else:
+                wait_s = 0.1
+            control.wake.wait(wait_s)
             control.wake.clear()
     except Exception as exc:
         control.emit('error', str(exc))

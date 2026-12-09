@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+from itertools import islice
 
 
 @dataclass(frozen=True)
@@ -39,14 +40,22 @@ class HistoryExportSnapshot:
     def iter_rows(self):
         """Yield rows with shorter, late-added columns aligned to the end."""
         count = len(self.times)
+        if all(column is not None and len(column) == count for column in self.columns):
+            yield from zip(self.times, *self.columns)
+            return
+        aligned = [
+            None if column is None else (column, count - len(column), len(column))
+            for column in self.columns
+        ]
         for index, moment in enumerate(self.times):
             row = [moment]
-            for column in self.columns:
-                if column is None:
+            for entry in aligned:
+                if entry is None:
                     row.append(None)
                     continue
-                offset = index - (count - len(column))
-                row.append(column[offset] if 0 <= offset < len(column) else None)
+                column, start, length = entry
+                offset = index - start
+                row.append(column[offset] if 0 <= offset < length else None)
             yield tuple(row)
 
 
@@ -187,8 +196,12 @@ class GraphHistory:
         count = min(len(history), len(self._times))
         if count == 0:
             return [], []
-        times = list(self._times)[-count:]
-        values = list(history)[-count:]
+        times_len = len(self._times)
+        history_len = len(history)
+        times = (list(self._times) if count == times_len
+                 else list(islice(self._times, times_len - count, None)))
+        values = (list(history) if count == history_len
+                  else list(islice(history, history_len - count, None)))
         return times, values
 
     def raw(self, unit, metric_key):

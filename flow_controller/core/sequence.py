@@ -38,6 +38,7 @@ wrong:
 
 from __future__ import annotations
 
+import bisect
 import json
 import math
 import threading
@@ -188,29 +189,33 @@ class Track:
     def sorted_frames(self):
         return sorted(self.keyframes, key=lambda frame: frame.t)
 
-    def value_at(self, t):
-        """The commanded value at ``t``, held before the first keyframe."""
-        frames = self.sorted_frames()
+    @staticmethod
+    def _eval_frames(frames, t):
         if not frames:
             return 0.0
         if t <= frames[0].t:
             return frames[0].value
         if t >= frames[-1].t:
             return frames[-1].value
-        for left, right in zip(frames, frames[1:]):
-            if left.t <= t <= right.t:
-                if left.interp != LINEAR or right.t <= left.t:
-                    if left.interp != SMOOTH or right.t <= left.t:
-                        return left.value
-                fraction = (t - left.t) / (right.t - left.t)
-                if left.interp == SMOOTH:
-                    # Smoothstep has a zero slope at both ends, so adjacent
-                    # smoothed segments meet without a corner.  Unlike an
-                    # unconstrained spline it cannot overshoot either key
-                    # point, which matters when values are physical flows.
-                    fraction = fraction * fraction * (3.0 - 2.0 * fraction)
-                return left.value + (right.value - left.value) * fraction
-        return frames[-1].value
+        idx = bisect.bisect_right(frames, t, key=lambda frame: frame.t)
+        left = frames[idx - 1]
+        if left.t == t or idx >= len(frames):
+            return left.value
+        right = frames[idx]
+        if (left.interp != LINEAR and left.interp != SMOOTH) or right.t <= left.t:
+            return left.value
+        fraction = (t - left.t) / (right.t - left.t)
+        if left.interp == SMOOTH:
+            # Smoothstep has a zero slope at both ends, so adjacent
+            # smoothed segments meet without a corner.  Unlike an
+            # unconstrained spline it cannot overshoot either key
+            # point, which matters when values are physical flows.
+            fraction = fraction * fraction * (3.0 - 2.0 * fraction)
+        return left.value + (right.value - left.value) * fraction
+
+    def value_at(self, t):
+        """The commanded value at ``t``, held before the first keyframe."""
+        return self._eval_frames(self.sorted_frames(), t)
 
     @property
     def span(self):
@@ -243,14 +248,20 @@ class Track:
                 values.append(frame.value)
             elif step > 0:
                 gap = following.t - frame.t
-                count = min(int(gap / step), 200)
-                for point in range(1, count):
-                    # Spread the capped sample count over the complete span.
-                    # A fixed 0.05 s stride followed by the far endpoint draws
-                    # most of a long eased transition as one straight chord.
-                    at = frame.t + gap * point / count
-                    times.append(at)
-                    values.append(self.value_at(at))
+                if gap > 0.0:
+                    count = min(int(gap / step), 200)
+                    delta = following.value - frame.value
+                    smooth = frame.interp == SMOOTH
+                    for point in range(1, count):
+                        # Spread the capped sample count over the complete span.
+                        # A fixed 0.05 s stride followed by the far endpoint draws
+                        # most of a long eased transition as one straight chord.
+                        frac = point / count
+                        at = frame.t + gap * frac
+                        if smooth:
+                            frac = frac * frac * (3.0 - 2.0 * frac)
+                        times.append(at)
+                        values.append(frame.value + delta * frac)
         return times, values
 
     # -- editing ---------------------------------------------------------- #
@@ -733,6 +744,26 @@ class SequencePlayer:
         # rig that is burning something is not "keep going".
         self._repeats = 1 if repeats is None else max(0, int(repeats))
         self._cycle = 1
+        # Sequences are immutable during replay; precompute sorted frames,
+        # spans, deadbands and duration once to avoid O(K log K) per tick.
+        self._duration = self._sequence.duration
+        self._bound_tracks = [
+            track for track in self._sequence.tracks if track.key in self._bound
+        ]
+        self._sorted_by_key = {
+            track.key: track.sorted_frames() for track in self._bound_tracks
+        }
+        self._span_by_key = {
+            track.key: track.span for track in self._bound_tracks
+        }
+        self._deadband_by_key = {
+            track.key: max(DEADBAND_FLOOR, self._span_by_key[track.key] * DEADBAND_FRACTION)
+            for track in self._bound_tracks
+        }
+        self._end_by_key = {
+            track.key: Track._eval_frames(self._sorted_by_key[track.key], self._duration)
+            for track in self._bound_tracks
+        }
 
     @property
     def position(self):
@@ -745,7 +776,7 @@ class SequencePlayer:
 
     @property
     def duration(self):
-        return self._sequence.duration
+        return self._duration
 
     @property
     def bound(self):
@@ -804,15 +835,12 @@ class SequencePlayer:
         however long the line's own ``ramp_rate`` asks for -- rather than
         holding the replay open indefinitely.
         """
-        if self._position < self._sequence.duration:
+        if self._position < self._duration:
             return False
-        for track in self._sequence.tracks:
-            if track.key not in self._bound:
-                continue
-            target = track.value_at(self._sequence.duration)
+        for track in self._bound_tracks:
+            target = self._end_by_key[track.key]
             current = self._current.get(track.key, target)
-            deadband = max(DEADBAND_FLOOR, track.span * DEADBAND_FRACTION)
-            if abs(target - current) > deadband:
+            if abs(target - current) > self._deadband_by_key[track.key]:
                 return False
         return True
 
@@ -820,10 +848,8 @@ class SequencePlayer:
         """Send the t=0 values, so the run starts from a defined state."""
         self._position = 0.0
         self._returning = False
-        for track in self._sequence.tracks:
-            if track.key not in self._bound:
-                continue
-            value = track.value_at(0.0)
+        for track in self._bound_tracks:
+            value = Track._eval_frames(self._sorted_by_key[track.key], 0.0)
             self._current[track.key] = value
             self._send(track, value, force=True)
 
@@ -846,10 +872,8 @@ class SequencePlayer:
         self._position = 0.0 if returning else max(0.0, float(position))
         elapsed = max(1e-3, float(elapsed))
         reached_opening = True
-        for track in self._sequence.tracks:
-            if track.key not in self._bound:
-                continue
-            wanted = track.value_at(self._position)
+        for track in self._bound_tracks:
+            wanted = Track._eval_frames(self._sorted_by_key[track.key], self._position)
             value = self._limited(track, wanted, elapsed)
             self._current[track.key] = value
             at_opening = value == wanted
@@ -901,7 +925,8 @@ class SequencePlayer:
                 and self._ramp_disabled_lookup(track)):
             return None
         must_ramp = track.key in self._rate_limited
-        default = (track.span or 1.0) / self._min_ramp_s if must_ramp else None
+        span = self._span_by_key.get(track.key, track.span)
+        default = (span or 1.0) / self._min_ramp_s if must_ramp else None
         rate = self.declared_rate(track)
         if rate is None:
             return default
@@ -930,7 +955,8 @@ class SequencePlayer:
         return current + math.copysign(allowance, change)
 
     def _send(self, track, value, *, force=False):
-        deadband = max(DEADBAND_FLOOR, track.span * DEADBAND_FRACTION)
+        deadband = self._deadband_by_key.get(
+            track.key, max(DEADBAND_FLOOR, track.span * DEADBAND_FRACTION))
         previous = self._last_sent.get(track.key)
         if not force and previous is not None and abs(previous - value) < deadband:
             return False

@@ -45,7 +45,8 @@ class MexaController(QObject):
         self.timer = QTimer(self)
         self.timer.setInterval(500)
         self.timer.timeout.connect(self._tick)
-        self.timer.start()
+        self._csv_cache_sample = None
+        self._csv_cache_fields = None
 
     def start_temporary_host(self, token, directory=None, *, save_logs=True, executable=""):
         if self.client is not None or self.temporary_host is not None:
@@ -126,6 +127,8 @@ class MexaController(QObject):
         self.status = "Connecting to MEXA bridge…"
         self.link_status = "Network: connecting to " + self._endpoint_text()
         self.changed.emit()
+        if not self.timer.isActive():
+            self.timer.start()
         client.start()
 
     def _endpoint_text(self):
@@ -149,6 +152,9 @@ class MexaController(QObject):
                 self.log = None
         with self.lock:
             self.latest = None
+            self._csv_cache_sample = None
+            self._csv_cache_fields = None
+        self.timer.stop()
         self.status = "MEXA disconnected" + (f"; log close failed: {close_error}" if close_error else "")
         self.link_status = "Network: disconnected"
         self.interrupted.emit(self.status)
@@ -166,9 +172,14 @@ class MexaController(QObject):
             self.status = f"MEXA reception stopped: local log failed ({exc})"
             self.changed.emit()
             return
-        sample = ReceivedSample(deepcopy(packet), stamp, time.monotonic(), str(self.log.path) if self.log else "")
+        # Packet comes freshly deserialised from the transport thread and is not mutated again.
+        sample = ReceivedSample(packet, stamp, time.monotonic(), str(self.log.path) if self.log else "")
         with self.lock:
             self.latest = sample
+            self._csv_cache_sample = None
+            self._csv_cache_fields = None
+        if not self.timer.isActive():
+            self.timer.start()
         self.link_status = f"Network: connected to {self._endpoint_text()}; receiving records"
         self.status = sample.problem() or ("SIMULATED MEXA data" if packet["simulated"] else "MEXA live")
         self.sample_received.emit(sample)
@@ -182,14 +193,18 @@ class MexaController(QObject):
         if not ready:
             with self.lock:
                 self.latest = None
+                self._csv_cache_sample = None
+                self._csv_cache_fields = None
             self.interrupted.emit(text)
         self.changed.emit()
 
     def _tick(self):
-        if self.latest:
-            problem = self.latest.problem()
-            if problem:
-                self.status = problem
+        sample = self.latest
+        if not sample:
+            return
+        problem = sample.problem()
+        if problem and problem != self.status:
+            self.status = problem
             self.changed.emit()
 
     def checked_sample(self):
@@ -201,36 +216,56 @@ class MexaController(QObject):
             raise ValueError(RECEIVER_LOG_REQUIRED)
         return sample
 
+    @staticmethod
+    def _static_csv_fields(sample):
+        p = sample.packet
+        base = {
+            "mexa_source_id": p["source_id"], "mexa_seq": p["seq"],
+            "mexa_acquired_at": p["acquired_at"], "mexa_received_at": sample.received_at,
+            "mexa_state": p["state"], "mexa_simulated": p["simulated"],
+            "mexa_basis": p["basis"], "mexa_validated": p["validated"],
+            "mexa_cycle_s": p["cycle_s"],
+            "mexa_alarms": csv_text("; ".join(p["alarms"])),
+            "mexa_warnings": csv_text("; ".join(p["warnings"])),
+            "mexa_pef_error": csv_text(p.get("pef_error", "")),
+        }
+        fresh_fields = {f"mexa_reported_{key}": p.get(key) for key in CHANNEL_FIELDS}
+        fresh_fields.update({f"mexa_raw_{name}": p["raw"].get(name, "")
+                             for name in ("status", "subsystem", "channels")})
+        fresh_fields["mexa_options"] = p.get("options")
+        fresh_fields["mexa_raw_pef"] = p.get("raw_pef", "")
+        stale_fields = {f"mexa_reported_{key}": None for key in CHANNEL_FIELDS}
+        stale_fields.update({f"mexa_raw_{name}": ""
+                             for name in ("status", "subsystem", "channels")})
+        stale_fields["mexa_options"] = None
+        stale_fields["mexa_raw_pef"] = ""
+        return base, fresh_fields, stale_fields
+
     def csv_snapshot(self, flow_timestamp):
         """Latest causal reading, explicitly marked held/new in CsvLogger."""
         with self.lock:
             sample = self.latest
-        if sample is None:
-            return {}
+            if sample is None:
+                return {}
+            if self._csv_cache_sample is not sample:
+                self._csv_cache_fields = self._static_csv_fields(sample)
+                self._csv_cache_sample = sample
+            base, fresh_fields, stale_fields = self._csv_cache_fields
         p = sample.packet
         # The serial flow poll can run ahead of the GUI's timestamp or vice
         # versa. Never join a measurement from the future onto an earlier row.
-        age = flow_timestamp.timestamp() - epoch(p["acquired_at"])
-        problem = sample.problem()
+        age = flow_timestamp.timestamp() - sample.acquired_epoch()
+        freshness = sample.freshness_problem()
+        problem = sample.problem(freshness=freshness)
         usable = not problem and 0 <= age <= 5
-        fresh = not sample.freshness_problem() and 0 <= age <= 5
-        result = {"mexa_source_id": p["source_id"], "mexa_seq": p["seq"],
-                "mexa_acquired_at": p["acquired_at"], "mexa_received_at": sample.received_at,
-                "mexa_age_s": round(age, 3), "mexa_valid": usable,
-                "mexa_no_ppm": p["no_ppm"] if usable else None,
-                "mexa_o2_percent": p["o2_percent"] if usable else None,
-                "mexa_quality": problem or ("Future reading relative to flow row" if age < 0 else ""),
-                "mexa_state": p["state"], "mexa_simulated": p["simulated"],
-                "mexa_basis": p["basis"], "mexa_validated": p["validated"]}
-        result.update({f"mexa_reported_{key}": p.get(key) if fresh else None for key in CHANNEL_FIELDS})
-        result.update({f"mexa_raw_{name}": p["raw"].get(name, "") if fresh else ""
-                       for name in ("status", "subsystem", "channels")})
-        result.update(mexa_options=p.get("options") if fresh else None,
-                      mexa_cycle_s=p["cycle_s"],
-                      mexa_alarms=csv_text("; ".join(p["alarms"])),
-                      mexa_warnings=csv_text("; ".join(p["warnings"])),
-                      mexa_pef_error=csv_text(p.get("pef_error", "")),
-                      mexa_raw_pef=p.get("raw_pef", "") if fresh else "")
+        fresh = not freshness and 0 <= age <= 5
+        result = dict(base)
+        result.update(fresh_fields if fresh else stale_fields)
+        result["mexa_age_s"] = round(age, 3)
+        result["mexa_valid"] = usable
+        result["mexa_no_ppm"] = p["no_ppm"] if usable else None
+        result["mexa_o2_percent"] = p["o2_percent"] if usable else None
+        result["mexa_quality"] = problem or ("Future reading relative to flow row" if age < 0 else "")
         return result
 
     def shutdown(self):

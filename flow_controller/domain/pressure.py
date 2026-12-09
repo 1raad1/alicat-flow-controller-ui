@@ -338,15 +338,19 @@ def _read_samples(path, payload):
         column = _string(payload.get("column", "pressure_pa"), "column")
         values = array("d")
         with path.open("r", encoding="utf-8-sig", newline="") as source:
-            reader = csv.DictReader(source)
-            if not reader.fieldnames or reader.fieldnames.count(column) != 1:
+            reader = csv.reader(source)
+            header = next(reader, None)
+            if not header or header.count(column) != 1:
                 raise ValueError(f"CSV must contain exactly one {column!r} column.")
+            col_index = header.index(column)
             for row_number, row in enumerate(reader, start=2):
+                if not row:
+                    continue
                 if len(values) >= MAX_SAMPLES:
                     raise ValueError(f"Pressure capture exceeds {MAX_SAMPLES} samples.")
                 try:
-                    values.append(float(row[column]))
-                except (ValueError, TypeError, KeyError) as exc:
+                    values.append(float(row[col_index]))
+                except (ValueError, TypeError, IndexError) as exc:
                     raise ValueError(f"Invalid pressure value in CSV row {row_number}.") from exc
         return np.frombuffer(values, dtype=np.float64)
     if payload["format"] == "tdms":
@@ -394,7 +398,7 @@ def _welch_spectrum(samples, rate, segment, overlap):
     return frequencies, accumulated
 
 
-def pressure_metrics(samples, rate, analysis, scale=1.0, offset=0.0):
+def pressure_metrics(samples, rate, analysis, scale=1.0, offset=0.0, *, in_place=False):
     """Shared calibrated full-record and Welch spectrum metrics."""
     if samples.ndim != 1 or len(samples) < 16:
         raise ValueError("Pressure capture must contain at least 16 scalar samples.")
@@ -402,7 +406,12 @@ def pressure_metrics(samples, rate, analysis, scale=1.0, offset=0.0):
     if not np.all(np.isfinite(samples)):
         raise ValueError("Pressure capture contains nonfinite samples.")
     with np.errstate(over="ignore", invalid="ignore"):
-        pressure = samples * scale + offset
+        if in_place and isinstance(samples, np.ndarray) and samples.dtype == np.float64 and samples.flags.writeable:
+            pressure = np.multiply(samples, scale, out=samples)
+            if offset:
+                pressure += offset
+        else:
+            pressure = samples * scale + offset
         pressure -= pressure.mean()
     if not np.all(np.isfinite(pressure)):
         raise ValueError("Calibrated pressure contains nonfinite samples.")
@@ -413,14 +422,31 @@ def pressure_metrics(samples, rate, analysis, scale=1.0, offset=0.0):
     if not len(indices):
         raise ValueError("analysis.band_hz contains no FFT frequency bins at this segment length.")
     index = int(indices[np.argmax(spectrum[indices])])
-    # Scaling before squaring avoids overflow for otherwise representable RMS.
-    peak = float(np.max(np.abs(pressure)))
-    rms = peak * float(np.sqrt(np.mean((pressure / peak) ** 2))) if peak else 0.0
-    chunks = len(pressure) // segment
-    if chunks >= 2 and peak:
-        chunk_rms = peak * np.sqrt(np.mean((pressure[:chunks * segment].reshape(chunks, segment) / peak) ** 2, axis=1))
-        rms_sd = float(np.std(chunk_rms / peak) * peak)
+    # Scaling before squaring avoids overflow for otherwise representable RMS,
+    # and bounded blocks avoid multi-array 40+ MB temporaries on large records.
+    peak = max(abs(float(pressure.min())), abs(float(pressure.max())))
+    if peak:
+        inv_peak = 1.0 / peak
+        chunks = len(pressure) // segment
+        chunk_sq = np.empty(chunks, dtype=np.float64)
+        block_chunks = max(1, min(256, 1_000_000 // segment))
+        for first in range(0, chunks, block_chunks):
+            stop_chunk = min(chunks, first + block_chunks)
+            blk = pressure[first * segment:stop_chunk * segment].reshape(
+                stop_chunk - first, segment) * inv_peak
+            chunk_sq[first:stop_chunk] = np.einsum("ij,ij->i", blk, blk)
+        total_sq = float(chunk_sq.sum())
+        tail_start = chunks * segment
+        if tail_start < len(pressure):
+            tail = pressure[tail_start:] * inv_peak
+            total_sq += float(np.dot(tail, tail))
+        rms = peak * math.sqrt(total_sq / len(pressure))
+        if chunks >= 2:
+            rms_sd = float(np.std(np.sqrt(chunk_sq / segment)) * peak)
+        else:
+            rms_sd = 0.0
     else:
+        rms = 0.0
         rms_sd = 0.0
     return {"rms_pa": rms,
             "dominant_frequency_hz": float(frequencies[index]),
