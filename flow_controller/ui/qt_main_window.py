@@ -527,7 +527,8 @@ class MainWindow(QMainWindow):
         send = stops.buttons['SET ALL FLOWS']
         send.setText(' Set all flows')
         send.setObjectName('SideSend')
-        send.setIcon(qt_icons.icon('send', theme.ON_ACCENT, 13))
+        send.setProperty('variant', 'plain')
+        send.setIcon(qt_icons.icon('send', theme.ACCENT_LINE, 13))
         send.setIconSize(QSize(theme.scale(13), theme.scale(13)))
         send.setCursor(Qt.CursorShape.PointingHandCursor)
         send.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -535,9 +536,9 @@ class MainWindow(QMainWindow):
                         'controller holds, then send them together '
                         f"({SAFETY_KEYS['SET ALL FLOWS']}).")
         self._send_button = send
-        self._send_hint = self._key_hint(send, 'SET ALL FLOWS', 'accent')
+        self._send_hint = self._key_hint(send, 'SET ALL FLOWS', 'plain')
         for key, text, name, icon_color in (
-                ('ZERO FUEL', 'Zero fuel', 'StopFuel', theme.WARN),
+                ('ZERO FUEL', 'Zero fuel', 'StopFuel', theme.STOP_FUEL),
                 ('ZERO ALL', 'Zero all', 'StopAll', '#ffffff')):
             button = stops.buttons[key]
             button.setText(f'  {text}')
@@ -736,7 +737,7 @@ class MainWindow(QMainWindow):
             button.style().polish(button)
 
     def _paint_send_button(self, unsent=0):
-        """Say how many setpoint fields are waiting, and stand out if any are."""
+        """Say how many setpoint fields are waiting, and fill in if any are."""
         button = getattr(self, '_send_button', None)
         if button is None:
             return
@@ -746,7 +747,7 @@ class MainWindow(QMainWindow):
         if button.property('variant') != variant:
             button.setProperty('variant', variant)
             button.setIcon(qt_icons.icon(
-                'send', theme.ON_ACCENT if unsent else theme.TEXT_BRIGHT, 13))
+                'send', theme.ON_ACCENT if unsent else theme.ACCENT_LINE, 13))
             self._send_hint.setProperty('on', variant)
             for widget in (button, self._send_hint):
                 widget.style().unpolish(widget)

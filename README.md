@@ -199,8 +199,8 @@ the system's own title bar is kept ([`qt_win_frame.py:138`](flow_controller/ui/q
 
 | In the first row | Shows | Click to | Code |
 | --- | --- | --- | --- |
-| Logging state | **Not logging**, in amber while monitoring runs with no log open. **REC** and the file name while a log is being written. | start or stop the log | [`qt_main_window.py:705`](flow_controller/ui/qt_main_window.py#L705) |
-| Gear | | open the appearance menu: **Dark**, **Light**, **Opaque window** and **Blur strength** | [`qt_main_window.py:862`](flow_controller/ui/qt_main_window.py#L862) |
+| Logging state | **Not logging**, in amber while monitoring runs with no log open. **REC** and the file name while a log is being written. | start or stop the log | [`qt_main_window.py:706`](flow_controller/ui/qt_main_window.py#L706) |
+| Gear | | open the appearance menu: **Dark**, **Light**, **Opaque window** and **Blur strength** | [`qt_main_window.py:863`](flow_controller/ui/qt_main_window.py#L863) |
 
 **Sidebar.** Drag its right edge to set its width, from 216 to 460 pixels at the default scale
 ([`qt_sidebar.py:39`](flow_controller/ui/qt_sidebar.py#L39)).
@@ -211,7 +211,7 @@ the system's own title bar is kept ([`qt_win_frame.py:138`](flow_controller/ui/q
 | **Sequences** | every saved sequence, newest first, with its duration and keyframe count. Point at a row for its rename and delete buttons, or right-click it ([Section 2.4](#24-sequences)). | [`qt_sidebar.py:105`](flow_controller/ui/qt_sidebar.py#L105) |
 | **Camera** | **Open** shows a small camera view with a **Live view** button. **Camera tab** opens the full controls. | [`qt_sidebar.py:621`](flow_controller/ui/qt_sidebar.py#L621) |
 | **Links** | state of the Alicat bus, the MEXA analyser, the LabVIEW UDP listener and the camera. Click a row to open the tab that manages it. | [`qt_sidebar.py:705`](flow_controller/ui/qt_sidebar.py#L705) |
-| **Send and stop** | **Set all flows**, with the number of set-point fields not yet sent, above **Zero fuel** and **Zero all**. Each has its function key at its right-hand edge ([Section 2.3](#23-controls-and-safety)). | [`qt_main_window.py:518`](flow_controller/ui/qt_main_window.py#L518), [`qt_main_window.py:738`](flow_controller/ui/qt_main_window.py#L738) |
+| **Send and stop** | **Set all flows**, with the number of set-point fields not yet sent, above **Zero fuel** and **Zero all**. Each has its function key at its right-hand edge ([Section 2.3](#23-controls-and-safety)). | [`qt_main_window.py:518`](flow_controller/ui/qt_main_window.py#L518), [`qt_main_window.py:739`](flow_controller/ui/qt_main_window.py#L739) |
 
 **Controller rows.** A row is shaded from its left edge by the flow as a share of the span of the
 bar on the controller's card, with a mark on the lower edge at the set point the controller reports
@@ -228,12 +228,12 @@ opens the appearance menu. **Dark** and **Light** choose the mode. **Opaque wind
 window in its own background colour, with nothing showing through. **Blur strength** is a slider,
 shown while **Opaque window** is not ticked, for how much the frosted window hides of what is
 behind it. The choices are kept in `ui_theme.json`
-([`qt_config.py:312`](flow_controller/ui/qt_config.py#L312)). There are no other appearance
+([`qt_config.py:317`](flow_controller/ui/qt_config.py#L317)). There are no other appearance
 settings. A mode, or **Opaque window**, chosen while controllers are connected, or while
 monitoring, logging or a sequence is running, is saved at once and applied when that stops
-([`qt_main_window.py:972`](flow_controller/ui/qt_main_window.py#L972)). **Blur strength** is
+([`qt_main_window.py:973`](flow_controller/ui/qt_main_window.py#L973)). **Blur strength** is
 applied as the slider is dragged, at any time
-([`qt_main_window.py:945`](flow_controller/ui/qt_main_window.py#L945)).
+([`qt_main_window.py:946`](flow_controller/ui/qt_main_window.py#L946)).
 
 Windows blurs what is behind the window, by one of two methods
 ([`qt_win_frame.py:207`](flow_controller/ui/qt_win_frame.py#L207)). Windows fixes the width of
@@ -261,24 +261,34 @@ a=a_0+(a_{100}-a_0)\frac{s}{100}
 | Acrylic system backdrop | 0 | 235 | $s=0$. Windows tints this backdrop itself, so the slider only adds to it. |
 | Composition blur | 128 | 250 | $a=208$ in dark mode ($s=66$) and $a=200$ in light mode ($s=59$) |
 
-Each mode has one accent colour. It marks the button for the next step, a ticked box and a selected
-row. Pure red is used for **Zero all** and for nothing else. Green marks a completed test and a
-controller that is tracking its set point, in both modes.
+The accent is one blue, `#bbd5da`, in both modes. It fills the button for the next step, such as
+**Start Monitoring** and **Start Logging**, and marks a ticked box and a selected row. The fill is
+pale, so the text on it is dark in both modes. Green marks a completed test and a controller that
+is tracking its set point, in both modes.
 
-| Mode | Accent fill | Lines and ticked boxes | **Zero all** | Code |
+| Mode | Accent fill | Selected row | Lines and ticked boxes | Code |
 | --- | --- | --- | --- | --- |
-| Dark | `#950101`, `#3d0000` when pressed | `#c93030` lines, `#950101` boxes | `#ff0000` | [`qt_config.py:93`](flow_controller/ui/qt_config.py#L93) |
-| Light | `#bbd5da`, `#dff1f1` for a selected row | `#4f8591` | `#ff0000` | [`qt_config.py:178`](flow_controller/ui/qt_config.py#L178) |
+| Dark | `#bbd5da` | `#27434a` | `#bbd5da` | [`qt_config.py:95`](flow_controller/ui/qt_config.py#L95) |
+| Light | `#bbd5da` | `#dff1f1` | `#4f8591` | [`qt_config.py:184`](flow_controller/ui/qt_config.py#L184) |
 
-The line tones are not in the two palettes. They are a lighter red and a deeper blue-green of the
-same hues, because the fill colours do not show as a one-pixel line on their own background.
+The selected row in dark mode and the line tone in light mode are deeper shades of the same hue: a
+row has bright text on it in dark mode, and the pale fill does not show as a one-pixel line on a
+light background.
+
+The three batch buttons at the foot of the sidebar each have a colour of their own.
+
+| Button | Colour | Drawn as | Code |
+| --- | --- | --- | --- |
+| **Set all flows** | the accent blue | an outline while no field is waiting, the filled accent button once one is | [`qt_theme.py:473`](flow_controller/ui/qt_theme.py#L473) |
+| **Zero fuel** | orange, `#ff8a1f` in dark mode and `#c2570c` in light mode | an outline | [`qt_theme.py:494`](flow_controller/ui/qt_theme.py#L494) |
+| **Zero all** | pure red, `#ff0000`, used for nothing else | a filled block | [`qt_config.py:104`](flow_controller/ui/qt_config.py#L104) |
 
 Each gas has one colour, used for its name, the bar on its card, the shading of its sidebar row
 and its traces in the sequence editor.
 
 | Gas | Dark | Light | Code |
 | --- | --- | --- | --- |
-| NH3 | `#c8553d` | `#c8553d` | [`qt_config.py:122`](flow_controller/ui/qt_config.py#L122), [`qt_config.py:208`](flow_controller/ui/qt_config.py#L208) |
+| NH3 | `#c8553d` | `#c8553d` | [`qt_config.py:126`](flow_controller/ui/qt_config.py#L126), [`qt_config.py:213`](flow_controller/ui/qt_config.py#L213) |
 | H2 | `#ffd5c2` | `#bd7f63` | |
 | Air | `#588b8b` | `#447575` | |
 | CH4 | `#f28f3b` | `#c9670f` | |
@@ -288,7 +298,7 @@ and the paler tones do not read on a light window.
 
 **Layout.** Layout controls for the active tab are in the row under the first. Run status is along
 the bottom, with the optimiser's progress while a test is running
-([`qt_main_window.py:755`](flow_controller/ui/qt_main_window.py#L755)). **Controls**, **Sequence** and **Plot controls**
+([`qt_main_window.py:756`](flow_controller/ui/qt_main_window.py#L756)). **Controls**, **Sequence** and **Plot controls**
 fold or reopen their panels without stopping acquisition or a running sequence. Drag a divider to resize, or double-click it to reset the split.
 With a divider focused, the arrow keys resize by 10 pixels, or 50 with Shift
 ([`qt_motion_panels.py:405`](flow_controller/ui/qt_motion_panels.py#L405)), and Enter folds or
@@ -359,7 +369,7 @@ the two stops under it. The stops act at once, with no confirmation.
 | **Zero fuel** | F9 | zero every assigned controller whose gas name, trimmed and ignoring case, is not `Air` | [`safety.py:30`](flow_controller/domain/safety.py#L30) |
 | **Zero all** | F12 | zero every assigned controller | |
 
-A key is a click on its button ([`qt_main_window.py:593`](flow_controller/ui/qt_main_window.py#L593)).
+A key is a click on its button ([`qt_main_window.py:594`](flow_controller/ui/qt_main_window.py#L594)).
 It works on every tab. It does nothing while the buttons are greyed out, and nothing while a
 dialog is open: close the dialog first.
 
@@ -2669,7 +2679,7 @@ Text that begins with `=`, `+`, `-` or `@` is prefixed with an apostrophe
 | Optimiser campaigns | wherever the `.fcbo.json` file is saved | none | [Section 5.2](#52-campaign-set-up-and-the-campaign-file) |
 | Full scale, MAX FLOW and ramp settings per unit | `unit_prefs.json` beside the project | `FLOW_CONTROLLER_UNIT_PREFS` | [`unit_prefs.py:34`](flow_controller/core/unit_prefs.py#L34) |
 | Combustion inlet and refresh settings | `combustion_prefs.json` beside the project | `FLOW_CONTROLLER_COMBUSTION_PREFS` | [`combustion_prefs.py:31`](flow_controller/core/combustion_prefs.py#L31) |
-| UI theme | `ui_theme.json` beside the project | `FLOW_CONTROLLER_UI_CONFIG` | [`qt_config.py:229`](flow_controller/ui/qt_config.py#L229) |
+| UI theme | `ui_theme.json` beside the project | `FLOW_CONTROLLER_UI_CONFIG` | [`qt_config.py:234`](flow_controller/ui/qt_config.py#L234) |
 
 The JSON preference files are optional. A missing or malformed file falls back to safe defaults
 and does not stop the application from starting. The interface writes only `mode` to

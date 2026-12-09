@@ -13,7 +13,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtGui import QImage, QRegion
+from PySide6.QtGui import QColor, QImage, QRegion
 from PySide6.QtWidgets import (
     QApplication, QInputDialog, QLabel, QMessageBox, QWidget)
 
@@ -904,7 +904,8 @@ class ShellTests(unittest.TestCase):
 
     def test_pure_red_is_kept_for_the_stops(self):
         window = self.window
-        for mode, accent in (('dark', '#950101'), ('light', '#bbd5da')):
+        # One blue is the accent in both modes, so red is free for Zero all.
+        for mode, accent in (('dark', '#bbd5da'), ('light', '#bbd5da')):
             with self.subTest(mode=mode):
                 if theme.MODE != mode:
                     with patch.object(window, '_run_is_live',
@@ -924,6 +925,64 @@ class ShellTests(unittest.TestCase):
                           sheet.index('#StopAll:hover')].count('#ff0000'))
                 # The green of a tick and of a healthy reading is unchanged.
                 self.assertNotEqual(theme.OK, theme.ACCENT)
+
+    def test_the_three_batch_buttons_are_blue_orange_and_red(self):
+        window = self.window
+
+        def rule(sheet, selector):
+            body = sheet[sheet.index(selector + ' {'):]
+            return body[:body.index('}')]
+
+        def hue(colour):
+            return QColor(colour).hslHue()
+
+        for mode in ('dark', 'light'):
+            with self.subTest(mode=mode):
+                if theme.MODE != mode:
+                    with patch.object(window, '_run_is_live',
+                                      return_value=False):
+                        window.toggle_mode()
+                sheet = theme.STYLESHEET
+                # Zero fuel is an orange of its own, not the amber of a
+                # warning and not the red of Zero all.
+                fuel = rule(sheet, '#StopFuel')
+                self.assertIn(f'color: {theme.STOP_FUEL}', fuel)
+                self.assertNotIn(theme.WARN, fuel)
+                self.assertTrue(15 <= hue(theme.STOP_FUEL) <= 35,
+                                hue(theme.STOP_FUEL))
+                self.assertEqual(hue(theme.STOP), 0)
+                # Set all flows is in the accent's blue with nothing to
+                # send, as an outline, and the filled accent button with.
+                idle = rule(sheet, '#SideSend[variant="plain"]')
+                self.assertIn(f'color: {theme.ACCENT_LINE}', idle)
+                self.assertTrue(180 <= hue(theme.ACCENT_LINE) <= 200)
+                self.assertTrue(180 <= hue(theme.ACCENT) <= 200)
+                send = window._send_button
+                self.assertEqual(send.objectName(), 'SideSend')
+                self.assertEqual(send.property('variant'), 'plain')
+                # Text on the accent fill can be read: 4.5 to 1 or better.
+                self.assertGreaterEqual(
+                    self._contrast(theme.ON_ACCENT, theme.ACCENT), 4.5)
+
+    @staticmethod
+    def _contrast(first, second):
+        def luminance(colour):
+            parts = []
+            for part in QColor(colour).getRgbF()[:3]:
+                parts.append(part / 12.92 if part <= 0.03928
+                             else ((part + 0.055) / 1.055) ** 2.4)
+            return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+        high, low = sorted((luminance(first), luminance(second)), reverse=True)
+        return (high + 0.05) / (low + 0.05)
+
+    def test_a_ticked_box_carries_a_tick(self):
+        # The dark fill is pale, and a pale box with nothing in it would
+        # read as an empty one.
+        sheet = theme.STYLESHEET
+        rule = sheet[sheet.index('QCheckBox::indicator:checked {'):]
+        rule = rule[:rule.index('}')]
+        self.assertIn('image: url("', rule)
+        self.assertTrue(Path(rule.split('url("')[1].split('")')[0]).is_file())
 
     def test_spin_boxes_carry_the_sheets_own_arrows(self):
         sheet = theme.STYLESHEET

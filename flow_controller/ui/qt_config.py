@@ -85,24 +85,28 @@ DEFAULTS = {
         'text_muted': '#b1b5bb',
         'text_dim': '#8c9199',
 
-        # The accent family is the user's palette: #950101 for fills and
-        # #3d0000 for the pressed and soft tones.  ``accent_strong`` is the
-        # fill that has to read as "on" against the sheet (a ticked box, a
-        # progress bar) and ``accent_line`` the tone for a one-pixel stroke,
-        # which the fill colour is too dark for on a dark sheet.
-        'accent': '#950101',
-        'accent_hover': '#b10a0a',
-        'accent_pressed': '#3d0000',
-        'accent_soft': '#3d0000',
-        'accent_strong': '#950101',
-        'accent_line': '#c93030',
-        'on_accent': '#ffffff',      # text drawn on top of an accent fill
-        # Pure red is kept for the stops and used for nothing else.
+        # The accent is the user's blue, #bbd5da, the same fill in both
+        # modes.  It is pale, so the text on it is dark.  ``accent_strong``
+        # is the fill that has to read as "on" against the sheet (a ticked
+        # box, a progress bar) and ``accent_line`` the tone for a one-pixel
+        # stroke; on a dark sheet the fill colour does for both.
+        # ``accent_soft`` is a selected row, a deep shade of the same hue so
+        # that bright text can sit on it.
+        'accent': '#bbd5da',
+        'accent_hover': '#cfe2e6',
+        'accent_pressed': '#93b8c0',
+        'accent_soft': '#27434a',
+        'accent_strong': '#bbd5da',
+        'accent_line': '#bbd5da',
+        'on_accent': '#10262b',      # text drawn on top of an accent fill
+        # Pure red is kept for Zero all and used for nothing else, and
+        # this orange for Zero fuel.
         'stop': '#ff0000',
         'stop_hover': '#ff3a3a',
+        'stop_fuel': '#ff8a1f',
 
         'ok': '#3ddc97',
-        'info': '#e0a8a8',
+        'info': '#a8c8cf',
         'warn': '#f2b84b',
         'amber': '#e08a2b',
         'danger': '#d9432f',
@@ -174,9 +178,9 @@ DEFAULTS = {
             'text_muted': '#4a525c',
             'text_dim': '#69717b',
 
-            # The user's light palette: #bbd5da for fills, #dff1f1 for the
-            # soft tone.  Both are pale, so text on them is dark and the
-            # strong and line tones are a deeper shade of the same hue.
+            # The same fill, with #dff1f1 for the soft tone.  Both are
+            # pale, so the strong and line tones, which have to show on a
+            # light sheet, are a deeper shade of the same hue.
             'accent': '#bbd5da',
             'accent_hover': '#a8c8cf',
             'accent_pressed': '#93b8c0',
@@ -186,6 +190,7 @@ DEFAULTS = {
             'on_accent': '#10262b',
             'stop': '#ff0000',
             'stop_hover': '#e00000',
+            'stop_fuel': '#c2570c',   # deep enough to be read as text
 
             'ok': '#12915c',
             'info': '#3f7480',

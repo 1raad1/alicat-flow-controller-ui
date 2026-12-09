@@ -248,6 +248,7 @@ def apply(config=None):
         ACCENT_SOFT=colors['accent_soft'], ACCENT_STRONG=colors['accent_strong'],
         ACCENT_LINE=colors['accent_line'],
         STOP=colors['stop'], STOP_HOVER=colors['stop_hover'],
+        STOP_FUEL=colors['stop_fuel'],
         OK=colors['ok'], INFO=colors['info'], WARN=colors['warn'],
         AMBER=colors['amber'], DANGER=colors['danger'],
         DANGER_HOVER=colors['danger_hover'], TEAL=colors['teal'],
@@ -465,29 +466,40 @@ QLabel[face="mono"] {{ font-family: {FONT_MONO}; }}
 #SideRow[on="1"] #SideRowSub {{ color: {INFO}; }}
 #MiniButton {{ padding: 2px 9px; font-size: {pt(8)}pt; }}
 
-/* The send, above the stops and shaped like them. */
+/* The send, above the stops and shaped like them.  It is always in the
+   accent colour: an outline while nothing is waiting, and the filled accent
+   button once a field is. */
 #SideSend {{ text-align: left; padding: 8px 12px; font-weight: 500; }}
+#SideSend[variant="plain"] {{
+    color: {ACCENT_LINE};
+    background-color: {rgba(hex_rgb(ACCENT_LINE) + (24,))};
+    border-color: {rgba(hex_rgb(ACCENT_LINE) + (120,))};
+}}
+#SideSend[variant="plain"]:hover {{
+    background-color: {rgba(hex_rgb(ACCENT_LINE) + (52,))};
+    border-color: {ACCENT_LINE}; }}
 
 /* The function key at the right-hand edge of each of the three, in a faint
    tone of the button's own text. */
 #KeyHint {{ font-family: {FONT_MONO}; font-size: {pt(8)}pt;
             color: {TEXT_DIM}; }}
 #KeyHint[on="accent"] {{ color: {mix(ON_ACCENT, ACCENT, 0.6)}; }}
-#KeyHint[on="StopFuel"] {{ color: {mix(WARN, BG, 0.6)}; }}
+#KeyHint[on="plain"] {{ color: {mix(ACCENT_LINE, BG, 0.6)}; }}
+#KeyHint[on="StopFuel"] {{ color: {mix(STOP_FUEL, BG, 0.6)}; }}
 #KeyHint[on="StopAll"] {{ color: {mix('#ffffff', STOP, 0.62)}; }}
 #KeyHint:disabled {{ color: rgba(255, 255, 255, 44); }}
 
-/* The two stops.  Zero fuel is an outline, Zero all a filled block: the one
-   that shuts everything is the one the eye has to find first. */
+/* The two stops.  Zero fuel is an orange outline, Zero all a block of pure
+   red: the one that shuts everything is the one the eye has to find first. */
 #StopFuel {{
-    color: {WARN}; font-weight: 600; text-align: left;
+    color: {STOP_FUEL}; font-weight: 600; text-align: left;
     padding: 8px 12px;
-    background-color: {rgba(hex_rgb(WARN) + (24,))};
-    border: 1px solid {rgba(hex_rgb(WARN) + (120,))};
+    background-color: {rgba(hex_rgb(STOP_FUEL) + (24,))};
+    border: 1px solid {rgba(hex_rgb(STOP_FUEL) + (120,))};
     border-radius: {RADIUS_CONTROL}px;
 }}
-#StopFuel:hover {{ background-color: {rgba(hex_rgb(WARN) + (52,))};
-                   border-color: {WARN}; }}
+#StopFuel:hover {{ background-color: {rgba(hex_rgb(STOP_FUEL) + (52,))};
+                   border-color: {STOP_FUEL}; }}
 #StopAll {{
     color: #ffffff; font-weight: 600; text-align: left;
     padding: 11px 12px;
@@ -497,7 +509,8 @@ QLabel[face="mono"] {{ font-family: {FONT_MONO}; }}
 }}
 #StopAll:hover {{ background-color: {STOP_HOVER};
                   border-color: {STOP_HOVER}; }}
-#StopFuel:disabled, #StopAll:disabled {{
+#StopFuel:disabled, #StopAll:disabled,
+#SideSend[variant="plain"]:disabled {{
     color: {TEXT_DIM};
     background-color: rgba(255, 255, 255, 6);
     border-color: rgba(255, 255, 255, 14);
@@ -754,10 +767,12 @@ QCheckBox::indicator {{
     background-color: rgba(0, 0, 0, 92);
 }}
 QCheckBox::indicator:hover {{ border-color: {ACCENT_LINE}; }}
+/* Filled and ticked.  The fill alone is not enough: in dark mode it is pale,
+   and a pale box with nothing in it reads as an empty one. */
 QCheckBox::indicator:checked {{
     background-color: {ACCENT_STRONG};
     border-color: {ACCENT_LINE};
-    image: none;
+    image: {_chevron('tick', BG_CARD)};
 }}
 
 QSlider::groove:horizontal {{ height: 4px; border-radius: 2px;
