@@ -155,6 +155,15 @@ class CampaignFolderTests(unittest.TestCase):
         self.assertEqual(record["trial"], self.controller.experiment.trials[0])
         self.assertEqual(record["campaign"]["id"], self.controller.experiment.data["id"])
 
+        # The campaign folder has the whole table, one row per test, kept current.
+        table = self.root / "burner" / "processed.csv"
+        self.controller.experiment.add_trial({"point": [.4, 1.3, .6], "method": "test"})
+        header, rows = read(table)
+        self.assertEqual([(row["test"], row["status"]) for row in rows],
+                         [("1", "completed"), ("2", "pending")])
+        self.assertEqual(header, read(self.test_one / "processed.csv")[0])
+        self.assertFalse((self.root / "burner" / "burner test 002").exists())
+
     def test_every_analyser_record_of_the_window_is_in_raw(self):
         self.controller.start_window(True)
         self.analyser(1)

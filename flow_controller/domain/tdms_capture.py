@@ -402,7 +402,7 @@ def _process_dual_tdms_capture(path, source, capture):
     })
 
 
-def find_tdms_capture(source, capture, baseline, *, cancel=None, timeout_s=60, stable_s=2, progress=None):
+def find_tdms_capture(source, capture, baseline, *, cancel=None, timeout_s=60, stable_s=2, progress=None, process=None):
     """Wait for one stable new/changed matching TDMS file; never choose the newest.
 
     Snapshot the folder when arming and call this after stop. Multiple matching
@@ -442,7 +442,7 @@ def find_tdms_capture(source, capture, baseline, *, cancel=None, timeout_s=60, s
                 continue
             try:
                 if path not in cached:
-                    cached[path] = process_tdms_capture(path, source, capture)
+                    cached[path] = (process or process_tdms_capture)(path, source, capture)
                 matches.append(cached[path])
             except (ValueError, OSError, KeyError, EOFError, OverflowError) as exc:
                 last_error = f"{Path(path).name}: {exc}"
@@ -459,5 +459,59 @@ def find_tdms_capture(source, capture, baseline, *, cancel=None, timeout_s=60, s
             progress(message)
             previous_message = message
         if time.monotonic() >= deadline:
-            raise ValueError(f"TDMS import timed out. {message}")
+            raise ValueError(f"TDMS search timed out. {message}")
         time.sleep(min(.25, max(.001, deadline - time.monotonic())))
+
+
+def locate_tdms_capture(path, source, capture):
+    """Check, from the metadata alone, that a completed file holds this trigger's recording.
+
+    The channels, sample rate, timing and length are checked exactly as
+    process_tdms_capture checks them. No waveform is read, so nonfinite samples
+    and clipping are found only when the recording is processed. Returns where
+    the recording is and the part of it this trigger selects.
+    """
+    source, capture = validate_tdms_source(source), _capture(capture)
+    path = Path(path).expanduser().resolve()
+    initial = _stat_token(path)
+    selections = []
+    with _tdms_class().open(path) as tdms:
+        _complete_file(tdms)
+        for item in source.get("transducers") or [source]:
+            try:
+                channel = tdms[item["group"]][item["channel"]]
+            except KeyError as exc:
+                raise ValueError("Selected TDMS group/channel does not exist.") from exc
+            channel_source = dict(source, **item)
+            channel_source.pop("transducers", None)
+            selections.append(_selection(channel, channel_source, capture) + (len(channel),))
+    if len(set(selections)) != 1:
+        raise ValueError("Selected TDMS pressure slices must have identical timing, rate and sample count.")
+    if _stat_token(path) != initial:
+        raise ValueError("TDMS file changed during the check.")
+    rate, source_start, offset, stop, timing_source, _count = selections[0]
+    return {"capture_id": capture["capture_id"], "path": str(path), "timing_source": timing_source,
+            "start": (source_start + timedelta(seconds=offset / rate)).isoformat(),
+            "duration_s": (stop - offset) / rate}
+
+
+def match_tdms_capture(source, capture):
+    """Find the one recording in the folder whose waveform times cover this trigger.
+
+    For reading after the campaign, when no file is new any more. Only a
+    waveform with its own start time can identify itself then, so trigger-time
+    matching is switched off. Nothing but metadata is read.
+    """
+    source = dict(validate_tdms_source(source), use_trigger_time=False)
+    matches = []
+    for path in sorted(folder_snapshot(source["folder"])):
+        try:
+            matches.append(locate_tdms_capture(path, source, capture)["path"])
+        except (ValueError, OSError, KeyError, EOFError, OverflowError):
+            continue
+    if len(matches) > 1:
+        raise ValueError("Several TDMS recordings cover this test's log to stop interval: "
+                         + ", ".join(Path(match).name for match in matches) + ".")
+    if not matches:
+        raise ValueError(f"No TDMS recording in {source['folder']} covers this test's log to stop interval.")
+    return matches[0]

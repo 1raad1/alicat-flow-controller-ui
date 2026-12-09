@@ -21,7 +21,7 @@ def summary():
         "experiment_id": "experiment-1", "trial_id": "trial-1", "capture_id": "capture-1",
         "start": start.isoformat(), "end": (start + timedelta(seconds=4.095)).isoformat(),
         "sample_rate_hz": 1000, "sample_count": 4096, "units": "Pa", "channel": "pressure",
-        "calibration_id": "calibration-2026", "rms_pa": 2.0, "peak_abs_pa": 3.0,
+        "calibration_id": "calibration-2026", "rms_pa": 2.0,
         "dominant_frequency_hz": 125.0, "dominant_amplitude_pa": 2.0,
         "quality": {"clipped": False, "nonfinite": False},
         "analysis": {"id": "labview-v1", "band_hz": [50, 300], "window": "flattop",
@@ -42,7 +42,7 @@ def manifest(path):
 class PressureValidationTests(unittest.TestCase):
     def test_dual_summary_validation_and_signature(self):
         base = summary()
-        metrics = {key: base.get(key, 0) for key in ("rms_pa", "peak_abs_pa", "dominant_frequency_hz",
+        metrics = {key: base.get(key, 0) for key in ("rms_pa", "dominant_frequency_hz",
                                                     "dominant_amplitude_pa", "rms_window_sd_pa")}
         dual = {key: base[key] for key in ("protocol", "type", "experiment_id", "trial_id",
                                            "capture_id", "start", "end", "sample_rate_hz",
@@ -68,6 +68,33 @@ class PressureValidationTests(unittest.TestCase):
             mutate(bad)
             with self.assertRaises(ValueError):
                 pressure.validate_pressure_summary(bad)
+
+    def test_peak_excursion_of_an_older_version_is_accepted_and_not_kept(self):
+        older = summary()
+        older["peak_abs_pa"] = 3.0
+        self.assertEqual(pressure.validate_pressure_summary(older),
+                         pressure.validate_pressure_summary(summary()))
+        dual = {key: older[key] for key in ("protocol", "type", "experiment_id", "trial_id",
+                                            "capture_id", "start", "end", "sample_rate_hz",
+                                            "sample_count", "units")}
+        dual.update(raw_file="C:/capture.tdms", raw_sha256="a" * 64)
+        dual["association"] = {
+            "mode": "tdms-retrospective", "trigger_start": older["start"], "trigger_end": older["end"],
+            "timing_source": "tdms_waveform", "sample_offset": 0,
+            "source_sample_count": older["sample_count"], "source_start": older["start"]}
+        metrics = {"rms_pa": 2.0, "peak_abs_pa": 3.0, "dominant_frequency_hz": 125.0,
+                   "dominant_amplitude_pa": 2.0, "rms_window_sd_pa": 0}
+        dual["transducers"] = [{"id": f"pressure_{index}", "label": f"PT{index}",
+                                "channel": f"raw/p{index}", "calibration_id": f"cal-{index}",
+                                "analysis": deepcopy(older["analysis"]),
+                                "quality": deepcopy(older["quality"]), "metrics": dict(metrics)}
+                               for index in (1, 2)]
+        for item in pressure.validate_pressure_summary(dual)["transducers"]:
+            self.assertEqual(set(item["metrics"]), set(metrics) - {"peak_abs_pa"})
+        dual["transducers"][0]["metrics"]["peak_abs_pa"] = "3"
+        with self.assertRaises(ValueError):
+            pressure.validate_pressure_summary(dual)
+
     def test_normalized_detached_summary_and_signature(self):
         data = summary()
         data.update(request_id="request-1", raw_sha256="AB" * 32)
@@ -90,7 +117,7 @@ class PressureValidationTests(unittest.TestCase):
         bad_values = {
             "rms_pa": [-1, float("nan"), float("inf"), True, "2"],
             "sample_rate_hz": [0, -1, False], "sample_count": [15, 16.0, True],
-            "peak_abs_pa": [1], "dominant_frequency_hz": [0, 501],
+            "peak_abs_pa": [-1, "3", float("nan")], "dominant_frequency_hz": [0, 501],
             "dominant_amplitude_pa": [-1], "calibration_id": ["", "x" * 257],
             "raw_sha256": ["bad"], "units": ["mPa"],
             "start": ["2026-09-03T00:00:00", "2026-09-04T00:00:00Z"],
@@ -144,7 +171,7 @@ class PressureFileTests(unittest.TestCase):
         data.update(scale_pa_per_unit=3, offset_pa=10)
         result = pressure.process_pressure_file(data)
         self.assertAlmostEqual(result["rms_pa"], 6 / np.sqrt(2), places=10)
-        self.assertAlmostEqual(result["peak_abs_pa"], 6, places=10)
+        self.assertNotIn("peak_abs_pa", result)
         self.assertEqual(result["dominant_frequency_hz"], 125)
         self.assertAlmostEqual(result["dominant_amplitude_pa"], 6 / np.sqrt(2), places=10)
         self.assertAlmostEqual(result["rms_window_sd_pa"], 0, places=10)
@@ -161,7 +188,7 @@ class PressureFileTests(unittest.TestCase):
     def test_flat_zero_and_short_segment_sd(self):
         self.write_samples(np.zeros(1024))
         result = pressure.process_pressure_file(manifest(self.path))
-        for key in ("rms_pa", "peak_abs_pa", "dominant_amplitude_pa", "rms_window_sd_pa"):
+        for key in ("rms_pa", "dominant_amplitude_pa", "rms_window_sd_pa"):
             self.assertEqual(result[key], 0)
         self.assertGreaterEqual(result["dominant_frequency_hz"], 50)
 

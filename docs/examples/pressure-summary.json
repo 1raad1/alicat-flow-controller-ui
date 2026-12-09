@@ -13,7 +13,6 @@
   "channel": "combustor_pressure",
   "calibration_id": "example-calibration-replace-before-use",
   "rms_pa": 2.0,
-  "peak_abs_pa": 2.8284271247461903,
   "dominant_frequency_hz": 100.0,
   "dominant_amplitude_pa": 2.0,
   "rms_window_sd_pa": 0.0,

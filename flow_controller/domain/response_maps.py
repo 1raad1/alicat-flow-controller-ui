@@ -12,13 +12,13 @@ import numpy as np
 from .bayesian import finite, fit_gp, latent_prediction
 
 
-PRESSURE_METRICS = ("rms_pa", "peak_abs_pa", "dominant_amplitude_pa")
+PRESSURE_METRICS = ("rms_pa", "dominant_amplitude_pa")
 
 
 def pressure_values(metric, trials):
     """Chosen pressure response per trial: N values, or N x 2 for two transducers."""
     if metric not in PRESSURE_METRICS:
-        raise ValueError("Pressure metric must be rms_pa, peak_abs_pa or dominant_amplitude_pa.")
+        raise ValueError("Pressure metric must be rms_pa or dominant_amplitude_pa.")
     values = []
     dual = None
     for trial in trials:

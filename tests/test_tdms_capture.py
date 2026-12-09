@@ -99,7 +99,7 @@ class TdmsCaptureTests(unittest.TestCase):
         self.write()
         result = td.process_tdms_capture(self.path, dict(self.source, scale_pa_per_unit=3, offset_pa=10), self.capture)
         self.assertAlmostEqual(result["rms_pa"], 6 / np.sqrt(2), places=10)
-        self.assertAlmostEqual(result["peak_abs_pa"], 6, places=10)
+        self.assertNotIn("peak_abs_pa", result)
         self.assertEqual(result["dominant_frequency_hz"], 125)
         self.assertEqual(result["channel"], "raw/pressure")
         self.assertFalse(result["quality"]["clipping_checked"])
@@ -239,6 +239,53 @@ class TdmsCaptureTests(unittest.TestCase):
         self.write()
         result = td.find_tdms_capture(self.source, self.capture, baseline, timeout_s=1, stable_s=0)
         self.assertEqual(result["sample_count"], 5000)
+
+    def test_check_finds_the_recording_from_metadata_without_reading_the_waveform(self):
+        self.write(values=np.full(5000, np.nan))
+        found = td.locate_tdms_capture(self.path, self.source, self.capture)
+        self.assertEqual(found, {"capture_id": "capture", "path": str(self.path.resolve()),
+                                 "timing_source": "tdms_waveform", "start": self.start.isoformat(),
+                                 "duration_s": 5.0})
+        # Reading it is what finds the unusable samples.
+        with self.assertRaisesRegex(ValueError, "nonfinite"):
+            td.process_tdms_capture(self.path, self.source, self.capture)
+        for change, message in (({"channel": "missing"}, "does not exist"),
+                                ({"group": "FFT", "channel": "pressure (FFT - (Peak))"}, "FFT/spectrum"),
+                                ({"sample_rate_hz": 2000}, "disagrees"),
+                                ({"min_recording_s": 6}, "shorter")):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, message):
+                td.locate_tdms_capture(self.path, dict(self.source, **change), self.capture)
+        self.write(start=self.start - timedelta(hours=1))
+        with self.assertRaisesRegex(ValueError, "does not cover"):
+            td.locate_tdms_capture(self.path, self.source, self.capture)
+        self.write()
+        self.path.write_bytes(self.path.read_bytes()[:-8])
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            td.locate_tdms_capture(self.path, self.source, self.capture)
+
+    def test_check_of_two_channels_and_discovery_by_the_check(self):
+        baseline = td.folder_snapshot(self.root)
+        self.write(dual=True)
+        found = td.locate_tdms_capture(self.path, self.dual_source(), self.capture)
+        self.assertEqual(found["duration_s"], 5.0)
+        with patch.object(td, "process_tdms_capture") as reading:
+            result = td.find_tdms_capture(self.dual_source(), self.capture, baseline, timeout_s=2,
+                                          stable_s=0, process=td.locate_tdms_capture)
+        reading.assert_not_called()
+        self.assertEqual(result, found)
+
+    def test_match_after_the_campaign_uses_waveform_times_only(self):
+        self.write(self.root / "earlier.tdms", start=self.start - timedelta(hours=1))
+        self.write()
+        self.assertEqual(td.match_tdms_capture(self.source, self.capture), str(self.path.resolve()))
+        self.write(self.root / "copy.tdms")
+        with self.assertRaisesRegex(ValueError, "Several TDMS recordings.*capture.tdms, copy.tdms"):
+            td.match_tdms_capture(self.source, self.capture)
+        (self.root / "copy.tdms").unlink()
+        # A file with no start time cannot say which test it belongs to once it is no longer new.
+        self.write(start=False)
+        with self.assertRaisesRegex(ValueError, "No TDMS recording"):
+            td.match_tdms_capture(dict(self.source, use_trigger_time=True), self.capture)
 
 
 if __name__ == "__main__":

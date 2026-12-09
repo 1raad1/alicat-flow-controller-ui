@@ -306,9 +306,9 @@ the set point is sent and the button takes its new state before anything has fin
 | Tab highlight in the first row | slides to the tab just chosen | 180 ms | [`qt_motion.py:116`](flow_controller/ui/qt_motion.py#L116) |
 | Menus, and the dialogs and message boxes the application builds itself | fade in | 150 ms | [`qt_motion.py:97`](flow_controller/ui/qt_motion.py#L97) |
 | **Set all flows** | cross-fades between its outline and its filled look | 150 ms | [`qt_motion.py:190`](flow_controller/ui/qt_motion.py#L190), [`qt_main_window.py:761`](flow_controller/ui/qt_main_window.py#L761) |
-| Set-point field just sent, on its card and in the sidebar | an accent edge, held for 250 ms and then faded out over 650 ms | 900 ms | [`qt_motion.py:320`](flow_controller/ui/qt_motion.py#L320), [`qt_widgets.py:920`](flow_controller/ui/qt_widgets.py#L920) |
+| Set-point field just sent, on its card and in the sidebar | an accent edge, held for 250 ms and then faded out over 650 ms | 900 ms | [`qt_motion.py:320`](flow_controller/ui/qt_motion.py#L320), [`qt_widgets.py:929`](flow_controller/ui/qt_widgets.py#L929) |
 | Mark beside **Scan A-Z** and beside the connection state | a ring turns while the scan or the connection is under way, then a tick is drawn. The scan's tick stays until the next scan; the connection's is shown for 1.6 s. A scan or connection that fails ends with no tick. | 900 ms a turn, 200 ms for the tick | [`qt_motion.py:340`](flow_controller/ui/qt_motion.py#L340), [`qt_connection_tab.py:778`](flow_controller/ui/qt_connection_tab.py#L778) |
-| Card opening or closing | height | 160 ms | [`qt_widgets.py:341`](flow_controller/ui/qt_widgets.py#L341) |
+| Card opening or closing | height | 160 ms | [`qt_widgets.py:350`](flow_controller/ui/qt_widgets.py#L350) |
 | **Controls**, **Sequence** and **Plot controls** folding | width or height | 220 ms | [`qt_motion_panels.py:124`](flow_controller/ui/qt_motion_panels.py#L124) |
 
 The standard question and error boxes (for example "Connection failed") and the file choosers are
@@ -406,9 +406,9 @@ matching, **Set all flows** sends nothing and says so.
 |x-s| > 0.0005\ \mathrm{SLPM}
 ```
 
-Code: [`qt_widgets.py:995`](flow_controller/ui/qt_widgets.py#L995).
+Code: [`qt_widgets.py:1004`](flow_controller/ui/qt_widgets.py#L1004).
 
-<!-- code: flow_controller/ui/qt_widgets.py:990-995 -->
+<!-- code: flow_controller/ui/qt_widgets.py:999-1004 -->
 ```python
 if not self._touched:
     return False
@@ -621,15 +621,15 @@ busy camera skips the photo, and a failed capture is reported while logging cont
 
 **Burner photo with each test.** With the same camera set up, tick **Burner photo** in the bar
 under the lane on the **Bayesian Optimiser** tab
-([`qt_optimiser.py:1213`](flow_controller/ui/qt_optimiser.py#L1213)). It is a separate option from
+([`qt_optimiser.py:1214`](flow_controller/ui/qt_optimiser.py#L1214)). It is a separate option from
 the photo with each log, off by default and remembered. One photo is then requested as each
 measurement window begins: when **Start window** starts averaging, which is after the response
 delay where one applies, or when the LabVIEW `log` command arrives
-([`optimiser_controller.py:155`](flow_controller/core/optimiser_controller.py#L155)).
+([`optimiser_controller.py:193`](flow_controller/core/optimiser_controller.py#L193)).
 
 | Case | What happens |
 | --- | --- |
-| The photo is transferred while its test is still pending | Its file path and the two times, requested and saved, are stored with the test as `photo` ([`optimisation.py:467`](flow_controller/core/optimisation.py#L467)). The test's entry on the lane names the file, and the CSV export has `photo_file`, `photo_requested_at` and `photo_saved_at`. |
+| The photo is transferred while its test is still pending | Its file path and the two times, requested and saved, are stored with the test as `photo` ([`optimisation.py:469`](flow_controller/core/optimisation.py#L469)). The test's entry on the lane names the file, and the CSV export has `photo_file`, `photo_requested_at` and `photo_saved_at`. |
 | No camera is selected, the camera is busy or it refuses the request | The photo is skipped and the reason is shown in the status line and the system log. The window continues. |
 | The transfer fails, or is not confirmed within 60 s | The failure is reported. The window continues and the test has no photo. |
 | The window is discarded | The photo is not kept with the test, and the next window asks for a new one. The file stays where the camera saved it. |
@@ -1030,21 +1030,22 @@ the operator applies every set point with the existing controls. Each test runs 
    ([Section 4.10](#410-noisy-expected-improvement)).
    Code: [`bayesian.py:289`](flow_controller/domain/bayesian.py#L289).
 2. Save the suggestion as a pending test. No flow changes.
-   Code: [`optimisation.py:404`](flow_controller/core/optimisation.py#L404).
+   Code: [`optimisation.py:406`](flow_controller/core/optimisation.py#L406).
 3. Fill the target fields with the flow targets of [Section 3.5](#35-flow-targets). No command
-   is sent. Code: [`optimiser_controller.py:376`](flow_controller/core/optimiser_controller.py#L376).
+   is sent. Code: [`optimiser_controller.py:414`](flow_controller/core/optimiser_controller.py#L414).
 4. The operator applies the targets. Once the flows settle, the program averages flows and NO
    over a window ([Section 4.7](#47-no-response-time-and-window-timing)).
 5. Save the result. The program stores the measured point
    ([Section 4.4](#44-measured-operating-point)) and corrected NO
    ([Section 4.5](#45-corrected-no)). A test marked invalid stays on record but is left out of
    the model.
-   Code: [`optimisation.py:546`](flow_controller/core/optimisation.py#L546).
-6. Optionally attach a pressure result ([Section 4.6](#46-pressure-responses)).
+   Code: [`optimisation.py:573`](flow_controller/core/optimisation.py#L573).
+6. Optionally read the pressure recordings of the saved tests, at any time
+   ([Section 4.6](#46-pressure-responses)).
 7. Recompute the convergence readout
    ([Section 4.11](#411-convergence-checks-and-campaign-plan)). Once the planned tests are
    complete, no suggestion is made until the plan is extended.
-   Code: readout [`optimisation.py:280`](flow_controller/core/optimisation.py#L280), plan check [`optimiser_controller.py:309`](flow_controller/core/optimiser_controller.py#L309).
+   Code: readout [`optimisation.py:282`](flow_controller/core/optimisation.py#L282), plan check [`optimiser_controller.py:347`](flow_controller/core/optimiser_controller.py#L347).
 
 Maps fitted from the completed tests never change a suggestion
 ([Section 4.12](#412-response-maps)).
@@ -1169,15 +1170,15 @@ stay within this tolerance of the target, or the window is discarded:
 |q-q_{target}|\le\max(0.05\ \mathrm{SLPM},\ 0.03\,q_{target})
 ```
 
-Code: `FLOW_ABS_TOL` and `FLOW_REL_TOL` applied [`optimisation.py:1508`](flow_controller/core/optimisation.py#L1508).
+Code: `FLOW_ABS_TOL` and `FLOW_REL_TOL` applied [`optimisation.py:1557`](flow_controller/core/optimisation.py#L1557).
 
-<!-- code: flow_controller/core/optimisation.py:1508 -->
+<!-- code: flow_controller/core/optimisation.py:1557 -->
 ```python
 if abs(value - target) > max(FLOW_ABS_TOL, FLOW_REL_TOL * target):
 ```
 
 Each flow is averaged arithmetically over at least three passes
-([`optimisation.py:1527`](flow_controller/core/optimisation.py#L1527)). The measured
+([`optimisation.py:1576`](flow_controller/core/optimisation.py#L1576)). The measured
 coordinates follow from the means $\bar V$, with $\dot V_{air,st}$ from
 [Section 3.2](#32-stoichiometric-air-and-equivalence-ratio) and $k_i$ from
 [Section 3.1](#31-standard-conditions-and-gas-properties).
@@ -1192,9 +1193,9 @@ x_{H2,obs} &= \frac{\bar V_{H2}}{\bar V_{NH3}+\bar V_{H2}}
 \end{aligned}
 ```
 
-Code: [`optimisation.py:1238`](flow_controller/core/optimisation.py#L1238) to [`optimisation.py:1241`](flow_controller/core/optimisation.py#L1241), split [`optimisation.py:1251`](flow_controller/core/optimisation.py#L1251).
+Code: [`optimisation.py:1287`](flow_controller/core/optimisation.py#L1287) to [`optimisation.py:1290`](flow_controller/core/optimisation.py#L1290), split [`optimisation.py:1300`](flow_controller/core/optimisation.py#L1300).
 
-<!-- code: flow_controller/core/optimisation.py:1238-1241,1251 -->
+<!-- code: flow_controller/core/optimisation.py:1287-1290,1300 -->
 ```python
 point = [h2 / (nh3 + h2),
          calc.phi(flows["nh3_rich"], flows["h2_rich"], flows["rich_air"]),
@@ -1213,11 +1214,11 @@ In a bulk-velocity campaign, $U_{1,obs}$ is the $U_1$ equation of
 [Section 4.2](#42-search-variables-and-limits).
 
 A window is rejected if a measured coordinate lies outside the campaign bounds
-([`optimisation.py:1317`](flow_controller/core/optimisation.py#L1317)).
+([`optimisation.py:1366`](flow_controller/core/optimisation.py#L1366)).
 With a fixed thermal input, it is also rejected if $P_{obs}$ differs from the nominal $P$ by more
-than 3 % ([`optimisation.py:1291`](flow_controller/core/optimisation.py#L1291)).
+than 3 % ([`optimisation.py:1340`](flow_controller/core/optimisation.py#L1340)).
 An imported test ([Section 5.7](#57-importing-earlier-tests)) is placed by the same calculation
-and clipped to the bounds ([`optimisation.py:568`](flow_controller/core/optimisation.py#L568)).
+and clipped to the bounds ([`optimisation.py:595`](flow_controller/core/optimisation.py#L595)).
 
 ### 4.5 Corrected NO
 
@@ -1253,7 +1254,7 @@ return no * factor, None if sem is None else sem * factor
 | O2 range | $0\le O_2<20.9$ % | measured and reference O2 ([`bayesian.py:220`](flow_controller/domain/bayesian.py#L220)) |
 
 Only a manually entered NO carries an SEM. A live MEXA result has none
-([`optimisation.py:1482`](flow_controller/core/optimisation.py#L1482)).
+([`optimisation.py:1531`](flow_controller/core/optimisation.py#L1531)).
 O2 uncertainty and analyser bias are not propagated.
 
 The objective is NO, not total NOx, NO2, N2O or NH3 slip. The correction and the need to state
@@ -1264,7 +1265,9 @@ amplifies measurement error.
 ### 4.6 Pressure responses
 
 A test can carry a pressure result from one or two transducers, recorded for the maps of
-[Section 4.12](#412-response-maps). Pressure never enters the search.
+[Section 4.12](#412-response-maps). Pressure never enters the search, so the recordings are read
+after the tests are saved ([Section 5.6](#56-maps-tab)). During a test the program only checks that
+the recording exists.
 
 Raw samples are calibrated, and the mean of the whole record is removed:
 
@@ -1282,9 +1285,9 @@ p_i &= a\,r_i+b
 </td>
 <td>
 
-Code: calibration [`pressure.py:402`](flow_controller/domain/pressure.py#L402), mean removal [`pressure.py:403`](flow_controller/domain/pressure.py#L403).
+Code: calibration [`pressure.py:405`](flow_controller/domain/pressure.py#L405), mean removal [`pressure.py:406`](flow_controller/domain/pressure.py#L406).
 
-<!-- code: flow_controller/domain/pressure.py:402-403 -->
+<!-- code: flow_controller/domain/pressure.py:405-406 -->
 ```python
 pressure = samples * scale + offset
 pressure -= pressure.mean()
@@ -1300,17 +1303,16 @@ pressure -= pressure.mean()
 | $a$ | calibration scale, Pa per unit |
 | $b$ | calibration offset, Pa |
 
-Three responses are saved for each transducer:
+Two responses are saved for each transducer, the second with its frequency:
 
 ```math
 \begin{aligned}
 p_{rms} &= \sqrt{\frac1N\sum_{i=1}^{N}\left(p'_i\right)^2}
-\\ p_{peak} &= \max_i|p'_i|
 \\ A_{dom} &= \sqrt{S_{k^{\ast}}},\qquad k^{\ast}=\arg\max_{f_{lo}\le f_k\le f_{hi}}S_k
 \end{aligned}
 ```
 
-<!-- code: flow_controller/domain/pressure.py:412,414-415 -->
+<!-- code: flow_controller/domain/pressure.py:415,417-418 -->
 ```python
 index = int(indices[np.argmax(spectrum[indices])])
 peak = float(np.max(np.abs(pressure)))
@@ -1319,19 +1321,18 @@ rms = peak * float(np.sqrt(np.mean((pressure / peak) ** 2))) if peak else 0.0
 
 | Symbol | Key in the record | What it is | Code |
 | --- | --- | --- | --- |
-| $p_{rms}$ | `rms_pa` | RMS of $p'$, computed as peak × RMS($p'$/peak) to avoid overflow | [`pressure.py:415`](flow_controller/domain/pressure.py#L415) |
-| $p_{peak}$ | `peak_abs_pa` | largest excursion from the mean, not peak-to-peak | [`pressure.py:414`](flow_controller/domain/pressure.py#L414) |
-| $A_{dom}$, $f_{k^{\ast}}$ | `dominant_amplitude_pa`, `dominant_frequency_hz` | strongest in-band spectrum bin, Pa RMS, and its frequency | [`pressure.py:412`](flow_controller/domain/pressure.py#L412) |
+| $p_{rms}$ | `rms_pa` | RMS of $p'$, computed as `peak` × RMS($p'$/`peak`) to avoid overflow, where `peak` is the largest excursion from the mean | [`pressure.py:418`](flow_controller/domain/pressure.py#L418) |
+| $A_{dom}$, $f_{k^{\ast}}$ | `dominant_amplitude_pa`, `dominant_frequency_hz` | strongest in-band spectrum bin, Pa RMS, and its frequency | [`pressure.py:415`](flow_controller/domain/pressure.py#L415) |
 
 $S_k$ is the Welch power spectrum in Pa<sup>2</sup> at frequency $f_k$. It averages the one-sided
 periodograms of segments of $L$ samples overlapping by $L_o$. Each segment has its mean removed,
 is multiplied by a periodic flattop window $w_n$ and is scaled by $(\sum_nw_n)^{-2}$
-([`pressure.py:386`](flow_controller/domain/pressure.py#L386)).
-The band $[f_{lo},f_{hi}]$ limits only the bin search and does not filter $p_{rms}$ or $p_{peak}$.
+([`pressure.py:389`](flow_controller/domain/pressure.py#L389)).
+The band $[f_{lo},f_{hi}]$ limits only the bin search and does not filter $p_{rms}$.
 
 The optional `rms_window_sd_pa` is the population standard deviation of $p_{rms}$ over
 $\lfloor N/L\rfloor$ non-overlapping segments, zero with fewer than two
-([`pressure.py:419`](flow_controller/domain/pressure.py#L419)). It is
+([`pressure.py:422`](flow_controller/domain/pressure.py#L422)). It is
 not a standard error.
 
 | Name in code | Default | Meaning |
@@ -1531,7 +1532,7 @@ local engineering choices.
 *Figure 2. Where the averaging intervals sit. d is the response delay of the selected response-time run and W is the campaign's measurement window.*
 
 $d$ is the delay of the campaign's selected response run. It is zero with no selection and with
-manual NO entry ([`optimisation.py:398`](flow_controller/core/optimisation.py#L398)).
+manual NO entry ([`optimisation.py:400`](flow_controller/core/optimisation.py#L400)).
 $W$ is `window_seconds`. Both are fixed before the test starts.
 
 A start is accepted only when every flow is within tolerance. So $d$ counts from a settled-flow
@@ -1541,29 +1542,29 @@ With the **Start window** button (Figure 2a), the delay $d$ runs from the button
 program checks flows and MEXA freshness. Flow and NO are then averaged together over the same
 interval, which the operator ends after at least $W$.
 
-Code: delay wait [`optimiser_controller.py:812`](flow_controller/core/optimiser_controller.py#L812).
+Code: delay wait [`optimiser_controller.py:933`](flow_controller/core/optimiser_controller.py#L933).
 
 With the LabVIEW triggers (Figure 2b), the program runs these steps:
 
 1. `log` arrives at $t_0$. Flow averaging and the pressure recording start. The NO window start
    is fixed at $t_0+d$.
-   Code: [`optimiser_controller.py:536`](flow_controller/core/optimiser_controller.py#L536).
+   Code: [`optimiser_controller.py:574`](flow_controller/core/optimiser_controller.py#L574).
 2. `stop` arrives at $t_1$ and the pressure recording ends. LabVIEW sets $t_1-t_0$ (at least
    `min_recording_s`). The burner must hold the condition through a tail of at least
    $\max(d,\ t_0+d+W-t_1)$.
-   Code: [`optimiser_controller.py:549`](flow_controller/core/optimiser_controller.py#L549).
+   Code: [`optimiser_controller.py:587`](flow_controller/core/optimiser_controller.py#L587).
 3. The window finishes at the first flow pass $t_e$ with $t_e\ge\max(t_1+d,\ t_0+d+W)$,
    $t_e-t_0\ge W$ and at least three MEXA samples in $[t_0+d,t_e]$ spanning $W$. $t_e$ is
    measured, because it depends on when samples arrive.
-   Code: [`optimiser_controller.py:567`](flow_controller/core/optimiser_controller.py#L567).
+   Code: [`optimiser_controller.py:605`](flow_controller/core/optimiser_controller.py#L605).
 4. The flow average covers $[t_0,t_e]$, and the NO average (with O2) covers $[t_0+d,t_e]$.
-   Code: [`optimiser_controller.py:879`](flow_controller/core/optimiser_controller.py#L879).
+   Code: [`optimiser_controller.py:1000`](flow_controller/core/optimiser_controller.py#L1000).
 5. The pressure (TDMS) file is matched to $[t_0,t_1]$ within 2 s.
    Code: [`tdms_capture.py:254`](flow_controller/domain/tdms_capture.py#L254).
 
 For example, a 2 s recording with $d=10$ s and $W=30$ s gives $t_e\ge t_0+40$ s, 38 s after
 `stop`. A capture longer than one hour is discarded
-([`optimiser_controller.py:856`](flow_controller/core/optimiser_controller.py#L856)).
+([`optimiser_controller.py:977`](flow_controller/core/optimiser_controller.py#L977)).
 
 ### 4.8 Initial space-filling design
 
@@ -1629,7 +1630,7 @@ pool = np.vstack((pool, np.clip(
 ```
 
 The seed is $1729+n_t$, where $n_t$ is the number of trials, so each suggestion draws a new pool
-([`optimiser_controller.py:37`](flow_controller/core/optimiser_controller.py#L37)).
+([`optimiser_controller.py:38`](flow_controller/core/optimiser_controller.py#L38)).
 
 A candidate is then dropped if it repeats a tried point or if any of its flow targets would exceed
 the ceiling of the controller that delivers it. Tried points include invalid tests, so an invalid
@@ -2122,7 +2123,7 @@ The plan and the readout settings are fixed when the campaign is created and che
 
 | Key | Symbol | Default | Allowed |
 | --- | --- | --- | --- |
-| `planned_tests` | $N$ | $10d$ in the dialog ([`qt_optimiser.py:553`](flow_controller/ui/qt_optimiser.py#L553)); null (open-ended) in `default_plan` | null, or $n_{init}$ to 500 and at least $n_{min}$ |
+| `planned_tests` | $N$ | $10d$ in the dialog ([`qt_optimiser.py:554`](flow_controller/ui/qt_optimiser.py#L554)); null (open-ended) in `default_plan` | null, or $n_{init}$ to 500 and at least $n_{min}$ |
 | `min_tests` | $n_{min}$ | $\max(5d,n_{init})$ ([`convergence.py:42`](flow_controller/domain/convergence.py#L42)) | $n_{init}$ to 500 |
 | `min_improvement_ppm` | $\Delta_{min}$ | 1 ppm | above 0, at most 5000 ppm |
 | `consecutive` | $m$ | 3 ([`convergence.py:28`](flow_controller/domain/convergence.py#L28)) | 1 to 20 |
@@ -2142,9 +2143,9 @@ new suggestion is refused until the plan is extended. Repeats and invalidation s
 - $n_c$: completed tests run by this campaign, imported tests excluded.
 - $k\ge1$: tests added by **Extend plan**; $N=0$ for an open-ended plan.
 
-Code: own completed tests [`optimisation.py:268`](flow_controller/core/optimisation.py#L268), plan reached [`optimisation.py:278`](flow_controller/core/optimisation.py#L278), refusal [`optimiser_controller.py:309`](flow_controller/core/optimiser_controller.py#L309), extension base [`optimisation.py:292`](flow_controller/core/optimisation.py#L292), new total [`optimisation.py:293`](flow_controller/core/optimisation.py#L293), limit [`optimisation.py:294`](flow_controller/core/optimisation.py#L294).
+Code: own completed tests [`optimisation.py:270`](flow_controller/core/optimisation.py#L270), plan reached [`optimisation.py:280`](flow_controller/core/optimisation.py#L280), refusal [`optimiser_controller.py:347`](flow_controller/core/optimiser_controller.py#L347), extension base [`optimisation.py:294`](flow_controller/core/optimisation.py#L294), new total [`optimisation.py:295`](flow_controller/core/optimisation.py#L295), limit [`optimisation.py:296`](flow_controller/core/optimisation.py#L296).
 
-<!-- code: flow_controller/core/optimisation.py:268-269,278,292-296; flow_controller/core/optimiser_controller.py:310-313 -->
+<!-- code: flow_controller/core/optimisation.py:270-271,280,294-298; flow_controller/core/optimiser_controller.py:348-351 -->
 ```python
 # optimisation.py
 return sum(trial["status"] == "completed" and not trial.get("imported_from")
@@ -2257,20 +2258,20 @@ Orchestration, meaning the worker threads, the live session and the LabVIEW trig
 | Search configuration and limits | `domain/bayesian.py` | [`bayesian.py:64`](flow_controller/domain/bayesian.py#L64) | [4.2](#42-search-variables-and-limits) |
 | Flow targets | `domain/rql.py` | [`rql.py:90`](flow_controller/domain/rql.py#L90) | [3.5](#35-flow-targets) |
 | Bulk velocity | `domain/rql.py` | [`rql.py:56`](flow_controller/domain/rql.py#L56) | [4.3](#43-bulk-velocity-as-the-throughput-variable) |
-| Measured operating point | `core/optimisation.py` | [`optimisation.py:1231`](flow_controller/core/optimisation.py#L1231) | [4.4](#44-measured-operating-point) |
+| Measured operating point | `core/optimisation.py` | [`optimisation.py:1280`](flow_controller/core/optimisation.py#L1280) | [4.4](#44-measured-operating-point) |
 | Corrected NO | `domain/bayesian.py` | [`bayesian.py:209`](flow_controller/domain/bayesian.py#L209) | [4.5](#45-corrected-no) |
 | Initial design and suggestion | `domain/bayesian.py` | [`bayesian.py:289`](flow_controller/domain/bayesian.py#L289) | [4.8](#48-initial-space-filling-design) |
 | Model fit | `domain/bayesian.py` | [`bayesian.py:244`](flow_controller/domain/bayesian.py#L244) | [4.9](#49-gaussian-process-model) |
 | Noisy expected improvement | `domain/bayesian.py` | [`bayesian.py:272`](flow_controller/domain/bayesian.py#L272) | [4.10](#410-noisy-expected-improvement) |
 | Convergence | `domain/convergence.py` | [`convergence.py:130`](flow_controller/domain/convergence.py#L130) | [4.11](#411-convergence-checks-and-campaign-plan) |
 | Response maps | `domain/response_maps.py` | [`response_maps.py:54`](flow_controller/domain/response_maps.py#L54) | [4.12](#412-response-maps) |
-| Pressure metrics | `domain/pressure.py` | [`pressure.py:394`](flow_controller/domain/pressure.py#L394) | [4.6](#46-pressure-responses) |
+| Pressure metrics | `domain/pressure.py` | [`pressure.py:397`](flow_controller/domain/pressure.py#L397) | [4.6](#46-pressure-responses) |
 | TDMS search and matching | `domain/tdms_capture.py` | [`tdms_capture.py:405`](flow_controller/domain/tdms_capture.py#L405) | [4.7](#47-no-response-time-and-window-timing) |
 | Analyser response test | `domain/analyser_response.py` | [`analyser_response.py:173`](flow_controller/domain/analyser_response.py#L173) | [4.7](#47-no-response-time-and-window-timing) |
 | Campaign file | `core/optimisation.py` | [`optimisation.py:129`](flow_controller/core/optimisation.py#L129) | none |
-| Campaign folder and test folders | `core/campaign_export.py` | [`campaign_export.py:286`](flow_controller/core/campaign_export.py#L286) | [5.8](#58-records-and-csv-export) |
-| Controller | `core/optimiser_controller.py` | [`optimiser_controller.py:86`](flow_controller/core/optimiser_controller.py#L86) | none |
-| Window (UI) | `ui/qt_optimiser.py` | [`qt_optimiser.py:907`](flow_controller/ui/qt_optimiser.py#L907) | none |
+| Campaign folder and test folders | `core/campaign_export.py` | [`campaign_export.py:295`](flow_controller/core/campaign_export.py#L295) | [5.8](#58-records-and-csv-export) |
+| Controller | `core/optimiser_controller.py` | [`optimiser_controller.py:123`](flow_controller/core/optimiser_controller.py#L123) | none |
+| Window (UI) | `ui/qt_optimiser.py` | [`qt_optimiser.py:908`](flow_controller/ui/qt_optimiser.py#L908) | none |
 
 ### 5.2 Campaign set-up and the campaign file
 
@@ -2278,9 +2279,9 @@ Orchestration, meaning the worker threads, the live session and the LabVIEW trig
 Stage 1, and Stage 2 air. Stage 2 fuel lines are needed when a fixed or proposed fuel split is below
 100 %. A pilot controller may stay assigned at zero or be unassigned. Every other assigned gas line
 must read zero during a measurement
-([`optimiser_controller.py:373`](flow_controller/core/optimiser_controller.py#L373)).
+([`optimiser_controller.py:411`](flow_controller/core/optimiser_controller.py#L411)).
 
-**New experiment** ([`qt_optimiser.py:524`](flow_controller/ui/qt_optimiser.py#L524)) collects the
+**New experiment** ([`qt_optimiser.py:525`](flow_controller/ui/qt_optimiser.py#L525)) collects the
 following. The bound fields start blank.
 
 1. The nominal or fixed thermal input and Stage 1 fuel split, and lower and upper bounds for H2
@@ -2295,7 +2296,7 @@ following. The bound fields start blank.
    [`bayesian.py:105`](flow_controller/domain/bayesian.py#L105) and
    [`bayesian.py:116`](flow_controller/domain/bayesian.py#L116).
 4. The reporting O2 reference, 15 % by default. The default is not a regulatory claim.
-   **Use current O₂** ([`qt_optimiser.py:772`](flow_controller/ui/qt_optimiser.py#L772)) copies one
+   **Use current O₂** ([`qt_optimiser.py:773`](flow_controller/ui/qt_optimiser.py#L773)) copies one
    fresh, validated, uncorrected dry MEXA reading and needs receiver logging switched on. It does
    not average or follow later readings.
 5. The minimum averaging window, 30 s by default and 5 to 3600 s.
@@ -2307,7 +2308,7 @@ These settings are fixed once the campaign is saved. A change needs a new file.
 [`optimisation.py:139`](flow_controller/core/optimisation.py#L139) validates the plan, writes the
 campaign file atomically and refuses an existing file name. The file is `.fcbo.json` and is the
 authoritative record. **New experiment** puts it in a folder named after the campaign
-([`qt_optimiser.py:1984`](flow_controller/ui/qt_optimiser.py#L1984)), which also holds one folder per
+([`qt_optimiser.py:2005`](flow_controller/ui/qt_optimiser.py#L2005)), which also holds one folder per
 test ([Section 5.8](#58-records-and-csv-export)). Its top-level keys are:
 
 | Key | Meaning |
@@ -2343,9 +2344,10 @@ installation.
 ### 5.3 Pressure recording set-up
 
 Pressure is optional for every test. It uses LabVIEW's existing recording control and the `log` and
-`stop` datagrams of [Section 2.6](#26-labview-udp-trigger), so the LabVIEW VI needs no change. The
-flow app reads the TDMS file LabVIEW writes and calculates the responses of
-[Section 4.6](#46-pressure-responses). Reading TDMS needs the optional `npTDMS` package
+`stop` datagrams of [Section 2.6](#26-labview-udp-trigger), so the LabVIEW VI needs no change. After
+each test the flow app checks that LabVIEW wrote the TDMS file. It reads the files later, on request,
+and calculates the responses of [Section 4.6](#46-pressure-responses)
+([Section 5.6](#56-maps-tab)). Reading TDMS needs the optional `npTDMS` package
 ([Section 1.2](#12-manual-installation)).
 
 Click **TDMS source…** in the test in hand once per campaign.
@@ -2374,37 +2376,39 @@ Click **TDMS source…** in the test in hand once per campaign.
   ([`tdms_capture.py:358`](flow_controller/domain/tdms_capture.py#L358)).
 - The first attached pressure result fixes the channels, calibrations, sample rate and analysis
   settings that later results in the campaign must match.
+- A recording with no start timestamp can be tied to its test only by the check straight after that
+  test, while the file is new. If that check fails, choose the file by hand before saving the result.
 - On this rig the expected amplitudes are about 0.2 kPa when stable and 3 to 6 kPa when unstable.
   They are a check after calibration, not calibration factors or classification thresholds.
 - The pressure recording can be far shorter than the NO window. A 2 s recording pairs with a 30 s
   NO average ([Section 4.7](#47-no-response-time-and-window-timing)).
 
 The older `flow-pressure-v1` JSON summary and file-ready messages are still accepted for other
-integrations ([`optimiser_controller.py:590`](flow_controller/core/optimiser_controller.py#L590)).
+integrations ([`optimiser_controller.py:628`](flow_controller/core/optimiser_controller.py#L628)).
 `docs/examples` holds sample payloads. The TDMS route needs none of them.
 
 ### 5.4 One test, step by step
 
 **The page.** The tab is the record of the campaign
-([`qt_optimiser.py:907`](flow_controller/ui/qt_optimiser.py#L907)).
+([`qt_optimiser.py:908`](flow_controller/ui/qt_optimiser.py#L908)).
 
 | Part | Contents | Code |
 | --- | --- | --- |
 | Top row | the campaign file and its fixed settings, with **New experiment**, **Open…** and **Import earlier tests…** | |
-| Lane | what the campaign minimises and its plan line, then one entry per test, oldest first. An entry shows the operating point, the target flows, the saved window and the corrected NO. The mark beside it is a tick for a completed test, a filled tick for the lowest NO so far and a dash for an invalid test. | [`qt_optimiser.py:1258`](flow_controller/ui/qt_optimiser.py#L1258) |
-| Test in hand | the last entry: the measurement window, the pressure record and the result fields of the pending test. It is absent when no test is pending. | [`qt_optimiser.py:1088`](flow_controller/ui/qt_optimiser.py#L1088) |
-| Bar under the lane | the pending test, the three ticks of step 4, **Extend plan**, **Load target fields**, **Start window** and **Suggest next test**. The button for the next step is drawn in the accent colour. | [`qt_optimiser.py:1190`](flow_controller/ui/qt_optimiser.py#L1190) |
-| Beside the lane | **Model**, **History**, **Maps** and **Response time**. Drag the divider to give them more width. | [`qt_optimiser.py:1412`](flow_controller/ui/qt_optimiser.py#L1412) |
+| Lane | what the campaign minimises and its plan line, then one entry per test, oldest first. An entry shows the operating point, the target flows, the saved window and the corrected NO. The mark beside it is a tick for a completed test, a filled tick for the lowest NO so far and a dash for an invalid test. | [`qt_optimiser.py:1259`](flow_controller/ui/qt_optimiser.py#L1259) |
+| Test in hand | the last entry: the measurement window, the pressure record and the result fields of the pending test. It is absent when no test is pending. | [`qt_optimiser.py:1089`](flow_controller/ui/qt_optimiser.py#L1089) |
+| Bar under the lane | the pending test, the three ticks of step 4, **Extend plan**, **Load target fields**, **Start window** and **Suggest next test**. The button for the next step is drawn in the accent colour. | [`qt_optimiser.py:1191`](flow_controller/ui/qt_optimiser.py#L1191) |
+| Beside the lane | **Model**, **History**, **Maps** and **Response time**. Drag the divider to give them more width. | [`qt_optimiser.py:1416`](flow_controller/ui/qt_optimiser.py#L1416) |
 
 The lane scrolls to a new test when one is suggested. An entry is drawn once and kept until its
-test changes ([`qt_optimiser.py:1336`](flow_controller/ui/qt_optimiser.py#L1336)).
+test changes ([`qt_optimiser.py:1340`](flow_controller/ui/qt_optimiser.py#L1340)).
 
 **Model.** The tab draws the NO model of [Section 4.9](#49-gaussian-process-model) along one
 search variable, chosen beside the chart. The other variables are fixed at the suggested test, or
 at the measured point of the lowest test when none is suggested
-([`qt_optimiser.py:1527`](flow_controller/ui/qt_optimiser.py#L1527)). The model is fitted again
+([`qt_optimiser.py:1531`](flow_controller/ui/qt_optimiser.py#L1531)). The model is fitted again
 after every saved result, from the second completed test on, in a background thread and only
-while the chart is showing ([`qt_optimiser.py:1558`](flow_controller/ui/qt_optimiser.py#L1558)).
+while the chart is showing ([`qt_optimiser.py:1562`](flow_controller/ui/qt_optimiser.py#L1562)).
 Unlike the maps it does not wait for the initial design
 ([`response_maps.py:117`](flow_controller/domain/response_maps.py#L117)). Until the initial design
 is complete the search is space-filling ([Section 4.8](#48-initial-space-filling-design)) and does
@@ -2418,9 +2422,9 @@ m(x) &= \bar y+s_y\mu(u)
 \end{aligned}
 ```
 
-Code: bands [`qt_optimiser.py:1596`](flow_controller/ui/qt_optimiser.py#L1596), fitted noise [`response_maps.py:153`](flow_controller/domain/response_maps.py#L153).
+Code: bands [`qt_optimiser.py:1600`](flow_controller/ui/qt_optimiser.py#L1600), fitted noise [`response_maps.py:153`](flow_controller/domain/response_maps.py#L153).
 
-<!-- code: flow_controller/ui/qt_optimiser.py:1596-1600 -->
+<!-- code: flow_controller/ui/qt_optimiser.py:1600-1604 -->
 ```python
 self._band_low.setData(x, mean - BAND_SIGMAS * sd)
 self._band_high.setData(x, mean + BAND_SIGMAS * sd)
@@ -2437,24 +2441,24 @@ self._wide_high.setData(x, mean + spread)
 The points are every completed test, the green one the lowest. A test away from the slice need not
 lie on the line. The dashed line is the suggested test. **Lowest NO against tests**, below it,
 plots each test and the lowest value measured up to it
-([`qt_optimiser.py:2350`](flow_controller/ui/qt_optimiser.py#L2350)).
+([`qt_optimiser.py:2383`](flow_controller/ui/qt_optimiser.py#L2383)).
 
 1. **Suggest.** Click **Suggest next test**.
-   [`optimiser_controller.py:304`](flow_controller/core/optimiser_controller.py#L304) refuses while a
+   [`optimiser_controller.py:342`](flow_controller/core/optimiser_controller.py#L342) refuses while a
    test is pending or the plan is reached, then starts a `SuggestionWorker` thread
-   ([`optimiser_controller.py:27`](flow_controller/core/optimiser_controller.py#L27)) that calls
+   ([`optimiser_controller.py:28`](flow_controller/core/optimiser_controller.py#L28)) that calls
    `suggest()`. The window stays responsive and no flow changes.
 2. **Save the pending test.** The answer is rechecked against the flow ceilings, then
-   [`optimisation.py:404`](flow_controller/core/optimisation.py#L404) saves it with status `pending`,
+   [`optimisation.py:406`](flow_controller/core/optimisation.py#L406) saves it with status `pending`,
    a new `capture_id` and an empty window. Only one test can be pending.
 3. **Load the targets.** Click **Load target fields**.
-   [`optimiser_controller.py:376`](flow_controller/core/optimiser_controller.py#L376) fills the
+   [`optimiser_controller.py:414`](flow_controller/core/optimiser_controller.py#L414) fills the
    target fields, with zero for the pilot and unused lines, and sends nothing. It requires staged
    mode, no running sequence and exactly one controller on every role that is needed or has a
    nonzero target
-   ([`optimiser_controller.py:373`](flow_controller/core/optimiser_controller.py#L373)). Each target
+   ([`optimiser_controller.py:411`](flow_controller/core/optimiser_controller.py#L411)). Each target
    must not exceed its current MAX FLOW
-   ([`optimiser_controller.py:363`](flow_controller/core/optimiser_controller.py#L363)). Review every
+   ([`optimiser_controller.py:401`](flow_controller/core/optimiser_controller.py#L401)). Review every
    field and the transition, apply the flows with the normal controls and let the rig settle.
 4. **Prepare the measurement.** Switch the pilot off. Tick **Flows settled**, which states that
    the burner and all flows are settled, with the pilot and every line outside the test at zero,
@@ -2464,90 +2468,88 @@ plots each test and the lowest value measured up to it
    over the window. Tick **Burner photo** to have the camera take one photo as each window starts
    ([Section 2.5](#25-logging-and-graphs)).
 5. **Start a window.** For NO only, click **Start window**
-   ([`optimiser_controller.py:793`](flow_controller/core/optimiser_controller.py#L793)). To record
+   ([`optimiser_controller.py:914`](flow_controller/core/optimiser_controller.py#L914)). To record
    pressure as well, check that the LabVIEW listener is running
    ([Section 2.6](#26-labview-udp-trigger)), click **Arm LabVIEW trigger** and start the recording
    in LabVIEW, whose `log` command starts the window
-   ([`optimiser_controller.py:521`](flow_controller/core/optimiser_controller.py#L521)). Arming
+   ([`optimiser_controller.py:559`](flow_controller/core/optimiser_controller.py#L559)). Arming
    snapshots the TDMS folder so a new or changed file can be told apart. Without arming, `log` and
    `stop` keep their ordinary logging meaning. Either way
-   [`optimiser_controller.py:392`](flow_controller/core/optimiser_controller.py#L392) first requires
+   [`optimiser_controller.py:430`](flow_controller/core/optimiser_controller.py#L430) first requires
    fresh telemetry, at most
-   [`optimiser_controller.py:399`](flow_controller/core/optimiser_controller.py#L399) old, and every
+   [`optimiser_controller.py:437`](flow_controller/core/optimiser_controller.py#L437) old, and every
    assigned unit within tolerance of its target. Any line not in the target set must read zero. For
    live capture the response delay is waited out before averaging starts
    ([Section 4.7](#47-no-response-time-and-window-timing)).
-6. **Check each sample.** [`optimisation.py:1502`](flow_controller/core/optimisation.py#L1502)
+6. **Check each sample.** [`optimisation.py:1551`](flow_controller/core/optimisation.py#L1551)
    rejects a polling pass that breaks the flow tolerance of
    [Section 4.4](#44-measured-operating-point). A set point must match its target to the same
    tolerance, or to 1e-6 when the target is zero. A telemetry gap above the freshness limit or a
    window longer than one hour discards the window
-   ([`optimiser_controller.py:857`](flow_controller/core/optimiser_controller.py#L857)). So does a
+   ([`optimiser_controller.py:978`](flow_controller/core/optimiser_controller.py#L978)). So does a
    change of rig configuration or run state
-   ([`optimiser_controller.py:965`](flow_controller/core/optimiser_controller.py#L965)).
+   ([`optimiser_controller.py:1086`](flow_controller/core/optimiser_controller.py#L1086)).
 7. **Finish the window.** For NO only, click **Finish window** once the minimum duration is covered.
    With pressure, stop the recording in LabVIEW, then hold the same condition while the app
    collects the rest of the NO window. Do not apply the next point at `stop`.
-   [`optimiser_controller.py:869`](flow_controller/core/optimiser_controller.py#L869) summarises the
+   [`optimiser_controller.py:990`](flow_controller/core/optimiser_controller.py#L990) summarises the
    flows (mean, sample SD, minimum, maximum), recomputes the measured operating point and calls
-   [`optimisation.py:1280`](flow_controller/core/optimisation.py#L1280). For a LabVIEW window,
-   [`optimiser_controller.py:560`](flow_controller/core/optimiser_controller.py#L560) first requires
+   [`optimisation.py:1329`](flow_controller/core/optimisation.py#L1329). For a LabVIEW window,
+   [`optimiser_controller.py:598`](flow_controller/core/optimiser_controller.py#L598) first requires
    `stop`, the NO tail to have elapsed and fresh flow and MEXA coverage of the minimum window. The
    deadline is set at
-   [`optimiser_controller.py:549`](flow_controller/core/optimiser_controller.py#L549).
-8. **Find the TDMS file.** With a TDMS source,
-   [`optimiser_controller.py:716`](flow_controller/core/optimiser_controller.py#L716) starts a worker
+   [`optimiser_controller.py:587`](flow_controller/core/optimiser_controller.py#L587).
+8. **Check the TDMS file.** With a TDMS source,
+   [`optimiser_controller.py:755`](flow_controller/core/optimiser_controller.py#L755) starts a worker
    that calls [`tdms_capture.py:405`](flow_controller/domain/tdms_capture.py#L405). It waits for a
    new or changed file to stay unchanged for 2 s and gives up after 60 s. A file whose final
    segment is incomplete is rejected
    ([`tdms_capture.py:172`](flow_controller/domain/tdms_capture.py#L172)). When no file or several
    files match, it reports the problem and never picks the newest. **Choose TDMS file…** then
-   retries with a named file under the same checks. `process_tdms_capture`
-   ([`tdms_capture.py:274`](flow_controller/domain/tdms_capture.py#L274)) crops a continuous
-   waveform to the `log` to `stop` interval, and
-   [`pressure.py:394`](flow_controller/domain/pressure.py#L394) computes the responses. The source
-   file is not modified.
-9. **Attach pressure.** [`optimisation.py:525`](flow_controller/core/optimisation.py#L525) calls
-   [`optimisation.py:485`](flow_controller/core/optimisation.py#L485). The pressure IDs must match
-   the acquisition, and the recording must lie inside the LabVIEW interval within
-   [`optimisation.py:514`](flow_controller/core/optimisation.py#L514), that is 2 s. It must last at
-   least the minimum pressure recording and match the campaign's pressure signature. An identical
-   retry is accepted. A different result for the same capture, or any attach to a completed test,
-   is refused ([`optimisation.py:539`](flow_controller/core/optimisation.py#L539)).
-10. **Save the result.** Live capture fills and locks the NO and O2 means. In manual mode, enter the
+   retries with a named file under the same checks. The check
+   ([`tdms_capture.py:466`](flow_controller/domain/tdms_capture.py#L466)) reads the file's metadata
+   only: the channels exist, the sample rate agrees and the waveform covers the `log` to `stop`
+   interval for at least the minimum pressure recording. No waveform is read, so clipping and
+   non-finite samples are found only when the recording is read
+   ([Section 5.6](#56-maps-tab)).
+   [`optimisation.py:487`](flow_controller/core/optimisation.py#L487) stores the file's path with
+   the pending test.
+9. **Save the result.** Live capture fills and locks the NO and O2 means. In manual mode, enter the
     means and an optional NO standard error. Add notes, tick **Uncorrected dry averages from this
     saved window** and click **Save result**. A manual window uses
-    [`optimiser_controller.py:1021`](flow_controller/core/optimiser_controller.py#L1021) and a live
-    window uses [`optimiser_controller.py:1033`](flow_controller/core/optimiser_controller.py#L1033).
-    Both end in [`optimisation.py:546`](flow_controller/core/optimisation.py#L546), which revalidates
+    [`optimiser_controller.py:1142`](flow_controller/core/optimiser_controller.py#L1142) and a live
+    window uses [`optimiser_controller.py:1154`](flow_controller/core/optimiser_controller.py#L1154).
+    Both end in [`optimisation.py:573`](flow_controller/core/optimisation.py#L573), which revalidates
     the window, computes corrected NO ([Section 4.5](#45-corrected-no)), writes the condition log
-    and saves. Saving does not wait for pressure, and a test saved first stays without pressure,
-    because a completed test cannot be changed. No flows change.
-11. **Or discard the window, or mark the test invalid.** **Discard window** drops the capture and
+    and saves. Pressure is read afterwards, so a test is saved without it. No flows change.
+10. **Or discard the window, or mark the test invalid.** **Discard window** drops the capture and
     leaves the test pending. **Mark test invalid**
-    ([`optimiser_controller.py:1052`](flow_controller/core/optimiser_controller.py#L1052)) needs a
+    ([`optimiser_controller.py:1173`](flow_controller/core/optimiser_controller.py#L1173)) needs a
     written reason, saves a condition log and excludes the point from the model. Neither stops or
     zeroes the burner.
-12. **Continue.** Suggest the next test. The plan line at the top of the lane shows completed tests
+11. **Continue.** Suggest the next test. The plan line at the top of the lane shows completed tests
     against the planned count, the convergence readout and its notes
     ([Section 4.11](#411-convergence-checks-and-campaign-plan)). When the plan is reached, enter a
     number and click **Extend plan**, or **Set plan** for a campaign without one. The **History**
     tab lists results, repeats a completed point as a separate test and exports CSV.
+12. **Read the pressure recordings.** At any time after tests are saved, usually once at the end of
+    the campaign, click **Read pressure recordings** on the **Maps** tab
+    ([Section 5.6](#56-maps-tab)).
 
 A window is accepted only when all of these hold. They are data-acceptance rules, not safety limits
 or proof of a stable flame.
 
 | Rule | Value | Code |
 | --- | --- | --- |
-| Flow and set point against target, every pass | larger of 0.05 SLPM and 3 % ([Section 4.4](#44-measured-operating-point)) | [`optimisation.py:1508`](flow_controller/core/optimisation.py#L1508) |
-| Fresh flow passes in the window | at least 3 | [`optimisation.py:1518`](flow_controller/core/optimisation.py#L1518) |
-| Window duration | $W$ to 3600 s | [`optimisation.py:1294`](flow_controller/core/optimisation.py#L1294) |
+| Flow and set point against target, every pass | larger of 0.05 SLPM and 3 % ([Section 4.4](#44-measured-operating-point)) | [`optimisation.py:1557`](flow_controller/core/optimisation.py#L1557) |
+| Fresh flow passes in the window | at least 3 | [`optimisation.py:1567`](flow_controller/core/optimisation.py#L1567) |
+| Window duration | $W$ to 3600 s | [`optimisation.py:1343`](flow_controller/core/optimisation.py#L1343) |
 | New MEXA samples in a live window | at least 3, spanning $W$ | [`records.py:243`](mexa_bridge/records.py#L243) |
 | Age of a MEXA reading | at most 5 s | [`records.py:20`](mexa_bridge/records.py#L20) |
 | MEXA timestamp ahead of this PC's clock | at most 1 s | [`records.py:184`](mexa_bridge/records.py#L184) |
 | Analyser acquisition cycle | at most 3 s | [`records.py:192`](mexa_bridge/records.py#L192) |
-| Measured coordinates | inside the campaign bounds | [`optimisation.py:1317`](flow_controller/core/optimisation.py#L1317) |
-| Fixed thermal input | within 3 % of its set value | [`optimisation.py:1291`](flow_controller/core/optimisation.py#L1291) |
+| Measured coordinates | inside the campaign bounds | [`optimisation.py:1366`](flow_controller/core/optimisation.py#L1366) |
+| Fixed thermal input | within 3 % of its set value | [`optimisation.py:1340`](flow_controller/core/optimisation.py#L1340) |
 
 A disconnect, a source restart, a missing sequence number or an invalid reading discards a live
 capture. A simulated source, an unknown reporting basis or an unvalidated serial reader cannot feed
@@ -2560,7 +2562,7 @@ correlated.
 ### 5.5 NO response-time test
 
 The quantities and acceptance criteria are in [Section 4.7](#47-no-response-time-and-window-timing). The
-**Response time** tab is built in [`qt_optimiser.py:1922`](flow_controller/ui/qt_optimiser.py#L1922).
+**Response time** tab is built in [`qt_optimiser.py:1943`](flow_controller/ui/qt_optimiser.py#L1943).
 The operator steps are as follows.
 
 1. Settle a live condition and press **Store live as A**
@@ -2582,13 +2584,13 @@ ramps all apply. A ramped transition is therefore not an instantaneous step. A c
 return-to-A command and does not zero the rig. The operator remains responsible for the physical state.
 
 Results are stored in `analyser_response` by
-[`optimisation.py:351`](flow_controller/core/optimisation.py#L351), with the raw accepted NO
+[`optimisation.py:353`](flow_controller/core/optimisation.py#L353), with the raw accepted NO
 samples, criteria, timings and receiver-log provenance. At most 20 runs are retained. A successful run is
 selected for the campaign
-([`optimisation.py:389`](flow_controller/core/optimisation.py#L389)). Later live windows wait through
+([`optimisation.py:391`](flow_controller/core/optimisation.py#L391)). Later live windows wait through
 its recommended delay
-([`optimisation.py:396`](flow_controller/core/optimisation.py#L396)) before
-[`optimiser_controller.py:823`](flow_controller/core/optimiser_controller.py#L823) creates the averaging
+([`optimisation.py:398`](flow_controller/core/optimisation.py#L398)) before
+[`optimiser_controller.py:944`](flow_controller/core/optimiser_controller.py#L944) creates the averaging
 window. Samples received during the delay stay in the receiver audit logs and are excluded from the mean.
 Each live window stores `pre_window_delay_s`, `response_run_id` and `total_observation_s`. Manual windows use
 no delay. In an armed LabVIEW window the delay is measured from `log` and is stored under `labview_capture`.
@@ -2614,13 +2616,13 @@ mode, connection, ceiling or ramp policy, discards the run
 
 **Maps** is available for every campaign. **Refresh maps** is enabled when a campaign is
 open, at least `initial_points` tests are completed and no calculation or controller job is running
-([`qt_optimiser.py:1884`](flow_controller/ui/qt_optimiser.py#L1884)).
+([`qt_optimiser.py:1898`](flow_controller/ui/qt_optimiser.py#L1898)).
 
 1. Choose the horizontal and vertical variables. Other variables stay at the selected completed test's
    measured value, or at the middle of their bounds.
-2. Choose the **Pressure response** (RMS, peak excursion or dominant spectral amplitude, RMS by default).
-3. Press **Refresh maps**. [`qt_optimiser.py:1754`](flow_controller/ui/qt_optimiser.py#L1754) starts a
-   [`qt_optimiser.py:425`](flow_controller/ui/qt_optimiser.py#L425) thread that calls
+2. Choose the **Pressure response** (RMS or dominant spectral amplitude, RMS by default).
+3. Press **Refresh maps**. [`qt_optimiser.py:1768`](flow_controller/ui/qt_optimiser.py#L1768) starts a
+   [`qt_optimiser.py:426`](flow_controller/ui/qt_optimiser.py#L426) thread that calls
    `predict_maps` ([Section 4.12](#412-response-maps)) on a 20 × 20 slice. Infeasible cells are blank.
 4. **Show uncertainty (latent SD)** switches between predicted means and latent standard deviations.
 
@@ -2631,20 +2633,52 @@ not fitted, so it has no uncertainty view. A status line says how many of the co
 Changing the campaign, slice, flow ceilings or pressure response clears the drawn maps. The maps never affect
 which test is suggested and send no flow command.
 
+**Read pressure recordings** reads the TDMS recording of every completed test that has a LabVIEW
+interval, a TDMS source and no pressure result yet
+([`optimiser_controller.py:805`](flow_controller/core/optimiser_controller.py#L805)). The button shows
+how many are waiting. Imported tests are not read here: read them in their own campaign before
+importing. The reading runs in the background, one test at a time
+([`optimiser_controller.py:90`](flow_controller/core/optimiser_controller.py#L90)), and sends no flow
+command.
+
+1. **Find the file.** The file stored by the check after the test is used. If it is no longer there,
+   [`tdms_capture.py:498`](flow_controller/domain/tdms_capture.py#L498) searches the campaign's
+   current TDMS folder for the one recording whose waveform times cover the `log` to `stop`
+   interval. A recording with no start timestamp is never matched this way
+   ([`tdms_capture.py:505`](flow_controller/domain/tdms_capture.py#L505)).
+2. **Read it.** `process_tdms_capture`
+   ([`tdms_capture.py:274`](flow_controller/domain/tdms_capture.py#L274)) crops a continuous
+   waveform to the interval, and [`pressure.py:397`](flow_controller/domain/pressure.py#L397)
+   computes the responses. The source file is not modified.
+3. **Attach the result.** [`optimisation.py:545`](flow_controller/core/optimisation.py#L545) calls
+   [`optimisation.py:505`](flow_controller/core/optimisation.py#L505). The pressure IDs must match
+   the acquisition, and the recording must lie inside the LabVIEW interval within
+   [`optimisation.py:534`](flow_controller/core/optimisation.py#L534), that is 2 s. It must last at
+   least the minimum pressure recording and match the campaign's pressure signature. A different
+   result for a test that already has one is refused
+   ([`optimisation.py:560`](flow_controller/core/optimisation.py#L560)). The result joins the
+   test's condition log
+   ([`optimisation.py:568`](flow_controller/core/optimisation.py#L568)), and nothing else of a
+   completed test changes.
+
+The status line then gives the number of tests read and, for each test not read, the reason. Those
+tests stay on the list, so the button can be pressed again once the cause is fixed. For recordings
+that were moved, point **TDMS source…** at their new folder first.
+
 ### 5.7 Importing earlier tests
 
-**Import earlier tests…** ([`qt_optimiser.py:1999`](flow_controller/ui/qt_optimiser.py#L1999)) calls
-[`optimiser_controller.py:245`](flow_controller/core/optimiser_controller.py#L245), which calls
-[`optimisation.py:571`](flow_controller/core/optimisation.py#L571) for each chosen `.fcbo.json` file. It
+**Import earlier tests…** ([`qt_optimiser.py:2020`](flow_controller/ui/qt_optimiser.py#L2020)) calls
+[`optimiser_controller.py:283`](flow_controller/core/optimiser_controller.py#L283), which calls
+[`optimisation.py:598`](flow_controller/core/optimisation.py#L598) for each chosen `.fcbo.json` file. It
 is refused while a test is pending, and a campaign cannot import its own file. No flow command is sent. Only
 campaign files and test folders can be imported, because only they tie a saved flow window to its NO, O2 and
 pressure.
 
-**Import initial tests** ([`optimiser_controller.py:262`](flow_controller/core/optimiser_controller.py#L262))
+**Import initial tests** ([`optimiser_controller.py:300`](flow_controller/core/optimiser_controller.py#L300))
 does the same from test folders ([Section 5.8](#58-records-and-csv-export)). Copy test folders, or whole
 campaign folders, from earlier campaigns into this campaign's `initial tests` folder, then press it.
-[`campaign_export.py:230`](flow_controller/core/campaign_export.py#L230) finds every folder holding a
-`test.json`, and [`optimisation.py:597`](flow_controller/core/optimisation.py#L597) reads the test and its
+[`campaign_export.py:231`](flow_controller/core/campaign_export.py#L231) finds every folder holding a
+`test.json`, and [`optimisation.py:624`](flow_controller/core/optimisation.py#L624) reads the test and its
 campaign's ID and settings from that file, so the source campaign file is not needed. The rules below apply
 unchanged. The `imported_from` record names the source file given in `test.json` and the SHA-256 of
 `test.json`. A folder that cannot be read is named in the status line, and the others are still imported.
@@ -2657,9 +2691,9 @@ pressure checks (it is dropped otherwise), and the burner-photo record when the 
 are recomputed.
 
 - The operating point, from the saved mean flows in this campaign's variables
-  ([`optimisation.py:565`](flow_controller/core/optimisation.py#L565)).
+  ([`optimisation.py:592`](flow_controller/core/optimisation.py#L592)).
 - Corrected NO, at this campaign's reference O2
-  ([`optimisation.py:656`](flow_controller/core/optimisation.py#L656)).
+  ([`optimisation.py:683`](flow_controller/core/optimisation.py#L683)).
 - The condition log, and the suggestion method, which reads
   [`optimisation.py:54`](flow_controller/core/optimisation.py#L54).
 
@@ -2669,9 +2703,9 @@ A test is skipped, and counted by reason in the status line, when this campaign 
 | --- | --- |
 | Measured coordinate outside this campaign's bounds | bounds, 1e-10 slack |
 | Fixed thermal input differs from the measured value | 3 % |
-| Fixed stage-1 split differs from the measured value | 3 % ([`optimisation.py:650`](flow_controller/core/optimisation.py#L650)) |
+| Fixed stage-1 split differs from the measured value | 3 % ([`optimisation.py:677`](flow_controller/core/optimisation.py#L677)) |
 | Saved window shorter than this campaign's minimum | configured window, a check in `validate_window` |
-| Same original test already present | by source campaign ID and test ID ([`optimisation.py:644`](flow_controller/core/optimisation.py#L644)) |
+| Same original test already present | by source campaign ID and test ID ([`optimisation.py:671`](flow_controller/core/optimisation.py#L671)) |
 | Campaign full | 500 tests |
 
 Pending and invalid source tests are ignored, and a test is never skipped for its pressure. Each imported test
@@ -2680,11 +2714,11 @@ import time, and the source test's point, variable names, reference O2 and metho
 original measurement, so a test imported through a chain still names its first campaign and cannot enter
 twice. Repeats imported together stay grouped for the replicate noise estimate. On load,
 [`optimisation.py:207`](flow_controller/core/optimisation.py#L207)
-and [`optimisation.py:1039`](flow_controller/core/optimisation.py#L1039) reject an edited or
+and [`optimisation.py:1088`](flow_controller/core/optimisation.py#L1088) reject an edited or
 malformed record.
 
 Imported tests count as completed tests for the initial design, the model and the minimum-tests check. They
-do not count towards the plan ([`optimisation.py:272`](flow_controller/core/optimisation.py#L272) reports
+do not count towards the plan ([`optimisation.py:274`](flow_controller/core/optimisation.py#L274) reports
 them separately). If they cover the initial design, the first suggestion comes from the model. The model has
 no term for a shift between test days, so only tests from the same rig, calibration and transducer
 positions should be imported. Repeat one or two imported conditions early in the new campaign to
@@ -2701,14 +2735,15 @@ A trial record in `trials` has these groups of keys.
 | Window | `window`, holding times, target flows, mean setpoints and flows with per-role statistics, observed point, assignments, rig context at start and end, `mexa` means and statistics, `labview_capture`, pre-window delay |
 | Result | `result`, holding raw NO and O2, optional NO SEM, corrected NO, corrected SEM, notes and source (`manual` or `mexa_stream`) |
 | Pressure | `pressure`, the validated summary with both channels, calibration, analysis settings, file hash and timing association |
-| Photo | `photo`, present only when a burner photo was kept: `path`, `capture_id`, `requested_at`, `saved_at` ([`optimisation.py:974`](flow_controller/core/optimisation.py#L974)) |
-| Provenance | `condition_log` (schema 1, built at completion or invalidation by [`optimisation.py:990`](flow_controller/core/optimisation.py#L990)), `imported_from` |
+| Pressure recording | `pressure_recording`, present when the check after the test found the file: `path`, `capture_id`, `timing_source`, `start`, `duration_s`, `found_at` ([`optimisation.py:1020`](flow_controller/core/optimisation.py#L1020)) |
+| Photo | `photo`, present only when a burner photo was kept: `path`, `capture_id`, `requested_at`, `saved_at` ([`optimisation.py:1004`](flow_controller/core/optimisation.py#L1004)) |
+| Provenance | `condition_log` (schema 1, built at completion or invalidation by [`optimisation.py:1039`](flow_controller/core/optimisation.py#L1039)), `imported_from` |
 
 On load, [`optimisation.py:163`](flow_controller/core/optimisation.py#L163) rechecks every trial. It requires
 contiguous numbers, unique IDs, at most one pending test, a valid window, a stored corrected NO that matches
 the raw readings to 1e-7 ([`optimisation.py:227`](flow_controller/core/optimisation.py#L227)),
-a valid pressure summary, a well-formed photo record, and a condition log that agrees with the trial
-([`optimisation.py:1059`](flow_controller/core/optimisation.py#L1059)). A damaged file is
+a valid pressure summary, well-formed recording and photo records, and a condition log that agrees with the trial
+([`optimisation.py:1108`](flow_controller/core/optimisation.py#L1108)). A damaged file is
 rejected with a message rather than repaired. The campaign file keeps only the paths, hashes and bounded
 summaries of the MEXA, flow and TDMS data. The individual samples of each window are in its test folder,
 and TDMS files stay where LabVIEW wrote them.
@@ -2718,6 +2753,7 @@ and TDMS files stay where LabVIEW wrote them.
 ```text
 burner\
   burner.fcbo.json
+  processed.csv             one row per test
   initial tests\            test folders copied from earlier campaigns (Section 5.7)
   burner test 001\
     raw.csv  processed.csv  flow_log.csv  test.json
@@ -2728,28 +2764,28 @@ burner\
 | --- | --- | --- |
 | `raw.csv` | Every analyser record received during the window, with the columns of the MEXA receiver log ([`records.py:25`](mexa_bridge/records.py#L25)). A result typed in by hand adds one `entered average` row with its NO, O2 and SEM. | When the window is saved; the typed row when the result is saved |
 | `flow_log.csv` | Every flow-controller pass, with the acquisition-log columns of [Section 2.5](#25-logging-and-graphs) except the `mexa_` block, plus `timestamp_utc` | When the window is saved |
-| `processed.csv` | The test's row of the CSV export below | After every change to the test |
+| `processed.csv` | The test's row of the CSV export below. The campaign folder has a `processed.csv` too, with one row per test, for comparing tests. | After every change to a test |
 | `test.json` | The test record, with its campaign's ID, file name and settings, for [Section 5.7](#57-importing-earlier-tests) | After every change to the test |
 
 Each row starts with `test`, `trial_id` and `phase`. The phase is `response delay` for samples taken
 while the calibrated delay runs ([Section 4.7](#47-no-response-time-and-window-timing)), and `window`
 for the samples the window averages. A LabVIEW test runs from the `log` datagram to the end of the NO
 tail, and its analyser records before the delayed NO window are `response delay`. The passes are recorded
-by the optimiser ([`optimiser_controller.py:846`](flow_controller/core/optimiser_controller.py#L846)),
+by the optimiser ([`optimiser_controller.py:967`](flow_controller/core/optimiser_controller.py#L967)),
 whether or not the acquisition log is on, and both sample files are written just before the window is
-saved ([`optimiser_controller.py:900`](flow_controller/core/optimiser_controller.py#L900)). A discarded
+saved ([`optimiser_controller.py:1021`](flow_controller/core/optimiser_controller.py#L1021)). A discarded
 window writes nothing.
 
 After every save of the campaign file,
-[`optimisation.py:317`](flow_controller/core/optimisation.py#L317) calls
-[`campaign_export.py:286`](flow_controller/core/campaign_export.py#L286), which rewrites the folders of
+[`optimisation.py:319`](flow_controller/core/optimisation.py#L319) calls
+[`campaign_export.py:295`](flow_controller/core/campaign_export.py#L295), which rewrites the folders of
 tests that changed. Each file is written to a temporary file and swapped in. If the swap fails, usually
 because the file is open in Excel, the campaign file is still saved, the status line names the file, and
 the next save tries again. A test measured before test folders existed gets a folder with no passes or
 analyser records. A campaign file saved outside a folder of its own gets a folder of that name beside it.
 **Open folder** opens the campaign folder.
 
-The CSV export ([`optimisation.py:715`](flow_controller/core/optimisation.py#L715)) is an on-demand view
+The CSV export ([`optimisation.py:742`](flow_controller/core/optimisation.py#L742)) is an on-demand view
 and not the authoritative record. It refuses to overwrite the campaign file. Its column groups are as
 follows.
 
@@ -2760,13 +2796,13 @@ follows.
 | Window | start, end, delay, response run, total observation, flow statistics as JSON cells |
 | MEXA | source ID, sequence range, sample count, channel SDs, audit-log path, channel statistics as JSON |
 | Suggestion and model | method, seed, pool counts, training hash, kernel, length scales, noise, Monte Carlo draws |
-| Pressure | capture ID, RMS, peak, dominant amplitude and frequency per transducer, raw file, summary JSON |
+| Pressure | capture ID, RMS, dominant amplitude and frequency per transducer, raw file, the recording file found by the check, summary JSON |
 | Import | `imported_from_file`, `imported_from_test`, `imported_from_experiment_id`, `imported_from_trial_id` |
 | Photo | `photo_file`, `photo_requested_at`, `photo_saved_at` |
 | Log | the full compact `condition_log_json` cell |
 
 Text that begins with `=`, `+`, `-` or `@` is prefixed with an apostrophe
-([`optimisation.py:883`](flow_controller/core/optimisation.py#L883)) so a spreadsheet does not run it as a formula.
+([`optimisation.py:911`](flow_controller/core/optimisation.py#L911)) so a spreadsheet does not run it as a formula.
 
 ## 6. Files, development and troubleshooting
 

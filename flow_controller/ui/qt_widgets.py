@@ -187,13 +187,22 @@ class GlassBackdrop(QWidget):
     """What every sheet sits on: the window's one background.
 
     ``see_through`` is for the main window only.  When the theme is frosted it
-    paints nothing at all, and the system's blur of whatever is behind the
+    paints next to nothing, and the system's blur of whatever is behind the
     window is what shows.  Everywhere else -- the opaque look, and dialogs in
     either look, which have no blur behind them -- it is one plain colour.
+
+    Next to nothing, not nothing.  The see-through window is a layered one,
+    and Windows gives a layered window's mouse to whatever is behind it
+    wherever its alpha is zero: a click between two sheets would land on the
+    desktop.  So with no tint to lay, the backdrop is still filled, at the
+    least alpha there is, which cannot be seen and is enough to be clicked.
 
     The decision is read from the theme at paint time rather than kept, so
     switching the look in Settings changes a window that is already open.
     """
+
+    #: Black at one part in 255: see the class docstring.
+    CLICKABLE = (0, 0, 0, 1)
 
     def __init__(self, parent=None, *, see_through=False):
         super().__init__(parent)
@@ -201,12 +210,12 @@ class GlassBackdrop(QWidget):
         self.setAutoFillBackground(False)
 
     def paintEvent(self, _event):
-        frosted = self._see_through and theme.FROSTED
-        if frosted and theme.FROST_TINT is None:
-            return
+        if not (self._see_through and theme.FROSTED):
+            fill = QColor(theme.BG)
+        else:
+            fill = QColor(*(theme.FROST_TINT or self.CLICKABLE))
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor(*theme.FROST_TINT) if frosted
-                         else QColor(theme.BG))
+        painter.fillRect(self.rect(), fill)
         painter.end()
 
 

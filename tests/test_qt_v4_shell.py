@@ -147,8 +147,10 @@ class ShellTests(unittest.TestCase):
             GlassBackdrop(see_through=True)), 255)
 
         # Windows 11 22H2 and later: the system draws the blur and its tint,
-        # so the window paints nothing of its own behind its sheets.  A
-        # dialog has no blur behind it and is always painted.
+        # so the window lays no tint of its own behind its sheets -- only the
+        # least alpha there is, because Windows hands a click on a pixel
+        # with none to whatever is behind the window.  A dialog has no blur
+        # behind it and is always painted.
         with patch.object(qt_win_frame, 'frost_method',
                           return_value='backdrop'):
             theme.apply(config)
@@ -158,7 +160,7 @@ class ShellTests(unittest.TestCase):
             self.assertIn('QMainWindow { background: transparent; }',
                           theme.STYLESHEET)
             self.assertEqual(self._painted_alpha(
-                GlassBackdrop(see_through=True)), 0)
+                GlassBackdrop(see_through=True)), 1)
             self.assertEqual(self._painted_alpha(GlassBackdrop()), 255)
 
         # Windows 10: a blur and nothing else, so the window lays its own

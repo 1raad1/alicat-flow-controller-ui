@@ -4,6 +4,7 @@ A campaign ``burner`` lives in a folder of its own::
 
     burner/
       burner.fcbo.json
+      processed.csv             one row per test: the Export CSV table
       initial tests/            test folders pasted from earlier campaigns
       burner test 001/
         raw.csv                 every analyser record of the measurement window
@@ -14,8 +15,8 @@ A campaign ``burner`` lives in a folder of its own::
 ``raw.csv`` has the columns of the MEXA receiver log, and ``flow_log.csv``
 those of the acquisition log, each with the test, its ID and a ``phase``
 (the response delay, the averaging window, or an average typed in by hand).
-Both are written once, when the window is saved. ``processed.csv`` and
-``test.json`` are rewritten whenever the test changes. The campaign file
+Both are written once, when the window is saved. The two ``processed.csv``
+and ``test.json`` are rewritten whenever a test changes. The campaign file
 stays the authoritative record: it cannot hold the individual samples (a
 window may last an hour and a campaign may hold 500 tests), so they live
 only here.
@@ -271,29 +272,48 @@ def _refresh_test(experiment, trial):
     if not (folder / FLOW_LOG).is_file():
         # Measured before test folders existed: there are no passes to list.
         write_csv(folder / FLOW_LOG, FLOW_KEY_COLUMNS, [])
-    descriptor, temporary = tempfile.mkstemp(prefix=PROCESSED + ".", suffix=".tmp", dir=folder)
-    os.close(descriptor)
-    try:
-        experiment.export_csv(temporary, trials=[trial])
-        os.replace(temporary, folder / PROCESSED)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    _write_processed(experiment, folder / PROCESSED, [trial])
     write_text(folder / RECORD, json.dumps(test_record(experiment, trial), indent=2,
                                            allow_nan=False))
 
 
+def _write_processed(experiment, path, trials):
+    descriptor, temporary = tempfile.mkstemp(prefix=PROCESSED + ".", suffix=".tmp", dir=path.parent)
+    os.close(descriptor)
+    try:
+        experiment.export_csv(temporary, trials=trials)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def _reason(exc):
+    return getattr(exc, "strerror", None) or str(exc) or type(exc).__name__
+
+
 def refresh(experiment, cache):
-    """Bring every test folder up to date; return a problem to report, or ``None``.
+    """Bring the campaign folder up to date; return a problem to report, or ``None``.
 
     ``cache`` maps each test ID to the state its folder was last written
-    from, so an unchanged test is not written again.
+    from, so an unchanged test is not written again; ``PROCESSED`` holds the
+    state the campaign-wide table was last written from.
     """
     problems = []
     try:
         initial_tests_folder(experiment.path).mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         problems.append(f"{INITIAL_TESTS}: {exc.strerror or exc}")
+    # One row per test, the Export CSV table, for comparing tests.
+    table = campaign_folder(experiment.path) / PROCESSED
+    signature = _trial_signature(experiment.trials)
+    if cache.get(PROCESSED) != signature or not table.is_file():
+        try:
+            _write_processed(experiment, table, experiment.trials)
+            cache[PROCESSED] = signature
+        except Exception as exc:  # noqa: BLE001 - the folder must never stop a save
+            cache.pop(PROCESSED, None)
+            problems.append(f"{PROCESSED}: {_reason(exc)}")
     for trial in experiment.trials:
         if not trial.get("window"):
             continue
@@ -304,9 +324,9 @@ def refresh(experiment, cache):
         try:
             _refresh_test(experiment, trial)
             cache[trial["id"]] = signature
-        except (OSError, csv.Error, UnicodeDecodeError) as exc:
+        except Exception as exc:  # noqa: BLE001 - the folder must never stop a save
             cache.pop(trial["id"], None)
-            problems.append(f"{folder.name}: {getattr(exc, 'strerror', None) or exc}")
+            problems.append(f"{folder.name}: {_reason(exc)}")
     if not problems:
         return None
     return ("Could not update the campaign folder " + str(campaign_folder(experiment.path))

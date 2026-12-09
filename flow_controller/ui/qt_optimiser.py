@@ -30,9 +30,9 @@ from .qt_widgets import divider, label, paint_glass
 
 
 SUFFIX = ".fcbo.json"
-PRESSURE_LABELS = {"rms_pa": "RMS", "peak_abs_pa": "Peak excursion",
+PRESSURE_LABELS = {"rms_pa": "RMS",
                    "dominant_amplitude_pa": "Dominant spectral amplitude"}
-PRESSURE_UNITS = {"rms_pa": "Pa", "peak_abs_pa": "Pa", "dominant_amplitude_pa": "Pa RMS"}
+PRESSURE_UNITS = {"rms_pa": "Pa", "dominant_amplitude_pa": "Pa RMS"}
 # Pressure response shown beside each test in History; the maps choose their own.
 HISTORY_PRESSURE_METRIC = "rms_pa"
 #: Widest the lane of tests and the bar under it are drawn, in logical pixels.
@@ -136,8 +136,9 @@ class TdmsSourceDialog(QDialog):
                      True if dual is None else bool(dual))
         outer = QVBoxLayout(self)
         outer.addWidget(note(
-            "Use the TDMS files LabVIEW already records. The app matches a new recording "
-            "to the local log/stop interval and calculates pressure metrics after NO collection finishes."))
+            "Use the TDMS files LabVIEW already records. After each test the app checks that a new "
+            "recording covers the local log/stop interval. The recordings are read, and the pressure "
+            "responses calculated, when you press Read pressure recordings on the Maps tab."))
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
@@ -1307,6 +1308,9 @@ class OptimiserPane(QWidget):
             text = ""
         if text:
             body.addWidget(label("Pressure RMS  ·  " + text, color=theme.TEXT_MUTED, size=9))
+        elif trial.get("pressure_recording"):
+            body.addWidget(label("Pressure recording  ·  " + Path(trial["pressure_recording"]["path"]).name
+                                 + ", not read yet", color=theme.TEXT_MUTED, size=9))
         photo = trial.get("photo")
         if photo:
             taken = label("Burner photo  ·  " + Path(photo["path"]).name,
@@ -1677,6 +1681,16 @@ class OptimiserPane(QWidget):
         self.map_slice_label = note("")
         self.map_slice_label.setObjectName("")
         layout.addWidget(self.map_slice_label)
+        # On a row of its own, so the tab needs no more width than before.
+        row = QHBoxLayout()
+        self.read_pressure_button = self._button(
+            "Read pressure recordings", lambda: self.controller.read_pressure_recordings(), row)
+        self.read_pressure_button.setToolTip(
+            "Read the TDMS recording of every saved test that has no pressure result yet, and "
+            "attach the RMS and the dominant spectral amplitude and frequency to each test. "
+            "Runs in the background and sends no flow command.")
+        row.addStretch(1)
+        layout.addLayout(row)
         row = QHBoxLayout()
         self.map_refresh_button = self._button("Refresh maps", self._refresh_maps, row)
         self.map_uncertainty = QCheckBox("Show uncertainty (latent SD)")
@@ -1883,6 +1897,13 @@ class OptimiserPane(QWidget):
         count = sum(t["status"] == "completed" for t in experiment.trials) if experiment else 0
         self.map_refresh_button.setEnabled(bool(experiment and count >= experiment.config.initial_points
                                                and self.map_worker is None and not self.controller.busy))
+        controller = self.controller
+        waiting = len(controller.pressure_backlog()) if hasattr(controller, "pressure_backlog") else 0
+        self.read_pressure_button.setText(
+            f"Read pressure recordings ({waiting})" if waiting else "Read pressure recordings")
+        self.read_pressure_button.setEnabled(bool(
+            waiting and not controller.busy and controller.capture is None
+            and controller.settle_wait is None and not controller.response.active))
 
     def closeEvent(self, event):
         if self.model_worker is not None:
@@ -2030,7 +2051,7 @@ class OptimiserPane(QWidget):
             self, "Choose the TDMS recording for this test", source.get("folder") or str(DEFAULT_LOG_DIR),
             "TDMS (*.tdms)")
         if path:
-            self.controller.import_tdms(path)
+            self.controller.choose_tdms_file(path)
 
     def _export_labview(self):
         path, _ = QFileDialog.getSaveFileName(self, "Export LabVIEW request",
@@ -2161,19 +2182,29 @@ class OptimiserPane(QWidget):
                 metric = lambda key, current=item: (_transducer_metric(current, key))
                 shown = lambda key: "—" if metric(key) is None else f"{metric(key):.5g}"
                 lines.append(
-                    f"{item['label']}: RMS {shown('rms_pa')} Pa · peak excursion {shown('peak_abs_pa')} Pa\n"
-                    f"Dominant frequency {shown('dominant_frequency_hz')} Hz · spectral amplitude "
+                    f"{item['label']}: RMS {shown('rms_pa')} Pa · "
+                    f"dominant frequency {shown('dominant_frequency_hz')} Hz · spectral amplitude "
                     f"{shown('dominant_amplitude_pa')} Pa RMS")
             self.pressure_label.setText("\n".join(lines))
         else:
             self.pressure_label.setText(
-                "Pressure: RMS " + pressure_value("rms_pa") + " Pa · peak excursion "
-                + pressure_value("peak_abs_pa") + " Pa\nDominant frequency "
+                "Pressure: RMS " + pressure_value("rms_pa")
+                + " Pa · dominant frequency "
                 + pressure_value("dominant_frequency_hz") + " Hz · spectral amplitude "
                 + pressure_value("dominant_amplitude_pa") + " Pa RMS" if pressure else
-                "No pressure summary attached. Pressure is optional and does not affect the search.")
-        if getattr(c, "pressure_worker", None) is not None:
-            self.pressure_label.setText("Processing pressure data in the background…")
+                "No pressure recording for this test. Pressure is optional and does not affect the search.")
+        recording = pending.get("pressure_recording") if pending else None
+        if recording and not pressure:
+            self.pressure_label.setText(
+                f"Pressure recording found: {Path(recording['path']).name}, "
+                f"{recording['duration_s']:.4g} s. It is read after the test is saved, with "
+                "Read pressure recordings on the Maps tab.")
+        activity = getattr(c, "pressure_activity", None)
+        if activity:
+            self.pressure_label.setText({
+                "checking": "Checking that the TDMS recording was saved…",
+                "reading": "Reading the pressure recordings of saved tests in the background…",
+            }.get(activity, "Processing pressure data in the background…"))
         photo = pending.get("photo") if pending else None
         photo_mode = bool(getattr(c, "photo_mode", False))
         self.photo_label.setText(
@@ -2201,7 +2232,7 @@ class OptimiserPane(QWidget):
             self.labview_status.setText(
                 f"LabVIEW has stopped. At least {remaining:.1f} s remaining; waiting for full fresh "
                 "NO/flow coverage after the analyser delay and minimum NO window. Keep this condition steady. "
-                "The app will then find and process the TDMS recording.")
+                "The app will then check that the TDMS recording was saved.")
         elif trigger_capture_active:
             self.labview_status.setText(
                 "LabVIEW recording active. Use its existing stop control; NO collection may "
@@ -2299,6 +2330,8 @@ class OptimiserPane(QWidget):
                         outcome += f" · {transducer['label']} {value:.4g} {PRESSURE_UNITS[metric]}"
             elif metric in (t.get("pressure") or {}):
                 outcome += f" · {PRESSURE_LABELS[metric]} {t['pressure'][metric]:.4g} {PRESSURE_UNITS[metric]}"
+            elif t.get("pressure_recording"):
+                outcome += " · pressure not read yet"
             if t.get("imported_from"):
                 outcome += " · imported"
             item = QListWidgetItem(f"#{t['number']}  {outcome}  ·  "
