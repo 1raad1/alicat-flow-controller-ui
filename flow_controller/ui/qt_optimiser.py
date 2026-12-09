@@ -1118,6 +1118,10 @@ class OptimiserPane(QWidget):
         self.pressure_label.setObjectName("")
         self.pressure_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.pressure_label)
+        self.photo_label = note("")
+        self.photo_label.setObjectName("")
+        self.photo_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(self.photo_label)
         self.labview_ids = note("")
         self.labview_ids.setObjectName("")
         self.labview_ids.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -1198,7 +1202,15 @@ class OptimiserPane(QWidget):
             "with no gaps or alarms. Simulation is excluded.")
         self.live.setChecked(self.controller.live_mode)
         self.live.toggled.connect(lambda checked: setattr(self.controller, "live_mode", checked))
-        for check in (self.pilot, self.settled, self.live):
+        self.photo = QCheckBox("Burner photo")
+        self.photo.setToolTip(
+            "Take one burner photo as each measurement window starts, and keep it with the test. "
+            "Connect and select a camera on the Camera tab first. A photo that cannot be taken "
+            "is reported and skipped; it never stops the window.")
+        self.photo.setChecked(bool(getattr(self.controller, "photo_mode", False)))
+        self.photo.setEnabled(bool(getattr(self.controller, "photo_available", False)))
+        self.photo.toggled.connect(lambda checked: setattr(self.controller, "photo_mode", checked))
+        for check in (self.pilot, self.settled, self.live, self.photo):
             checks.addWidget(check)
         checks.addStretch(1)
         box.addLayout(checks)
@@ -1287,6 +1299,13 @@ class OptimiserPane(QWidget):
             text = ""
         if text:
             body.addWidget(label("Pressure RMS  ·  " + text, color=theme.TEXT_MUTED, size=9))
+        photo = trial.get("photo")
+        if photo:
+            taken = label("Burner photo  ·  " + Path(photo["path"]).name,
+                          color=theme.TEXT_MUTED, size=9)
+            taken.setToolTip(photo["path"])
+            taken.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            body.addWidget(taken)
         body.addWidget(divider())
         if completed:
             line = QHBoxLayout()
@@ -2137,6 +2156,17 @@ class OptimiserPane(QWidget):
                 "No pressure summary attached. Pressure is optional and does not affect the search.")
         if getattr(c, "pressure_worker", None) is not None:
             self.pressure_label.setText("Processing pressure data in the background…")
+        photo = pending.get("photo") if pending else None
+        photo_mode = bool(getattr(c, "photo_mode", False))
+        self.photo_label.setText(
+            f"Burner photo: {photo['path']}" if photo else
+            "Burner photo: not received yet." if photo_mode and (capturing or window) else
+            "Burner photo: taken when the window starts." if photo_mode else "")
+        self.photo_label.setVisible(bool(photo or photo_mode))
+        if self.photo.isChecked() != photo_mode:
+            self.photo.blockSignals(True)
+            self.photo.setChecked(photo_mode)
+            self.photo.blockSignals(False)
         source = getattr(c, "tdms_source", None)
         source_transducers = _dual_transducers(source)
         if source_transducers:

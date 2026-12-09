@@ -130,6 +130,70 @@ class OptimiserController(QObject):
                        session.zero_started):
             signal.connect(self._configuration_changed)
 
+    # -- a burner photo with each window --------------------------------
+    @property
+    def photo_available(self):
+        """Whether this session has a camera to ask."""
+        return getattr(self.session, "recording_photo", None) is not None
+
+    @property
+    def photo_mode(self):
+        """Take a burner photo as each measurement window starts."""
+        photos = getattr(self.session, "recording_photo", None)
+        return bool(photos is not None and photos.window_enabled)
+
+    @photo_mode.setter
+    def photo_mode(self, enabled):
+        photos = getattr(self.session, "recording_photo", None)
+        if photos is not None:
+            photos.set_window_enabled(enabled)
+            self.changed.emit()
+
+    def _request_photo(self):
+        """Ask for the photo of the window that is starting.
+
+        Returns a sentence for the operator.  The photo is an extra: whether
+        it is taken, skipped or fails, the window carries on.
+        """
+        if not self.photo_mode:
+            return ""
+        number = self.experiment.pending["number"]
+        capture_id = self.experiment.ensure_capture_id()
+        requested = datetime.now().astimezone(timezone.utc).isoformat()
+        reason = self.session.recording_photo.request_window(
+            f"test {number}",
+            lambda path: self._photo_saved(capture_id, number, requested, path),
+            lambda message: self._photo_failed(number, message))
+        if reason:
+            self.session._log(f"Burner photo skipped for test {number}: {reason}. "
+                              "The measurement window continues.")
+            return f" Burner photo skipped: {reason}."
+        self.session._log(f"Burner photo requested for test {number}.")
+        return " Burner photo requested."
+
+    def _photo_saved(self, capture_id, number, requested, path):
+        experiment = self.experiment
+        try:
+            attached = bool(experiment is not None
+                            and experiment.attach_photo(capture_id, path, requested))
+        except (ValueError, OSError) as exc:
+            self.session._log(f"Burner photo for test {number} was taken but could not be "
+                              f"recorded with the test: {exc} File: {path}")
+            return
+        if attached:
+            self.session._log(f"Burner photo for test {number} saved: {path}")
+            self.changed.emit()
+        else:
+            self.session._log(
+                f"Burner photo {path} was not recorded with test {number}: its window was "
+                "discarded or the test was already saved. The file is kept.")
+
+    def _photo_failed(self, number, message):
+        self.session._log(f"Burner photo failed for test {number}: {message} "
+                          "The measurement window continues.")
+        self._say(f"Burner photo for test {number} failed: {message} "
+                  "The measurement window continues.")
+
     @property
     def busy(self):
         # Retain the lock until the queued finished signal is handled, not just
@@ -741,8 +805,10 @@ class OptimiserController(QObject):
         self.mexa_capture = mexa_capture
         self._capture_delay = float(delay)
         self._response_run_id = response_run_id
-        self._say("Capturing flows and new MEXA samples. Keep the pilot off and condition steady."
-                  if live else "Capturing flows. Average raw dry NO and O2 over the same window.")
+        photo = self._request_photo()
+        self._say(("Capturing flows and new MEXA samples. Keep the pilot off and condition steady."
+                   if live else "Capturing flows. Average raw dry NO and O2 over the same window.")
+                  + photo)
         self.changed.emit()
 
     def _sample(self, _generation):

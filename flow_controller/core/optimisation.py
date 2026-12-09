@@ -224,6 +224,8 @@ class Experiment:
                     validate_mexa_result(trial["window"], result)
                 if trial.get("pressure") is not None:
                     experiment._validate_pressure(trial["pressure"], trial)
+                if trial.get("photo") is not None:
+                    validate_photo(trial["photo"])
                 if trial.get("condition_log") is not None:
                     validate_condition_log(trial, data, experiment.config)
             if pending > 1:
@@ -440,7 +442,28 @@ class Experiment:
             raise ValueError("A saved window cannot be discarded; mark this test invalid instead.")
         trial["capture_id"] = str(uuid.uuid4())
         trial.pop("pressure", None)
+        # The photo of an abandoned window is not the photo of the next one.
+        # The file itself is left where the camera saved it.
+        trial.pop("photo", None)
         self._commit(data)
+
+    def attach_photo(self, capture_id, path, requested_at):
+        """Keep the burner photo taken as the pending test's window began.
+
+        Returns False, and changes nothing, when the photo is not this
+        test's to keep: its window was abandoned since, the test has been
+        saved, or it already has a photo.
+        """
+        trial = self.pending
+        if (trial is None or trial.get("capture_id") != capture_id
+                or trial.get("photo") is not None):
+            return False
+        photo = validate_photo({"capture_id": capture_id, "path": str(path),
+                                "requested_at": requested_at, "saved_at": now_iso()})
+        data, updated = self._pending_copy()
+        updated["photo"] = photo
+        self._commit(data)
+        return True
 
     def _validate_pressure(self, payload, trial, data=None):
         data = self.data if data is None else data
@@ -604,6 +627,9 @@ class Experiment:
                         trial["pressure"] = self._validate_pressure(pressure, trial, data)
                     except ValueError:
                         pass
+                if original.get("photo"):
+                    # The record of where the burner photo was saved goes with the test.
+                    trial["photo"] = deepcopy(original["photo"])
                 if trial.get("pressure"):
                     signature = signature or pressure_signature(trial["pressure"])
                 trial["condition_log"] = build_condition_log(trial, data, self.config)
@@ -669,7 +695,8 @@ class Experiment:
                       "observed_bulk_velocity_m_s",
                       "pressure_1_rms_pa", "pressure_2_rms_pa",
                       "imported_from_file", "imported_from_test",
-                      "imported_from_experiment_id", "imported_from_trial_id"]
+                      "imported_from_experiment_id", "imported_from_trial_id",
+                      "photo_file", "photo_requested_at", "photo_saved_at"]
             velocity_mode = self.config.throughput == "bulk_velocity"
             writer = csv.DictWriter(handle, fieldnames=fields)
             writer.writeheader()
@@ -679,6 +706,7 @@ class Experiment:
                 condition = t.get("condition_log") or {}
                 origin = t.get("imported_from") or {}
                 pressure = t.get("pressure") or {}
+                photo = t.get("photo") or {}
                 pressure_channels = {item.get("id"): item for item in pressure.get("transducers", [])
                                      if isinstance(item, dict)}
                 pressure_1 = pressure_channels.get("pressure_1", {})
@@ -786,6 +814,9 @@ class Experiment:
                     "imported_from_test": origin.get("trial_number"),
                     "imported_from_experiment_id": origin.get("experiment_id"),
                     "imported_from_trial_id": origin.get("trial_id"),
+                    "photo_file": photo.get("path"),
+                    "photo_requested_at": photo.get("requested_at"),
+                    "photo_saved_at": photo.get("saved_at"),
                 })
 
 
@@ -877,6 +908,25 @@ def _response_calibration_summary(data, run_id):
     return summary
 
 
+PHOTO_KEYS = {"capture_id", "path", "requested_at", "saved_at"}
+
+
+def validate_photo(photo):
+    """Check the record of a test's burner photo, and return it.
+
+    The record is where the camera saved the file and when; the picture
+    itself is not read, and may since have been moved.
+    """
+    if not isinstance(photo, dict) or set(photo) != PHOTO_KEYS:
+        raise ValueError("Invalid burner-photo record.")
+    for key in ("capture_id", "path"):
+        if not isinstance(photo[key], str) or not 0 < len(photo[key]) <= 1000:
+            raise ValueError("Invalid burner-photo record.")
+    _iso_timestamp(photo["requested_at"], "Photo requested-at")
+    _iso_timestamp(photo["saved_at"], "Photo saved-at")
+    return dict(photo)
+
+
 def build_condition_log(trial, data, config):
     """Build one self-contained, bounded scientific record for a finalised condition."""
     if trial.get("status") not in ("completed", "invalid"):
@@ -890,6 +940,7 @@ def build_condition_log(trial, data, config):
     suggestion_exclusions = {
         "id", "number", "status", "created_at", "window", "result",
         "condition_log", "reason", "invalidated_at", "pressure", "capture_id",
+        "photo",
     }
     suggestion = {key: deepcopy(value) for key, value in trial.items()
                   if key not in suggestion_exclusions}
@@ -918,6 +969,8 @@ def build_condition_log(trial, data, config):
     }
     if trial.get("pressure") is not None:
         record["pressure"] = deepcopy(trial["pressure"])
+    if trial.get("photo") is not None:
+        record["photo"] = deepcopy(trial["photo"])
     _bounded_json(record, "Condition log", max_depth=12, max_items=5000,
                   max_bytes=100_000)
     return record
@@ -952,6 +1005,8 @@ def validate_condition_log(trial, data, config):
             "response_calibration"}
     if trial.get("pressure") is not None:
         expected_fields.add("pressure")
+    if trial.get("photo") is not None:
+        expected_fields.add("photo")
     if not isinstance(record, dict) or set(record) != expected_fields:
         raise ValueError("Invalid condition-log fields.")
     _bounded_json(record, "Condition log", max_depth=12, max_items=5000,
