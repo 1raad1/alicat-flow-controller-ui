@@ -40,6 +40,14 @@ class ShellTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def wait_until(self, predicate, timeout=2.0):
+        # Animations advance on Qt timer ticks, which a busy CI runner can
+        # deliver late. Wait for the end state, not for a fixed time.
+        deadline = time.monotonic() + timeout
+        while not predicate() and time.monotonic() < deadline:
+            QTest.qWait(10)
+        self.assertTrue(predicate(), "timed out waiting for an animation")
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -1206,13 +1214,13 @@ class ShellTests(unittest.TestCase):
                       'transparent; }', theme.STYLESHEET)
         with patch.object(motion, 'enabled', return_value=True):
             bar.setCurrentIndex(0)
-            QTest.qWait(motion.SLIDE_MS + 80)
+            self.wait_until(lambda: not bar.is_sliding())
             bar.grab()
             bar.setCurrentIndex(2)
             # The page is the new one at once; only the block is on its way.
             self.assertEqual(window._tabs.currentIndex(), 2)
             self.assertTrue(bar.is_sliding())
-            QTest.qWait(motion.SLIDE_MS + 80)
+            self.wait_until(lambda: not bar.is_sliding())
         self.assertFalse(bar.is_sliding())
         self.assertEqual(bar.highlight_rect().toRect(),
                          bar.tabRect(2).adjusted(2, 0, -2, 0))
@@ -1240,7 +1248,8 @@ class ShellTests(unittest.TestCase):
             # outline: the look is changed at once and the drawing fades.
             self.assertEqual(send.property('variant'), 'plain')
             self.assertTrue(send.is_fading())
-            QTest.qWait(motion.SENT_HOLD_MS + motion.SENT_FADE_MS + 150)
+            self.wait_until(lambda: not send.is_fading() and not card.entry.findChild(
+                QWidget, 'SentFlash').isVisible())
         self.assertFalse(send.is_fading())
         self.assertFalse(card.entry.findChild(QWidget, 'SentFlash').isVisible())
 
@@ -1323,13 +1332,11 @@ class ShellTests(unittest.TestCase):
             menu = window.appearance_menu()
             menu.aboutToShow.emit()
             self.assertLess(menu.windowOpacity(), 0.2)
-            QTest.qWait(motion.SWAP_MS + 100)
-            self.assertEqual(menu.windowOpacity(), 1.0)
+            self.wait_until(lambda: menu.windowOpacity() == 1.0)
             dialog = SendReviewDialog([], window)
             dialog.show()
             self.assertLess(dialog.windowOpacity(), 0.2)
-            QTest.qWait(motion.SWAP_MS + 100)
-            self.assertEqual(dialog.windowOpacity(), 1.0)
+            self.wait_until(lambda: dialog.windowOpacity() == 1.0)
             dialog.close()
 
 
