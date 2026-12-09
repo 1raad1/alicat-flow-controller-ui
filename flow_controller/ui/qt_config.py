@@ -33,9 +33,9 @@ DEFAULTS = {
     # True paints the window in ``bg`` with nothing showing through it, on a
     # machine that could have frosted it.
     'opaque': False,
-    # Blur strength, 0 to 100: how much the frosted window hides of what is
-    # behind it (see ``qt_theme.frost_tint``).  ``None`` is the look the
-    # ``glass`` section describes.
+    # The Tint slider, 0 to 100 (``qt_theme.frost_tint``); the key keeps the
+    # slider's first name, so a saved choice survives.  ``None`` is the look
+    # the ``glass`` section describes.
     'blur': None,
     'font': {
         # Split family from fallback so the settings dialog can drive the

@@ -223,7 +223,7 @@ class QtVelocityMappingTests(unittest.TestCase):
         self.assertFalse(power.isEnabled())
         self.assertFalse(dialog.entries["power"].isEnabled())
         self.assertTrue(dialog.entries["inlet_area"].isEnabled())
-        self.assertEqual(dialog.entries["initial"].text(), "5")
+        self.assertEqual(dialog.entries["initial"].text(), "8")
         for entries, values in zip(dialog.bounds + [pair], ((15, 65), (1.05, 1.6), (.5, .85), (4, 9))):
             for entry, value in zip(entries, values):
                 entry.setText(str(value))
@@ -244,7 +244,7 @@ class QtVelocityMappingTests(unittest.TestCase):
         self.assertEqual(again.config, config)
         velocity.setChecked(False)
         self.assertTrue(power.isEnabled())
-        self.assertEqual(dialog.entries["initial"].text(), "4")
+        self.assertEqual(dialog.entries["initial"].text(), "6")
 
     def test_velocity_campaign_runs_through_the_controller_window(self):
         from flow_controller.ui.qt_optimiser import point_text

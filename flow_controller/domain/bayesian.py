@@ -104,7 +104,7 @@ class SearchConfig:
                              "fuel split; it cannot also be searched.")
         dimensions = 3 + velocity + self.optimise_power + self.optimise_split
         if self.initial_points is None:
-            object.__setattr__(self, "initial_points", dimensions + 1)
+            object.__setattr__(self, "initial_points", 2 * dimensions)
         if (isinstance(self.initial_points, bool)
                 or not isinstance(self.initial_points, int)
                 or not dimensions + 1 <= self.initial_points <= 100):

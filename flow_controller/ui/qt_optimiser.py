@@ -19,7 +19,7 @@ from ..core.campaign_export import new_campaign_path
 from ..core.combustion_prefs import SCOPE_STAGE1
 from ..core.optimisation import MAX_TRIALS, validate_plan
 from ..core.session import DEFAULT_LOG_DIR
-from ..domain.bayesian import SearchConfig, finite
+from ..domain.bayesian import OPTIONAL_VARIABLES, SearchConfig, finite
 from ..domain.convergence import (DEFAULT_CONSECUTIVE, DEFAULT_MIN_IMPROVEMENT_PPM,
                                   MIN_TESTS_PER_VARIABLE)
 from ..domain.gas_properties import O2_CORRECTION_AIR_PERCENT
@@ -529,7 +529,7 @@ class ExperimentDialog(QDialog):
         self._mexa = mexa
         self._stored_area = getattr(request, "inlet_area_mm2", None)
         self.setWindowTitle("New Bayesian experiment")
-        self.resize(theme.scale(600), theme.scale(650))
+        self.resize(theme.scale(980), theme.scale(700))
         outer = QVBoxLayout(self)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -543,33 +543,52 @@ class ExperimentDialog(QDialog):
         layout.addWidget(note(
             "Pilot-off NH3/H2, rich stage 1 and lean overall. Enter a rig-approved search "
             "region; these bounds do not establish flame stability or safe transitions."))
-        form = QFormLayout()
-        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        # Left: the searched variables and their bounds. Right: what stays fixed.
+        columns = QHBoxLayout()
+        columns.setSpacing(theme.scale(28))
+        layout.addSpacing(theme.PAD_SM)
+        layout.addLayout(columns, 1)  # the notes below stay put when a row comes or goes
+        search_column, settings_column = QVBoxLayout(), QVBoxLayout()
+        row_gap = layout.spacing()  # a nested layout would take the column gap instead
+        for column in (search_column, settings_column):
+            column.setSpacing(row_gap)
+            columns.addLayout(column, 1)
         self.entries = {}
         existing_names = getattr(request, "variable_names", ())
-        self._minimum_initial_points = 4 + sum(
-            name in existing_names for name in ("bulk_velocity", "power_kw", "split_rich"))
-        # Ten planned and five minimum completed tests per searched variable; both
-        # follow the checkboxes until edited.
-        self._default_planned = 10 * (self._minimum_initial_points - 1)
-        self._default_min_tests = MIN_TESTS_PER_VARIABLE * (self._minimum_initial_points - 1)
+        variables = 3 + sum(name in existing_names for name in OPTIONAL_VARIABLES)
+        # Defaults per searched variable; each follows the search buttons until edited.
+        self._default_initial = 2 * variables
+        self._default_planned = 10 * variables
+        self._default_min_tests = MIN_TESTS_PER_VARIABLE * variables
         self.planned_tests = None
         self.min_tests = None
         self.min_improvement_ppm = DEFAULT_MIN_IMPROVEMENT_PPM
         self.consecutive = DEFAULT_CONSECUTIVE
+        form = self.settings_form = QFormLayout()
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        form.setVerticalSpacing(row_gap)
+        form.setHorizontalSpacing(theme.PAD_MD)
+        settings_column.addLayout(form)
+        sections = {"power": "Fixed settings", "initial": "Initial design",
+                    "planned": "Plan and stopping"}
         for key, title, value in (
-            ("power", "Nominal/fixed thermal input (kW)", getattr(request, "power_kw", 10)),
-            ("split", "Nominal/fixed stage-1 fuel split (%)", 100 * getattr(request, "split_rich", 1)),
+            ("power", "Thermal input (kW)", getattr(request, "power_kw", 10)),
+            ("split", "Stage-1 fuel split (%)", 100 * getattr(request, "split_rich", 1)),
             ("reference", "Reporting reference O2 (dry vol%)", getattr(request, "reference_o2", 15)),
+            ("window", "Minimum averaging window (s)", getattr(request, "window_seconds", 30)),
             ("initial", "Initial space-filling points",
-             getattr(request, "initial_points", None) or self._minimum_initial_points),
+             getattr(request, "initial_points", None) or self._default_initial),
+            ("pool", "Candidate pool size", getattr(request, "candidate_pool_size", None) or 1024),
             ("planned", "Planned completed tests (blank = no plan)", self._default_planned),
             ("min_tests", "Minimum completed tests before convergence", self._default_min_tests),
             ("min_improvement", "Smallest NO improvement that matters (ppm)", DEFAULT_MIN_IMPROVEMENT_PPM),
             ("consecutive", "Consecutive suggestions meeting the criteria", DEFAULT_CONSECUTIVE),
-            ("pool", "Candidate pool size", getattr(request, "candidate_pool_size", None) or 1024),
-            ("window", "Minimum averaging window (s)", getattr(request, "window_seconds", 30)),
         ):
+            if key in sections:
+                heading = QLabel(sections[key])
+                heading.setObjectName("SectionLabel")
+                heading.setContentsMargins(0, theme.PAD_SM if form.rowCount() else 0, 0, 0)
+                form.addRow(heading)
             entry = QLineEdit(f"{value:g}")
             entry.setAccessibleName(title)
             self.entries[key] = entry
@@ -591,6 +610,11 @@ class ExperimentDialog(QDialog):
                 form.addRow(title, reference_field)
                 self.record_reference_button.setMinimumHeight(
                     self.record_reference_button.sizeHint().height())
+                self.reference_status = note(
+                    "O₂ reference is copied once or entered manually, then fixed for the campaign.")
+                entry.textEdited.connect(lambda _text: self.reference_status.setText(
+                    "Manually entered O₂ reporting reference; fixed for the campaign."))
+                form.addRow(self.reference_status)
             else:
                 form.addRow(title, entry)
         self.entries["planned"].setToolTip(
@@ -608,13 +632,17 @@ class ExperimentDialog(QDialog):
             "Number of consecutive model suggestions that must all meet the criteria before the "
             "campaign is reported as converged. 3 to 5 is recommended. A stopping guide, not proof "
             "of a global minimum.")
-        layout.addLayout(form)
-        self.reference_status = note(
-            "O₂ reference is copied once or entered manually, then fixed for the campaign.")
-        self.entries["reference"].textEdited.connect(lambda _text: self.reference_status.setText(
-            "Manually entered O₂ reporting reference; fixed for the campaign."))
-        layout.addWidget(self.reference_status)
+        settings_column.addStretch(1)
+        heading = QLabel("Search space")
+        heading.setObjectName("SectionLabel")
+        search_column.addWidget(heading)
         grid = QGridLayout()
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(2, 1)
+        grid.setVerticalSpacing(row_gap)
+        grid.setHorizontalSpacing(theme.PAD_SM)
+        search_column.addLayout(grid)
+        search_column.addStretch(1)
         for column, title in enumerate(("Variable", "Lower", "Upper")):
             grid.addWidget(QLabel(title), 0, column)
         self.bounds = []
@@ -631,33 +659,38 @@ class ExperimentDialog(QDialog):
                 grid.addWidget(entry, row, column)
                 pair.append(entry)
             self.bounds.append(pair)
+        # A button per optional variable: on, it is searched and shows its bounds
+        # here; off, it shows its fixed value in the other column.
         self.optional = {}
         existing_bounds = dict(zip(existing_names, getattr(request, "bounds", ())))
-        for row, (key, title, scale) in enumerate((
-                ("bulk_velocity", "Search Stage 1 inlet bulk velocity (m/s)", 1),
-                ("power_kw", "Optimise thermal input (kW)", 1),
-                ("split_rich", "Optimise stage-1 fuel split (%)", 100)), 4):
+        for row, (key, title, scale, tip) in enumerate((
+                ("power_kw", "Search thermal input (kW)", 1,
+                 "Search thermal input between two bounds instead of holding it fixed."),
+                ("split_rich", "Search stage-1 fuel split (%)", 100,
+                 "Search the stage-1 fuel split between two bounds instead of holding it fixed."),
+                ("bulk_velocity", "Search inlet bulk velocity (m/s)", 1,
+                 "Search the Stage 1 inlet bulk velocity. Thermal input is then calculated "
+                 "from it.")), 4):
             enabled = key in existing_names
-            check = QCheckBox(title)
-            check.setChecked(enabled)
-            grid.addWidget(check, row, 0)
+            toggle = QPushButton(title)
+            toggle.setCheckable(True)
+            toggle.setChecked(enabled)
+            toggle.setProperty("density", "compact")
+            toggle.setToolTip(tip)
+            grid.addWidget(toggle, row, 0)
             pair = []
             for column in (1, 2):
                 entry = QLineEdit()
-                entry.setPlaceholderText("Required if selected")
+                entry.setPlaceholderText("Required")
                 entry.setAccessibleName(f"{title} {'lower' if column == 1 else 'upper'}")
                 if enabled:
                     entry.setText(f"{existing_bounds[key][column - 1] * scale:g}")
-                entry.setEnabled(enabled)
-                check.toggled.connect(entry.setEnabled)
                 grid.addWidget(entry, row, column)
                 pair.append(entry)
-            self.optional[key] = (check, pair, scale)
-        for check, _pair, _scale in self.optional.values():
-            check.toggled.connect(self._update_initial_points)
-            check.toggled.connect(self._update_planned_tests)
+            self.optional[key] = (toggle, pair, scale)
         area_title = "Stage 1 inlet area (mm²)"
-        grid.addWidget(QLabel(area_title), 7, 0)
+        self.area_label = QLabel(area_title)
+        grid.addWidget(self.area_label, 7, 0)
         area = self._stored_area if self._stored_area is not None else inlet_area_mm2
         # repr keeps every digit, so a reopened campaign reproduces its area exactly.
         area_entry = QLineEdit("" if area is None else repr(float(area)))
@@ -668,14 +701,16 @@ class ExperimentDialog(QDialog):
             "the Stage 1 inlet geometry declared on the combustion card, then fixed for the campaign.")
         grid.addWidget(area_entry, 7, 1, 1, 2)
         self.entries["inlet_area"] = area_entry
-        self.optional["bulk_velocity"][0].toggled.connect(self._throughput_options)
-        self._throughput_options()
-        layout.addLayout(grid)
+        for toggle, _pair, _scale in self.optional.values():
+            toggle.toggled.connect(self._sync_search)
+            toggle.toggled.connect(self._update_initial_points)
+            toggle.toggled.connect(self._update_planned_tests)
+        self._sync_search()
         layout.addWidget(note(
             "The first three variables are always searched. Bulk velocity is the cold-flow "
             "velocity of Stage 1 fuel plus Stage 1 air through the inlet area at standard "
             "conditions; when it is searched, thermal input is calculated from it and is not "
-            "an independent setting. Select power or fuel split only when "
+            "an independent setting. Search thermal input or fuel split only when "
             "they can be measured reliably and every value inside the bounds is approved."))
         layout.addWidget(note(
             f"Objective: dry NO × ({O2_CORRECTION_AIR_PERCENT:g} − reference O2) / "
@@ -693,22 +728,36 @@ class ExperimentDialog(QDialog):
         outer.addWidget(buttons)
         self.config = None
 
-    def _throughput_options(self, *_args):
-        """Bulk velocity and thermal input describe the same thing; search one."""
+    def _sync_search(self, *_args):
+        """Show bounds for a searched variable, and its fixed value otherwise."""
         velocity = self.optional["bulk_velocity"][0].isChecked()
-        power_check = self.optional["power_kw"][0]
+        power_toggle = self.optional["power_kw"][0]
+        # Bulk velocity and thermal input describe the same thing; search one.
         if velocity:
-            power_check.setChecked(False)
-        power_check.setEnabled(not velocity)
-        self.entries["power"].setEnabled(not velocity)
+            power_toggle.setChecked(False)
+        power_toggle.setEnabled(not velocity)
+        for toggle, pair, _scale in self.optional.values():
+            searched = toggle.isChecked()
+            for entry in pair:
+                entry.setVisible(searched)
+            toggle.setProperty("variant", "chosen" if searched else "")
+            toggle.style().unpolish(toggle)
+            toggle.style().polish(toggle)
+        fixed = {"power": not velocity and not power_toggle.isChecked(),
+                 "split": not self.optional["split_rich"][0].isChecked()}
+        for key, shown in fixed.items():
+            self.entries[key].setEnabled(shown)
+            self.settings_form.setRowVisible(self.entries[key], shown)
+        self.area_label.setVisible(velocity)
+        self.entries["inlet_area"].setVisible(velocity)
         self.entries["inlet_area"].setEnabled(velocity)
 
     def _update_initial_points(self):
-        minimum = 4 + sum(check.isChecked() for check, _pair, _scale in self.optional.values())
+        default = 2 * (3 + sum(check.isChecked() for check, _pair, _scale in self.optional.values()))
         entry = self.entries["initial"]
-        if entry.text().strip() == str(self._minimum_initial_points):
-            entry.setText(str(minimum))
-        self._minimum_initial_points = minimum
+        if entry.text().strip() == str(self._default_initial):
+            entry.setText(str(default))
+        self._default_initial = default
 
     def _update_planned_tests(self):
         variables = 3 + sum(check.isChecked() for check, _pair, _scale in self.optional.values())
@@ -732,14 +781,22 @@ class ExperimentDialog(QDialog):
             pool = finite(self.entries["pool"].text(), "Candidate pool size")
             if not pool.is_integer():
                 raise ValueError("Candidate pool size must be a whole number.")
-            selected = {name: check.isChecked()
-                        for name, (check, _pair, _scale) in self.optional.items()}
-            for name, (_check, pair, scale) in self.optional.items():
+            selected = {name: toggle.isChecked()
+                        for name, (toggle, _pair, _scale) in self.optional.items()}
+            searched = {}
+            for name in OPTIONAL_VARIABLES:  # the order SearchConfig takes the bounds in
+                _toggle, pair, scale = self.optional[name]
                 if selected[name]:
-                    bounds.append([finite(entry.text(), "Bound") / scale for entry in pair])
+                    searched[name] = [finite(entry.text(), "Bound") / scale for entry in pair]
+                    bounds.append(searched[name])
+            # A searched variable has no fixed value to enter. SearchConfig still wants
+            # one inside the bounds, so it gets their middle; nothing reads it.
+            power = (sum(searched["power_kw"]) / 2 if selected["power_kw"]
+                     else self.entries["power"].text())
+            split = (sum(searched["split_rich"]) / 2 if selected["split_rich"]
+                     else finite(self.entries["split"].text(), "Fuel split") / 100)
             self.config = SearchConfig(
-                power_kw=self.entries["power"].text(), bounds=bounds,
-                split_rich=finite(self.entries["split"].text(), "Fuel split") / 100,
+                power_kw=power, bounds=bounds, split_rich=split,
                 reference_o2=self.entries["reference"].text(),
                 initial_points=int(initial), window_seconds=self.entries["window"].text(),
                 optimise_power=selected["power_kw"], optimise_split=selected["split_rich"],
@@ -1142,11 +1199,10 @@ class OptimiserPane(QWidget):
         self.tdms_source_label.setObjectName("")
         self.tdms_source_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.tdms_source_label)
-        self.labview_status = note("Arm locally, then use LabVIEW's existing log/stop controls.")
+        self.labview_status = note("Arm LabVIEW, then use LabVIEW's existing log/stop controls.")
         self.labview_status.setObjectName("")
         layout.addWidget(self.labview_status)
         line = QHBoxLayout()
-        self.arm_button = self._button("Arm LabVIEW trigger", self._arm_labview, line, compact=True)
         self.disarm_button = self._button("Disarm", lambda: self.controller.disarm_labview(), line, compact=True)
         self.disarm_button.setToolTip("Disable new LabVIEW start triggers. An active measurement continues; use Discard window to cancel it.")
         self.tdms_source_button = self._button("TDMS source…", self._configure_tdms, line, compact=True)
@@ -1204,6 +1260,13 @@ class OptimiserPane(QWidget):
         self.settled.setToolTip("The burner and all flows are settled, with the pilot and every line "
                                 "outside this test at zero; the analyser is settled or a calibrated "
                                 "delay is available.")
+        self.labview = QCheckBox("LabVIEW trigger")
+        self.labview.setToolTip(
+            "Ticked: the button arms this test, and LabVIEW's log and stop commands start and end "
+            "its window, so the pressure recording covers the same interval. Unticked: the button "
+            "starts a window by hand, with no pressure recording.")
+        self.labview.setChecked(bool(getattr(self.controller, "labview_mode", True)))
+        self.labview.toggled.connect(self._labview_toggled)
         self.live = QCheckBox("Live MEXA capture")
         self.live.setToolTip(
             "Capture NO/O2 automatically from the MEXA network link. Connect in the NO Analyser tab "
@@ -1219,7 +1282,7 @@ class OptimiserPane(QWidget):
         self.photo.setChecked(bool(getattr(self.controller, "photo_mode", False)))
         self.photo.setEnabled(bool(getattr(self.controller, "photo_available", False)))
         self.photo.toggled.connect(lambda checked: setattr(self.controller, "photo_mode", checked))
-        for check in (self.settled, self.live, self.photo):
+        for check in (self.settled, self.labview, self.live, self.photo):
             checks.addWidget(check)
         checks.addStretch(1)
         box.addLayout(checks)
@@ -1241,7 +1304,8 @@ class OptimiserPane(QWidget):
         self.load_button.setToolTip(
             "Fill the controller fields on the Operation page with this test's flows. Does not send "
             "commands: review the fields there, then apply through the existing controls.")
-        self.start_button = self._button("Start window", self._start, actions, compact=True)
+        # Arms the LabVIEW trigger or starts a window by hand: see ``_start``.
+        self.start_button = self._button("Arm LabVIEW", self._start, actions, compact=True)
         self.ask_button = self._button("Suggest next test", self.controller.ask, actions, compact=True)
         box.addLayout(actions)
         box.addWidget(note("Suggestions fill the target fields only. No flow command is sent."))
@@ -2035,7 +2099,15 @@ class OptimiserPane(QWidget):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def _start(self):
-        self.controller.start_window(self.settled.isChecked(), live=self.live.isChecked())
+        """Begin the measurement the way the LabVIEW trigger box says."""
+        if self.labview.isChecked():
+            self._arm_labview()
+        else:
+            self.controller.start_window(self.settled.isChecked(), live=self.live.isChecked())
+
+    def _labview_toggled(self, checked):
+        self.controller.labview_mode = bool(checked)
+        self.refresh()
 
     def _arm_labview(self):
         self.controller.arm_labview(settled=self.settled.isChecked(), live=self.live.isChecked())
@@ -2159,13 +2231,18 @@ class OptimiserPane(QWidget):
         self.load_button.setEnabled(bool(pending and not busy and not capturing and not window and not armed))
         self.start_button.setEnabled(bool(pending and not busy and not capturing and not window
                                           and not armed))
+        by_labview = self.labview.isChecked()
+        self.labview.setEnabled(not capturing and not window and not armed)
+        self.start_button.setText("Arm LabVIEW" if by_labview else "Start window")
         self.start_button.setToolTip(
-            "Start a manual NO measurement window. To record this test's pressure as well, use "
-            "Arm LabVIEW trigger so the TDMS interval is recorded.")
+            "Arm this test for LabVIEW: its log command starts the measurement window and its "
+            "stop command ends it, so the TDMS recording covers the same interval. Untick "
+            "LabVIEW trigger to start a window by hand." if by_labview else
+            "Start a manual NO measurement window now, with no pressure recording. Tick "
+            "LabVIEW trigger to have LabVIEW's log and stop commands run the window.")
         self.finish_button.setEnabled(c.capture is not None and not trigger_capture_active)
         self.cancel_button.setEnabled(capturing)
         self.save_button.setEnabled(bool(window and not capturing and not busy))
-        self.arm_button.setEnabled(bool(pending and not busy and not capturing and not window and not armed))
         self.disarm_button.setEnabled(armed)
         self.pressure_import_button.setEnabled(bool(window and labview_capture and not pressure
                                                   and not busy and not capturing))
@@ -2245,7 +2322,10 @@ class OptimiserPane(QWidget):
             self.labview_status.setText(
                 "Armed for LabVIEW's existing log/stop controls. Keep this condition steady through "
                 "the extra NO collection after stop." if armed else
-                "Arm locally, then use LabVIEW's existing log/stop controls. No LabVIEW changes are needed.")
+                "Arm LabVIEW, then use LabVIEW's existing log/stop controls. No LabVIEW changes "
+                "are needed." if by_labview else
+                "LabVIEW trigger is off: windows are started by hand, and LabVIEW's log and stop "
+                "commands only start and stop the flow log.")
         if pending:
             try:
                 request = c.labview_request()

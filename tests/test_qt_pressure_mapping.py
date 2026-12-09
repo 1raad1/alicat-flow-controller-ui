@@ -157,7 +157,11 @@ class QtPressureMappingTests(unittest.TestCase):
         pane = self.pane()
         self.assertFalse(pane.pressure_import_button.isEnabled())
         self.assertTrue(pane.start_button.isEnabled())
-        self.assertIn("Arm LabVIEW trigger", pane.start_button.toolTip())
+        # LabVIEW runs the window unless the box is unticked.
+        self.assertTrue(pane.labview.isChecked())
+        self.assertEqual(pane.start_button.text(), "Arm LabVIEW")
+        self.assertIn("TDMS recording", pane.start_button.toolTip())
+        self.assertFalse(hasattr(pane, "arm_button"))
         self.window()
         pane.refresh()
         self.assertTrue(pane.save_button.isEnabled())
@@ -166,7 +170,8 @@ class QtPressureMappingTests(unittest.TestCase):
         self.controller.experiment.pending["window"]["labview_capture"] = {"start": "fixture"}
         pane.refresh()
         self.assertTrue(pane.pressure_import_button.isEnabled())
-        self.assertFalse(pane.arm_button.isEnabled())
+        self.assertFalse(pane.start_button.isEnabled())
+        self.assertFalse(pane.labview.isEnabled())
         self.controller.experiment.pending["pressure"] = {
             "rms_pa": 12.5, "dominant_frequency_hz": 210,
             "dominant_amplitude_pa": 10}
@@ -235,9 +240,23 @@ class QtPressureMappingTests(unittest.TestCase):
         self.assertFalse(hasattr(pane, "pilot"))
         pane.settled.setChecked(True)
         pane.live.setChecked(False)
-        with patch.object(self.controller, "arm_labview", create=True) as arm:
-            pane._arm_labview()
+        with patch.object(self.controller, "arm_labview", create=True) as arm, \
+                patch.object(self.controller, "start_window", create=True) as start:
+            pane.start_button.click()
             arm.assert_called_once_with(settled=True, live=False)
+            start.assert_not_called()
+            # Unticked, the same button starts a window by hand.
+            pane.labview.setChecked(False)
+            self.assertFalse(self.controller.labview_mode)
+            self.assertEqual(pane.start_button.text(), "Start window")
+            self.assertIn("by hand", pane.labview_status.text())
+            pane.start_button.click()
+            start.assert_called_once_with(True, live=False)
+            arm.assert_called_once()
+        # The choice outlives the page, which a change of mode rebuilds.
+        again = self.pane()
+        self.assertFalse(again.labview.isChecked())
+        self.assertEqual(again.start_button.text(), "Start window")
         with patch("flow_controller.ui.qt_optimiser.QFileDialog.getOpenFileName",
                    return_value=("pressure.tdms", "")), \
                 patch.object(self.controller, "choose_tdms_file", create=True) as importer:
@@ -254,7 +273,7 @@ class QtPressureMappingTests(unittest.TestCase):
             self.assertTrue(pane.labview_ids.textInteractionFlags()
                             & Qt.TextInteractionFlag.TextSelectableByMouse)
             self.assertFalse(pane.start_button.isEnabled())
-            self.assertFalse(pane.arm_button.isEnabled())
+            self.assertFalse(pane.labview.isEnabled())
             self.assertTrue(pane.disarm_button.isEnabled())
 
     def test_observed_scatter_and_background_slice_render(self):

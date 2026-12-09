@@ -614,7 +614,7 @@ class OperationTab(QWidget):
         udp = self.session._udp
         self._udp_listening = bool(udp.listening)
         initial_host = udp.host if udp.listening else '127.0.0.1'
-        initial_port = udp.port if udp.listening else 61557
+        initial_port = udp.port if udp.listening else 5056
         grid, entries = field_grid([('LabVIEW UDP host', initial_host),
                                     ('LabVIEW UDP port', initial_port)],
                                    columns=1, width=96)
@@ -671,7 +671,7 @@ class OperationTab(QWidget):
             self.session.stop_udp()
         else:
             self.session.start_udp(self.udp_host.text().strip() or '127.0.0.1',
-                                   int(_number(self.udp_port, 61557)))
+                                   int(_number(self.udp_port, 5056)))
 
     # -- auto-calculate --------------------------------------------------- #
     def _card_autocalc(self):

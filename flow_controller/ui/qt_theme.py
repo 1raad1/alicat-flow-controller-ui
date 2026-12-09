@@ -132,25 +132,25 @@ def font_pt(size):
 
 
 #: The alpha of the tint the window lays over Windows' blur, at the two ends
-#: of the blur-strength slider.  Where the blur is the accent the window
+#: of the Tint slider.  Where the blur is the accent the window
 #: always lays a tint; over the system backdrop, which is tinted already, the
 #: slider starts from none.
 FROST_ALPHA_RANGE = {'accent': (128, 250), 'backdrop': (0, 235)}
 
 
 def _blur_setting(value):
-    """A saved blur strength as a number from 0 to 100, or ``None``."""
+    """A saved tint strength as a number from 0 to 100, or ``None``."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return max(0.0, min(100.0, float(value)))
 
 
 def frost_alpha(glass, method, strength=None):
-    """The alpha of the window's own tint, for a blur strength.
+    """The alpha of the window's own tint, for a strength of the slider.
 
-    Windows fixes how wide its blur is, so strength is given by the tint laid
-    over the blur: the more of it, the less of what is behind the window
-    comes through.  With no strength chosen the alpha is the configured one.
+    Windows fixes how wide its blur is, so the slider sets the tint laid
+    over the blur instead: the more of it, the less of what is behind the
+    window comes through.  With no strength chosen the alpha is the configured one.
     """
     if method not in FROST_ALPHA_RANGE:
         return 0
@@ -180,7 +180,7 @@ def frost_tint(glass, method, strength=None):
 
 
 def set_blur(strength):
-    """Change the blur strength in place.
+    """Change the tint strength in place.
 
     Only the window's tint depends on it, and that is read each time the
     window is painted, so nothing has to be rebuilt: the caller repaints.
@@ -295,7 +295,7 @@ def apply(config=None):
         FROSTED=frosted, OPAQUE=opaque,
         BLUR=blur_strength(glass, method, palette.get('blur')),
         # The window's own tint: all the tint there is where the blur comes
-        # with none, and the chosen blur strength everywhere.
+        # with none, and the chosen tint strength everywhere.
         FROST_TINT=(frost_tint(glass, method, palette.get('blur'))
                     if frosted else None),
         GLASS_TINT=(tint(glass['tint'], glass['tint_alpha'])

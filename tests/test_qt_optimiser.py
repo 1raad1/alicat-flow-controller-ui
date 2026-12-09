@@ -99,16 +99,43 @@ class QtOptimiserTests(unittest.TestCase):
         initial = dialog.entries["initial"]
         power = dialog.optional["power_kw"][0]
         split = dialog.optional["split_rich"][0]
-        self.assertEqual(initial.text(), "4")
+        self.assertEqual(initial.text(), "6")
         for check, enabled, expected in (
-                (power, True, "5"), (split, True, "6"),
-                (power, False, "5"), (split, False, "4")):
+                (power, True, "8"), (split, True, "10"),
+                (power, False, "8"), (split, False, "6")):
             check.setChecked(enabled)
             self.assertEqual(initial.text(), expected)
         initial.setText("16")
         for check, enabled in ((split, True), (power, True), (split, False), (power, False)):
             check.setChecked(enabled)
             self.assertEqual(initial.text(), "16")
+
+    def test_search_buttons_swap_the_fixed_value_for_bounds(self):
+        dialog = ExperimentDialog(inlet_area_mm2=1963.5)
+        self.addCleanup(dialog.close)
+        form = dialog.settings_form
+        for key, fixed in (("power_kw", "power"), ("split_rich", "split")):
+            toggle, pair, _scale = dialog.optional[key]
+            for searched in (False, True, False):
+                with self.subTest(variable=key, searched=searched):
+                    self.assertEqual(toggle.isChecked(), searched)
+                    self.assertEqual(form.isRowVisible(dialog.entries[fixed]), not searched)
+                    self.assertEqual([entry.isHidden() for entry in pair], [not searched] * 2)
+                    self.assertEqual(toggle.property("variant"), "chosen" if searched else "")
+                toggle.click()
+            toggle.click()
+        velocity, pair, _scale = dialog.optional["bulk_velocity"]
+        area = dialog.entries["inlet_area"]
+        self.assertTrue(area.isHidden() and dialog.area_label.isHidden())
+        velocity.click()
+        self.assertFalse(area.isHidden() or dialog.area_label.isHidden())
+        self.assertEqual([entry.isHidden() for entry in pair], [False, False])
+        # Thermal input is calculated from the velocity, so it is neither fixed nor searched.
+        self.assertFalse(form.isRowVisible(dialog.entries["power"]))
+        self.assertFalse(dialog.optional["power_kw"][0].isEnabled())
+        velocity.click()
+        self.assertTrue(area.isHidden())
+        self.assertTrue(form.isRowVisible(dialog.entries["power"]))
 
     def test_config_seeded_dialog_preserves_initial_points_and_optional_dimensions(self):
         for count in (6, 16):
@@ -136,13 +163,14 @@ class QtOptimiserTests(unittest.TestCase):
             entry.setText(str(value))
         for entry, value in zip(split_pair, (75, 100)):
             entry.setText(str(value))
-        self.assertEqual(dialog.entries["initial"].text(), "6")
+        self.assertEqual(dialog.entries["initial"].text(), "10")
         dialog.entries["pool"].setText("2048")
-        dialog.entries["split"].setText("90")
         dialog.approved.setChecked(True)
         dialog.accept()
         self.assertEqual(dialog.config.dimensions, 5)
-        self.assertEqual(dialog.config.initial_points, 6)
+        # A searched variable has no fixed value: the file gets the middle of its bounds.
+        self.assertEqual((dialog.config.power_kw, dialog.config.split_rich), (10.0, .875))
+        self.assertEqual(dialog.config.initial_points, 10)
         self.assertEqual(dialog.config.variable_names[-2:], ("power_kw", "split_rich"))
         self.assertEqual(dialog.config.bounds[-2:], ((8.0, 12.0), (.75, 1.0)))
         self.assertEqual(dialog.config.candidate_pool_size, 2048)
@@ -180,6 +208,7 @@ class QtOptimiserTests(unittest.TestCase):
         self.addCleanup(pane.close)
         self.assertFalse(hasattr(pane, "pilot"))
         self.assertNotIn("Pilot off", [box.text() for box in pane.findChildren(QCheckBox)])
+        pane.labview.setChecked(False)  # a window started by hand
         with self.assertRaisesRegex(ValueError, "Confirm"):
             pane._start()
         self.assertIsNone(self.controller.capture)

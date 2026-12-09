@@ -316,7 +316,7 @@ class ShellTests(unittest.TestCase):
             self.assertEqual(backdrop.call_args.args, (window, True, True))
             self.assertEqual(json.loads(saved.read_text()), {'opaque': False})
 
-    def test_the_blur_strength_is_a_slider_in_the_menu(self):
+    def test_the_tint_is_a_slider_in_the_menu(self):
         window = self.window
         saved = self.folder / 'ui_theme.json'
         glass = qt_config.defaults()['glass']
@@ -331,6 +331,11 @@ class ShellTests(unittest.TestCase):
             low, high = theme.FROST_ALPHA_RANGE['accent']
             menu = window.appearance_menu()
             slider = menu.blur_slider
+            # Named for what it sets: Windows fixes the width of the blur.
+            self.assertEqual(slider.accessibleName(), 'Tint')
+            self.assertEqual(
+                [text.text() for text
+                 in slider.parentWidget().findChildren(QLabel)], ['Tint'])
             # It starts where the configured look is.
             self.assertEqual(theme.FROST_TINT[3], glass['frost_alpha'])
             self.assertEqual(slider.value(), theme.BLUR)

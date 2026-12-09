@@ -151,6 +151,9 @@ class OptimiserController(QObject):
         self._response_run_id = None
         self._clock = clock
         self.live_mode = False
+        # Whether the page's start button arms the LabVIEW trigger (the usual
+        # test, with a pressure recording) or starts a window by hand.
+        self.labview_mode = True
         self.draft = {}
         self.last_message = "Bayesian suggestions never send commands; the response test requires confirmation."
         self.response = AnalyserResponseController(session, self, self)
