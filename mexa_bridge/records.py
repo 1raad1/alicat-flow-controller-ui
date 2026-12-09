@@ -125,6 +125,16 @@ def make_packet(cycle, source_id, seq, *, simulated, validated, dry, cycle_s):
                                 basis="dry_uncorrected" if dry else "unknown"))
 
 
+def csv_row(record):
+    """A received record as the cells of :data:`CSV_FIELDS`, keyed by name."""
+    row = {key: record.get(key) for key in CSV_FIELDS}
+    row.update({f"raw_{name}": record["raw"].get(name, "") for name in ("status", "subsystem", "channels")})
+    row["pef_error"] = csv_text(record.get("pef_error", ""))
+    for key in ("alarms", "warnings"):
+        row[key] = csv_text("; ".join(record[key]))
+    return row
+
+
 class AuditLog:
     """Exclusive new files; each raw record is flushed before it is published."""
 
@@ -146,13 +156,7 @@ class AuditLog:
         record = dict(packet, received_at=received_at)
         self.raw.write(json.dumps(record, allow_nan=False, separators=(",", ":")) + "\n")
         self.raw.flush()
-        row = dict(record)
-        row.update({f"raw_{name}": record["raw"].get(name, "") for name in ("status", "subsystem", "channels")})
-        row["pef_error"] = csv_text(record.get("pef_error", ""))
-        for key in ("alarms", "warnings"):
-            row[key] = "; ".join(record[key])
-            row[key] = csv_text(row[key])
-        self.writer.writerow(row)
+        self.writer.writerow(csv_row(record))
         self.csv.flush()
 
     def close(self):

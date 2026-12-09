@@ -526,6 +526,9 @@ class PlanControllerTests(unittest.TestCase):
                 patch("flow_controller.ui.qt_optimiser.QFileDialog.getSaveFileName",
                       return_value=(str(path), "")):
             pane._new()
+        # The campaign is created in a folder of its own, named after it.
+        path = path.parent / "new" / path.name
+        self.assertTrue((path.parent / "initial tests").is_dir())
         self.assertEqual(Experiment.load(path).plan, {
             "planned_tests": 24, "min_tests": 12, "min_improvement_ppm": 2.5,
             "consecutive": 4, "extensions": []})

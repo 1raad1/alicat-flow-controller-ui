@@ -6,8 +6,8 @@ from datetime import datetime
 
 import numpy as np
 
-from PySide6.QtCore import Qt, QPoint, QPointF, QThread, QTimer, Signal, QRectF
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtCore import Qt, QPoint, QPointF, QThread, QTimer, Signal, QRectF, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
     QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 import pyqtgraph as pg
 
+from ..core.campaign_export import new_campaign_path
 from ..core.combustion_prefs import SCOPE_STAGE1
 from ..core.optimisation import MAX_TRIALS, validate_plan
 from ..core.session import DEFAULT_LOG_DIR
@@ -23,6 +24,7 @@ from ..domain.convergence import (DEFAULT_CONSECUTIVE, DEFAULT_MIN_IMPROVEMENT_P
                                   MIN_TESTS_PER_VARIABLE)
 from ..domain.gas_properties import O2_CORRECTION_AIR_PERCENT
 from ..domain.roles import ROLE_LABELS
+from . import qt_motion as motion
 from . import qt_theme as theme
 from .qt_widgets import divider, label, paint_glass
 
@@ -123,6 +125,7 @@ class TdmsSourceDialog(QDialog):
 
     def __init__(self, source=None, parent=None, *, dual=None):
         super().__init__(parent)
+        motion.fade_in(self)
         self.setWindowTitle("TDMS pressure source")
         self.resize(theme.scale(920), theme.scale(760))
         self.source = None
@@ -521,6 +524,7 @@ def point_text(config, point):
 class ExperimentDialog(QDialog):
     def __init__(self, request=None, parent=None, *, mexa=None, inlet_area_mm2=None):
         super().__init__(parent)
+        motion.fade_in(self)
         self._mexa = mexa
         self._stored_area = getattr(request, "inlet_area_mm2", None)
         self.setWindowTitle("New Bayesian experiment")
@@ -1020,6 +1024,15 @@ class OptimiserPane(QWidget):
             "Copy the completed tests of earlier campaign files into this campaign as training "
             "data. Tests outside this campaign's limits or recorded with different fixed "
             "settings are skipped. Sends no commands.")
+        self.initial_tests_button = self._button(
+            "Import initial tests", self._import_initial_tests, row, compact=True)
+        self.initial_tests_button.setToolTip(
+            "Import every test folder copied into this campaign's 'initial tests' folder, with the "
+            "same checks as Import earlier tests. Sends no commands.")
+        self.folder_button = self._button("Open folder", self._open_folder, row, compact=True)
+        self.folder_button.setToolTip(
+            "Open the campaign folder: one folder per test with raw.csv, processed.csv, "
+            "flow_log.csv and test.json, and the 'initial tests' folder.")
         return header
 
     # -- the lane: what the campaign is, then every test in order -------- #
@@ -1115,6 +1128,10 @@ class OptimiserPane(QWidget):
         self.pressure_label.setObjectName("")
         self.pressure_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.pressure_label)
+        self.photo_label = note("")
+        self.photo_label.setObjectName("")
+        self.photo_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(self.photo_label)
         self.labview_ids = note("")
         self.labview_ids.setObjectName("")
         self.labview_ids.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -1182,20 +1199,26 @@ class OptimiserPane(QWidget):
         box.addWidget(self.candidate)
         checks = QHBoxLayout()
         checks.setSpacing(theme.scale(18))
-        self.pilot = QCheckBox("Pilot off")
-        self.pilot.setToolTip("The pilot is off throughout this measurement. Switch it off using your "
-                              "established procedure.")
         self.settled = QCheckBox("Flows settled")
-        self.settled.setToolTip("Burner and flows are settled; the analyser is settled or a calibrated "
+        self.settled.setToolTip("The burner and all flows are settled, with the pilot and every line "
+                                "outside this test at zero; the analyser is settled or a calibrated "
                                 "delay is available.")
         self.live = QCheckBox("Live MEXA capture")
         self.live.setToolTip(
-            "Capture NO/O2 automatically from the MEXA network link. Connect in the MEXA analyser tab "
+            "Capture NO/O2 automatically from the MEXA network link. Connect in the NO Analyser tab "
             "with receiver logging enabled. Live capture requires validated, uncorrected dry readings, "
             "with no gaps or alarms. Simulation is excluded.")
         self.live.setChecked(self.controller.live_mode)
         self.live.toggled.connect(lambda checked: setattr(self.controller, "live_mode", checked))
-        for check in (self.pilot, self.settled, self.live):
+        self.photo = QCheckBox("Burner photo")
+        self.photo.setToolTip(
+            "Take one burner photo as each measurement window starts, and keep it with the test. "
+            "Connect and select a camera on the Camera tab first. A photo that cannot be taken "
+            "is reported and skipped; it never stops the window.")
+        self.photo.setChecked(bool(getattr(self.controller, "photo_mode", False)))
+        self.photo.setEnabled(bool(getattr(self.controller, "photo_available", False)))
+        self.photo.toggled.connect(lambda checked: setattr(self.controller, "photo_mode", checked))
+        for check in (self.settled, self.live, self.photo):
             checks.addWidget(check)
         checks.addStretch(1)
         box.addLayout(checks)
@@ -1284,6 +1307,13 @@ class OptimiserPane(QWidget):
             text = ""
         if text:
             body.addWidget(label("Pressure RMS  ·  " + text, color=theme.TEXT_MUTED, size=9))
+        photo = trial.get("photo")
+        if photo:
+            taken = label("Burner photo  ·  " + Path(photo["path"]).name,
+                          color=theme.TEXT_MUTED, size=9)
+            taken.setToolTip(photo["path"])
+            taken.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            body.addWidget(taken)
         body.addWidget(divider())
         if completed:
             line = QHBoxLayout()
@@ -1950,8 +1980,8 @@ class OptimiserPane(QWidget):
             self, "Create experiment", str(DEFAULT_LOG_DIR / "experiments" / ("ammonia-no" + SUFFIX)),
             "Bayesian experiment (*.fcbo.json)")
         if path:
-            if not path.lower().endswith(SUFFIX):
-                path += SUFFIX
+            # The campaign is a folder of its own: the file, then one folder per test.
+            path = new_campaign_path(path)
             self.controller.create(path, dialog.config, planned_tests=dialog.planned_tests,
                                    min_tests=dialog.min_tests,
                                    min_improvement_ppm=dialog.min_improvement_ppm,
@@ -1973,12 +2003,21 @@ class OptimiserPane(QWidget):
         if paths:
             self.controller.import_trials(paths)
 
+    def _import_initial_tests(self):
+        self.controller.import_initial_tests()
+
+    def _open_folder(self):
+        experiment = self.controller.experiment
+        if experiment is not None:
+            folder = experiment.folder
+            folder.mkdir(parents=True, exist_ok=True)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
     def _start(self):
-        self.controller.start_window(self.pilot.isChecked(), self.settled.isChecked(), live=self.live.isChecked())
+        self.controller.start_window(self.settled.isChecked(), live=self.live.isChecked())
 
     def _arm_labview(self):
-        self.controller.arm_labview(pilot_off=self.pilot.isChecked(),
-                                   settled=self.settled.isChecked(), live=self.live.isChecked())
+        self.controller.arm_labview(settled=self.settled.isChecked(), live=self.live.isChecked())
 
     def _configure_tdms(self):
         dialog = TdmsSourceDialog(getattr(self.controller, "tdms_source", None), self)
@@ -2048,7 +2087,7 @@ class OptimiserPane(QWidget):
             self._trial_id = trial_id
             for key, entry in self.inputs.items():
                 entry.setText(str(c.draft.get(key, "")))
-            for box in (self.pilot, self.settled, self.basis):
+            for box in (self.settled, self.basis):
                 box.setChecked(False)
         response_active = c.response.active
         busy = c.busy or response_active
@@ -2062,12 +2101,13 @@ class OptimiserPane(QWidget):
         pressure = pending.get("pressure") if pending else None
         mexa = (window or {}).get("mexa")
         self.live.setEnabled(bool(pending and not capturing and not window and not busy and not armed))
-        self.pilot.setEnabled(not capturing and not window and not armed)
         self.settled.setEnabled(not capturing and not window and not armed)
         self.new_button.setEnabled(not busy and not capturing)
         self.open_button.setEnabled(not busy and not capturing)
         self.import_trials_button.setEnabled(bool(
             experiment and not pending and not busy and not capturing and not armed))
+        self.initial_tests_button.setEnabled(self.import_trials_button.isEnabled())
+        self.folder_button.setEnabled(bool(experiment))
         plan_reached = bool(experiment and experiment.plan_reached)
         self.ask_button.setEnabled(bool(experiment and not pending and not busy and not plan_reached))
         self.ask_button.setToolTip(
@@ -2138,6 +2178,17 @@ class OptimiserPane(QWidget):
                 "No pressure summary attached. Pressure is optional and does not affect the search.")
         if getattr(c, "pressure_worker", None) is not None:
             self.pressure_label.setText("Processing pressure data in the background…")
+        photo = pending.get("photo") if pending else None
+        photo_mode = bool(getattr(c, "photo_mode", False))
+        self.photo_label.setText(
+            f"Burner photo: {photo['path']}" if photo else
+            "Burner photo: not received yet." if photo_mode and (capturing or window) else
+            "Burner photo: taken when the window starts." if photo_mode else "")
+        self.photo_label.setVisible(bool(photo or photo_mode))
+        if self.photo.isChecked() != photo_mode:
+            self.photo.blockSignals(True)
+            self.photo.setChecked(photo_mode)
+            self.photo.blockSignals(False)
         source = getattr(c, "tdms_source", None)
         source_transducers = _dual_transducers(source)
         if source_transducers:

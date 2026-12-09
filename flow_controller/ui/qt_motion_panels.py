@@ -10,6 +10,7 @@ from PySide6.QtCore import QEasingCurve, QRect, QSize, Qt, QVariantAnimation, Si
 from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import QSplitter, QSplitterHandle, QWidget
 
+from . import qt_motion
 from . import qt_theme
 
 
@@ -329,7 +330,8 @@ class MotionSplitter(QSplitter):
         self._stop_animation()
         start = self._current_sizes()
         target = self._bounded_sizes(target)
-        if not animate or start == target or not self.isVisible():
+        if (not animate or start == target or not self.isVisible()
+                or not qt_motion.enabled()):
             self._settle_sizes(target)
             return
         for index in (0, 1):

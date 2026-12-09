@@ -12,6 +12,8 @@ import time
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
 from .analyser_response_controller import AnalyserResponseController
+from .campaign_export import (PHASE_DELAY, PHASE_WINDOW, WindowRecorder, initial_test_folders,
+                              initial_tests_folder)
 from .optimisation import Experiment, MeasurementWindow, FLOW_ABS_TOL, FLOW_REL_TOL, atomic_save
 from ..domain.bayesian import finite, suggest
 from ..domain.convergence import DEFAULT_CONSECUTIVE, DEFAULT_MIN_IMPROVEMENT_PPM
@@ -105,6 +107,7 @@ class OptimiserController(QObject):
         self.capture = None
         self.mexa_capture = None
         self.settle_wait = None
+        self._recorder = None
         self._capture_delay = 0.0
         self._response_run_id = None
         self._clock = clock
@@ -129,6 +132,70 @@ class OptimiserController(QObject):
                        session.zero_started):
             signal.connect(self._configuration_changed)
 
+    # -- a burner photo with each window --------------------------------
+    @property
+    def photo_available(self):
+        """Whether this session has a camera to ask."""
+        return getattr(self.session, "recording_photo", None) is not None
+
+    @property
+    def photo_mode(self):
+        """Take a burner photo as each measurement window starts."""
+        photos = getattr(self.session, "recording_photo", None)
+        return bool(photos is not None and photos.window_enabled)
+
+    @photo_mode.setter
+    def photo_mode(self, enabled):
+        photos = getattr(self.session, "recording_photo", None)
+        if photos is not None:
+            photos.set_window_enabled(enabled)
+            self.changed.emit()
+
+    def _request_photo(self):
+        """Ask for the photo of the window that is starting.
+
+        Returns a sentence for the operator.  The photo is an extra: whether
+        it is taken, skipped or fails, the window carries on.
+        """
+        if not self.photo_mode:
+            return ""
+        number = self.experiment.pending["number"]
+        capture_id = self.experiment.ensure_capture_id()
+        requested = datetime.now().astimezone(timezone.utc).isoformat()
+        reason = self.session.recording_photo.request_window(
+            f"test {number}",
+            lambda path: self._photo_saved(capture_id, number, requested, path),
+            lambda message: self._photo_failed(number, message))
+        if reason:
+            self.session._log(f"Burner photo skipped for test {number}: {reason}. "
+                              "The measurement window continues.")
+            return f" Burner photo skipped: {reason}."
+        self.session._log(f"Burner photo requested for test {number}.")
+        return " Burner photo requested."
+
+    def _photo_saved(self, capture_id, number, requested, path):
+        experiment = self.experiment
+        try:
+            attached = bool(experiment is not None
+                            and experiment.attach_photo(capture_id, path, requested))
+        except (ValueError, OSError) as exc:
+            self.session._log(f"Burner photo for test {number} was taken but could not be "
+                              f"recorded with the test: {exc} File: {path}")
+            return
+        if attached:
+            self.session._log(f"Burner photo for test {number} saved: {path}")
+            self.changed.emit()
+        else:
+            self.session._log(
+                f"Burner photo {path} was not recorded with test {number}: its window was "
+                "discarded or the test was already saved. The file is kept.")
+
+    def _photo_failed(self, number, message):
+        self.session._log(f"Burner photo failed for test {number}: {message} "
+                          "The measurement window continues.")
+        self._say(f"Burner photo for test {number} failed: {message} "
+                  "The measurement window continues.")
+
     @property
     def busy(self):
         # Retain the lock until the queued finished signal is handled, not just
@@ -136,7 +203,8 @@ class OptimiserController(QObject):
         return self.worker is not None or self.pressure_worker is not None
 
     def _say(self, text):
-        self.last_message = str(text)
+        problem = getattr(self.experiment, "export_problem", None)
+        self.last_message = str(text) + (f" {problem}" if problem else "")
         self.message.emit(self.last_message)
 
     def create(self, path, config, *, planned_tests=None, min_tests=None,
@@ -167,6 +235,8 @@ class OptimiserController(QObject):
         self.experiment = Experiment.load(path)
         if self.experiment.pending:
             self.experiment.ensure_capture_id()
+        else:
+            self.experiment.refresh_exports()
         self.draft.clear()
         self._say("Experiment opened. A pending test remains pending; no flows were loaded or sent.")
         self.changed.emit()
@@ -186,6 +256,26 @@ class OptimiserController(QObject):
                 continue
             added += len(imported)
             reasons.update(reason for _number, reason in skipped)
+        return self._report_import(added, reasons, failures)
+
+    def import_initial_tests(self):
+        """Import every test folder pasted into the campaign's ``initial tests`` folder."""
+        self._require_idle()
+        experiment = self._require_experiment()
+        if experiment.pending:
+            raise ValueError("Complete or mark the pending test invalid before importing earlier tests.")
+        root = initial_tests_folder(experiment.path)
+        folders = initial_test_folders(experiment.path)
+        if not folders:
+            self._say(f"No test folders in {root}. Copy test folders from earlier campaigns "
+                      "there, then import again.")
+            self.changed.emit()
+            return 0
+        imported, skipped, failures = experiment.import_test_folders(folders)
+        return self._report_import(len(imported), Counter(reason for _n, reason in skipped),
+                                   [f"{name}: {reason}" for name, reason in failures])
+
+    def _report_import(self, added, reasons, failures):
         text = f"Imported {added} earlier test{'' if added == 1 else 's'}. No flows changed."
         if reasons:
             text += f" Skipped {sum(reasons.values())}: " + " ".join(
@@ -366,11 +456,11 @@ class OptimiserController(QObject):
         self._say(f"LabVIEW start request saved to {path}. Arm this trial before sending it.")
         return Path(path)
 
-    def arm_labview(self, pilot_off=False, settled=False, *, live=False):
+    def arm_labview(self, settled=False, *, live=False):
         self._require_idle()
         targets = self._pending_targets()
-        if not pilot_off or not settled:
-            raise ValueError("Confirm pilot off and settled burner/flows before arming LabVIEW.")
+        if not settled:
+            raise ValueError("Confirm that the burner and all flows are settled before arming LabVIEW.")
         if self.experiment.pending.get("window"):
             raise ValueError("This trial already has a saved window.")
         self._checked_readings(targets)
@@ -381,7 +471,7 @@ class OptimiserController(QObject):
         self.experiment.ensure_capture_id()
         self._armed_tdms_source = source
         self._tdms_baseline = baseline
-        self._labview_options = {"pilot_off": True, "settled": True, "live": bool(live)}
+        self._labview_options = {"settled": True, "live": bool(live)}
         self.labview_armed = True
         self._labview_started = False
         self._pressure_error = None
@@ -699,13 +789,13 @@ class OptimiserController(QObject):
             worker.deleteLater()
         self.changed.emit()
 
-    def start_window(self, pilot_off=False, settled=False, *, live=False):
+    def start_window(self, settled=False, *, live=False):
         self._require_idle()
         targets = self._pending_targets()
-        if not pilot_off or not settled:
+        if not settled:
             raise ValueError(
-                "Confirm pilot off and stable burner/flows. The analyser must already be settled "
-                "unless this campaign has a selected response-delay calibration.")
+                "Confirm that the burner and all flows are settled. The analyser must already be "
+                "settled unless this campaign has a selected response-delay calibration.")
         if self.experiment.pending.get("window"):
             raise ValueError("This test already has a completed window. Save its result or mark it invalid.")
         stamp, flows, setpoints = self._checked_readings(targets)
@@ -713,6 +803,8 @@ class OptimiserController(QObject):
         self._labview_started = False
         self._pressure_error = None
         delay = self.experiment.response_delay_seconds if live else 0.0
+        self._recorder = WindowRecorder(self.session)
+        self._recorder.add_pass(PHASE_DELAY if delay > 0 else PHASE_WINDOW)
         if delay > 0:
             run = self.experiment.selected_response_run or {}
             self.settle_wait = {
@@ -737,14 +829,21 @@ class OptimiserController(QObject):
             self.experiment.config, targets, self.session.assignments,
             rig_context=self._measurement_context(), flow_audit_log=flow_log)
         self.capture.add(stamp, flows, setpoints)
+        if self._recorder is None:  # a LabVIEW start comes straight here
+            self._recorder = WindowRecorder(self.session)
+        self._recorder.add_pass(PHASE_WINDOW)
         self.mexa_capture = mexa_capture
         self._capture_delay = float(delay)
         self._response_run_id = response_run_id
-        self._say("Capturing flows and new MEXA samples. Keep the pilot off and condition steady."
-                  if live else "Capturing flows. Average raw dry NO and O2 over the same window.")
+        photo = self._request_photo()
+        self._say(("Capturing flows and new MEXA samples. Keep the pilot off and condition steady."
+                   if live else "Capturing flows. Average raw dry NO and O2 over the same window.")
+                  + photo)
         self.changed.emit()
 
     def _sample(self, _generation):
+        if self._recorder is not None and (self.capture is not None or self.settle_wait is not None):
+            self._recorder.add_pass(PHASE_DELAY if self.settle_wait else PHASE_WINDOW)
         if self.capture is None:
             return
         try:
@@ -793,7 +892,16 @@ class OptimiserController(QObject):
             window["pre_window_delay_s"] = self._capture_delay
             window["response_run_id"] = self._response_run_id
             window["total_observation_s"] = self._capture_delay + window["duration_s"]
+        samples_note = ""
+        if self._recorder is not None:
+            # Before the window is saved, so the save that follows lists them.
+            try:
+                self._recorder.write(self.experiment.path, self.experiment.pending)
+            except OSError as exc:
+                samples_note = (f" The window's individual samples could not be written to "
+                                f"the campaign folder {self.experiment.folder}: {exc}.")
         self.experiment.record_window(window)
+        self._recorder = None
         self.capture = None
         self.mexa_capture = None
         self._capture_delay = 0.0
@@ -804,8 +912,9 @@ class OptimiserController(QObject):
         if self._labview_log_owned is not None and self.session.log_path == self._labview_log_owned:
             self.session._udp_stop_logging()
         self._labview_log_owned = None
-        self._say("Window saved with MEXA means. Review the result and confirm the reporting basis."
-                  if window.get("mexa") else "Window saved. Enter its matching uncorrected dry NO and O2 averages.")
+        self._say(("Window saved with MEXA means. Review the result and confirm the reporting basis."
+                   if window.get("mexa") else "Window saved. Enter its matching uncorrected dry NO and O2 averages.")
+                  + samples_note)
         self.changed.emit()
         if trigger and trigger["source"]:
             # A configured TDMS source means this test's pressure is wanted; the
@@ -821,6 +930,7 @@ class OptimiserController(QObject):
         self.capture = None
         self.mexa_capture = None
         self.settle_wait = None
+        self._recorder = None
         self._capture_delay = 0.0
         self._response_run_id = None
         self._trigger_run = None
@@ -857,6 +967,11 @@ class OptimiserController(QObject):
             self._say("LabVIEW disarmed because the rig configuration or run state changed.")
 
     def _mexa_sample(self, sample):
+        if self._recorder is not None:
+            run = self._trigger_run
+            early = bool(self.settle_wait) or bool(
+                run and epoch(sample.packet["acquired_at"]) < run["no_start"].timestamp())
+            self._recorder.add_analyser(sample, PHASE_DELAY if early else PHASE_WINDOW)
         if self.mexa_capture:
             try:
                 self.mexa_capture.add(sample)

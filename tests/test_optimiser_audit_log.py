@@ -27,7 +27,7 @@ class OptimiserAuditLogTests(unittest.TestCase):
         return changes, messages
 
     def run_window(self, during=None):
-        self.controller.start_window(True, True)
+        self.controller.start_window(True)
         self.publish(2)
         if during is not None:
             during()

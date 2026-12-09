@@ -88,6 +88,19 @@ def _format(value):
     return f"{value:.4f}" if value is not None else ''
 
 
+def format_row(units, samples, phi_values, stamp):
+    """One pass as the cells of :func:`build_header`, without the MEXA block."""
+    row = [stamp.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]]
+    for unit in units:
+        sample = samples.get(unit, {})
+        for _suffix, sample_key in UNIT_COLUMNS:
+            row.append(_format(sample.get(sample_key)))
+        drives = sample.get('valve_drives') or ()
+        row.append(_format(drives[0]) if drives else '')
+    row += [_format(value) for value in phi_values]
+    return row
+
+
 class CsvLogger:
     """An open acquisition log, or nothing at all.
 
@@ -141,15 +154,7 @@ class CsvLogger:
         if not self.active:
             return False
         try:
-            stamp = timestamp or datetime.now()
-            row = [stamp.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]]
-            for unit in self.units:
-                sample = samples.get(unit, {})
-                for _suffix, sample_key in UNIT_COLUMNS:
-                    row.append(_format(sample.get(sample_key)))
-                drives = sample.get('valve_drives') or ()
-                row.append(_format(drives[0]) if drives else '')
-            row += [_format(value) for value in phi_values]
+            row = format_row(self.units, samples, phi_values, timestamp or datetime.now())
             if self.mexa:
                 reading = dict(mexa or {})
                 identity = (reading.get('mexa_source_id'), reading.get('mexa_seq'))
