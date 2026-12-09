@@ -168,18 +168,57 @@ class QtPressureMappingTests(unittest.TestCase):
         self.assertTrue(pane.pressure_import_button.isEnabled())
         self.assertFalse(pane.arm_button.isEnabled())
         self.controller.experiment.pending["pressure"] = {
-            "rms_pa": 12.5, "peak_abs_pa": 35, "dominant_frequency_hz": 210,
+            "rms_pa": 12.5, "dominant_frequency_hz": 210,
             "dominant_amplitude_pa": 10}
         pane.refresh()
         self.assertTrue(pane.save_button.isEnabled())
         self.assertFalse(pane.pressure_import_button.isEnabled())
         self.assertIn("12.5 Pa", pane.pressure_label.text())
         self.assertIn("210 Hz", pane.pressure_label.text())
+        self.assertNotIn("peak", pane.pressure_label.text().lower())
         with patch.object(type(self.controller), "busy", new_callable=unittest.mock.PropertyMock,
                           return_value=True):
             pane.refresh()
             self.assertFalse(pane.save_button.isEnabled())
             self.assertFalse(pane.pressure_import_button.isEnabled())
+
+    def test_recording_found_is_shown_and_the_read_button_follows_the_tests_waiting(self):
+        pane = self.pane()
+        self.assertEqual(pane.read_pressure_button.text(), "Read pressure recordings")
+        self.assertFalse(pane.read_pressure_button.isEnabled())
+        self.window()
+        trial = self.controller.experiment.pending
+        trial["pressure_recording"] = {"path": str(Path(self.directory.name) / "capture.tdms"),
+                                       "duration_s": 30.0}
+        trial["window"]["labview_capture"] = {"start": "fixture",
+                                              "tdms_source": {"folder": self.directory.name}}
+        pane.refresh()
+        self.assertIn("Pressure recording found: capture.tdms, 30 s", pane.pressure_label.text())
+        self.assertIn("Read pressure recordings", pane.pressure_label.text())
+        # Reading waits until the test is saved.
+        self.assertFalse(pane.read_pressure_button.isEnabled())
+        with patch.object(type(self.controller), "pressure_activity",
+                          new_callable=unittest.mock.PropertyMock, return_value="checking"):
+            pane.refresh()
+            self.assertIn("Checking that the TDMS recording was saved", pane.pressure_label.text())
+        trial.update(status="completed", result={"corrected_no": 42})
+        pane.refresh()
+        self.assertEqual(pane.read_pressure_button.text(), "Read pressure recordings (1)")
+        self.assertTrue(pane.read_pressure_button.isEnabled())
+        self.assertIn("pressure not read yet", pane.history.item(0).text())
+        with patch.object(self.controller, "read_pressure_recordings") as read:
+            pane.read_pressure_button.click()
+        read.assert_called_once_with()
+        with patch.object(type(self.controller), "busy", new_callable=unittest.mock.PropertyMock,
+                          return_value=True):
+            pane.refresh()
+            self.assertFalse(pane.read_pressure_button.isEnabled())
+        trial["pressure"] = {"rms_pa": 12.5, "dominant_frequency_hz": 210, "dominant_amplitude_pa": 10}
+        pane.refresh()
+        self.assertEqual(pane.read_pressure_button.text(), "Read pressure recordings")
+        self.assertFalse(pane.read_pressure_button.isEnabled())
+        self.assertNotIn("not read yet", pane.history.item(0).text())
+        self.assertIn("12.5 Pa", pane.history.item(0).text())
 
     def test_legacy_save_without_pressure_and_json_controls_hidden(self):
         pane = self.pane()
@@ -201,7 +240,7 @@ class QtPressureMappingTests(unittest.TestCase):
             arm.assert_called_once_with(settled=True, live=False)
         with patch("flow_controller.ui.qt_optimiser.QFileDialog.getOpenFileName",
                    return_value=("pressure.tdms", "")), \
-                patch.object(self.controller, "import_tdms", create=True) as importer:
+                patch.object(self.controller, "choose_tdms_file", create=True) as importer:
             pane._import_tdms()
             importer.assert_called_once_with("pressure.tdms")
 
@@ -324,7 +363,7 @@ class QtPressureMappingTests(unittest.TestCase):
         config = self.mapping_campaign()
         pane = self.pane()
         self.assertEqual([pane.map_metric.itemData(i) for i in range(pane.map_metric.count())],
-                         ["rms_pa", "peak_abs_pa", "dominant_amplitude_pa"])
+                         ["rms_pa", "dominant_amplitude_pa"])
         self.assertEqual(pane.map_metric.currentData(), "rms_pa")
         self.assertFalse(pane.map_refresh_button.isEnabled())
         window = self.window()
@@ -492,10 +531,10 @@ class QtPressureMappingTests(unittest.TestCase):
         }
         pressure = {"transducers": [
             {"id": "pressure_1", "label": "Combustor", "metrics": {
-                "rms_pa": 10, "peak_abs_pa": 20, "dominant_frequency_hz": 125,
+                "rms_pa": 10, "dominant_frequency_hz": 125,
                 "dominant_amplitude_pa": 8}},
             {"id": "pressure_2", "label": "Plenum", "metrics": {
-                "rms_pa": 30, "peak_abs_pa": 50, "dominant_frequency_hz": 250,
+                "rms_pa": 30, "dominant_frequency_hz": 250,
                 "dominant_amplitude_pa": 24}},
         ]}
         self.controller.experiment.pending["pressure"] = pressure

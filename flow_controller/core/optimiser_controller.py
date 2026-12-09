@@ -19,7 +19,8 @@ from .optimisation import Experiment, MeasurementWindow, FLOW_ABS_TOL, FLOW_REL_
 from ..domain.bayesian import finite, suggest
 from ..domain.convergence import DEFAULT_CONSECUTIVE, DEFAULT_MIN_IMPROVEMENT_PPM
 from ..domain.pressure import load_pressure_result, process_pressure_file
-from ..domain.tdms_capture import validate_tdms_source, folder_snapshot, find_tdms_capture, process_tdms_capture
+from ..domain.tdms_capture import (validate_tdms_source, folder_snapshot, find_tdms_capture,
+                                   locate_tdms_capture, match_tdms_capture, process_tdms_capture)
 from ..domain.roles import ROLE_MAP
 from mexa_bridge.records import LiveWindow, epoch
 
@@ -62,6 +63,8 @@ class PressureWorker(QThread):
 
 
 class TdmsWorker(QThread):
+    """Check after a test's window that its TDMS recording was saved; no waveform is read."""
+
     succeeded = Signal(object)
     failed = Signal(str)
     progress = Signal(str)
@@ -73,14 +76,48 @@ class TdmsWorker(QThread):
 
     def run(self):
         try:
-            result = (process_tdms_capture(self.path, self.source, self.capture) if self.path else
+            result = (locate_tdms_capture(self.path, self.source, self.capture) if self.path else
                       find_tdms_capture(self.source, self.capture, self.baseline or {},
-                                        cancel=self.isInterruptionRequested, progress=self.progress.emit))
+                                        cancel=self.isInterruptionRequested, progress=self.progress.emit,
+                                        process=locate_tdms_capture))
             if not self.isInterruptionRequested():
                 self.succeeded.emit(result)
         except Exception as exc:
             if not self.isInterruptionRequested():
-                self.failed.emit(f"TDMS import: {exc} Choose the matching TDMS file to retry.")
+                self.failed.emit(f"TDMS check: {exc} Choose the matching TDMS file to retry.")
+
+
+def read_recording(job):
+    """Read one saved test's recording: the file its check found, else the match in the folder."""
+    path = job["path"]
+    if path is None or not Path(path).is_file():
+        path = match_tdms_capture(dict(job["source"], folder=job["folder"]), job["capture"])
+    return process_tdms_capture(path, dict(job["source"], folder=str(Path(path).parent)), job["capture"])
+
+
+class PressureReadWorker(QThread):
+    """Read the recordings of saved tests one after another, after the campaign."""
+
+    read = Signal(int, object)
+    unread = Signal(int, str)
+    progress = Signal(str)
+
+    def __init__(self, jobs, parent=None):
+        super().__init__(parent)
+        self.jobs = deepcopy(jobs)
+
+    def run(self):
+        for index, job in enumerate(self.jobs, 1):
+            if self.isInterruptionRequested():
+                return
+            self.progress.emit(f"Reading the pressure recording of test {job['number']} "
+                               f"({index} of {len(self.jobs)}).")
+            try:
+                summary = read_recording(job)
+            except Exception as exc:
+                self.unread.emit(job["number"], str(exc))
+            else:
+                self.read.emit(job["number"], summary)
 
 
 class OptimiserController(QObject):
@@ -104,6 +141,7 @@ class OptimiserController(QObject):
         self._armed_tdms_source = None
         self._pressure_error = None
         self._pressure_job_identity = None
+        self._pressure_read = None
         self._file_request = None
         self.capture = None
         self.mexa_capture = None
@@ -710,10 +748,11 @@ class OptimiserController(QObject):
     def import_pressure(self, path):
         self._start_pressure_import(str(path))
 
-    def import_tdms(self, path):
-        self._start_tdms_import(path=str(path))
+    def choose_tdms_file(self, path):
+        """Check a named file as the pending test's recording, when the search did not find it."""
+        self._start_tdms_check(path=str(path))
 
-    def _start_tdms_import(self, *, path=None, baseline=None):
+    def _start_tdms_check(self, *, path=None, baseline=None):
         self._require_idle()
         experiment = self._require_experiment()
         trial = experiment.pending
@@ -731,13 +770,95 @@ class OptimiserController(QObject):
         self._pressure_job_identity = tuple(capture[key] for key in ("experiment_id", "trial_id", "capture_id"))
         self._pressure_error = None
         self.pressure_worker = TdmsWorker(source, capture, baseline=baseline, path=path, parent=self)
-        self.pressure_worker.succeeded.connect(self._pressure_result)
+        self.pressure_worker.succeeded.connect(self._recording_found)
         self.pressure_worker.failed.connect(self._pressure_failed)
         self.pressure_worker.progress.connect(self.progress)
         self.pressure_worker.finished.connect(self._pressure_finished)
-        self._say("NO window saved. Looking for the matching completed TDMS recording in the background.")
+        self._say("NO window saved. Checking in the background that the TDMS recording was saved.")
         self.changed.emit()
         self.pressure_worker.start()
+
+    def _recording_found(self, found):
+        if self.pressure_worker is not None and self.pressure_worker.isInterruptionRequested():
+            return
+        try:
+            if (found["capture_id"] != self._pressure_job_identity[2]
+                    or not self.experiment.attach_recording(found)):
+                raise ValueError("The TDMS recording found belongs to another acquisition.")
+            self._pressure_error = None
+            self._say(f"Pressure recording found: {Path(found['path']).name}, "
+                      f"{found['duration_s']:.4g} s. It is read with Read pressure recordings, "
+                      "at any time after this test is saved.")
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            self._pressure_failed(str(exc))
+        self.changed.emit()
+
+    @property
+    def pressure_activity(self):
+        """What the pressure worker is doing, for the status text: None when idle."""
+        worker = self.pressure_worker
+        if worker is None:
+            return None
+        return ("reading" if isinstance(worker, PressureReadWorker) else
+                "checking" if isinstance(worker, TdmsWorker) else "processing")
+
+    def pressure_backlog(self):
+        """Saved tests of this campaign with a recorded TDMS interval and no pressure result yet."""
+        if self.experiment is None:
+            return []
+        return [trial for trial in self.experiment.trials
+                if trial["status"] == "completed" and not trial.get("pressure")
+                and trial.get("capture_id") and trial.get("imported_from") is None
+                and ((trial.get("window") or {}).get("labview_capture") or {}).get("tdms_source")]
+
+    def read_pressure_recordings(self):
+        """Read every waiting recording in the background and attach each result to its test."""
+        self._require_idle()
+        experiment = self._require_experiment()
+        backlog = self.pressure_backlog()
+        if not backlog:
+            raise ValueError("No saved test has a pressure recording waiting to be read.")
+        folder = (experiment.data.get("tdms_source") or {}).get("folder")
+        jobs = []
+        for trial in backlog:
+            acquisition = trial["window"]["labview_capture"]
+            source = acquisition["tdms_source"]
+            jobs.append({"number": trial["number"], "source": source,
+                         "folder": folder or source["folder"],
+                         "path": (trial.get("pressure_recording") or {}).get("path"),
+                         "capture": {"experiment_id": experiment.data["id"], "trial_id": trial["id"],
+                                     "capture_id": trial["capture_id"],
+                                     "start": acquisition["start"], "end": acquisition["stop"]}})
+        self._pressure_read = {"total": len(jobs), "read": [], "unread": []}
+        self._pressure_error = None
+        self.pressure_worker = PressureReadWorker(jobs, self)
+        self.pressure_worker.read.connect(self._recording_read)
+        self.pressure_worker.unread.connect(self._recording_unread)
+        self.pressure_worker.progress.connect(self.progress)
+        self.pressure_worker.finished.connect(self._pressure_read_finished)
+        self._say(f"Reading the pressure recordings of {len(jobs)} saved tests in the background.")
+        self.changed.emit()
+        self.pressure_worker.start()
+
+    def _recording_read(self, number, summary):
+        try:
+            self.experiment.attach_pressure(summary)
+            self._pressure_read["read"].append(number)
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            self._pressure_read["unread"].append((number, str(exc)))
+        self.changed.emit()
+
+    def _recording_unread(self, number, reason):
+        self._pressure_read["unread"].append((number, reason))
+
+    def _pressure_read_finished(self):
+        report = self._pressure_read
+        text = f"Pressure read for {len(report['read'])} of {report['total']} tests."
+        if report["unread"]:
+            text += " Not read: " + " ".join(
+                f"Test {number}: {reason}" for number, reason in report["unread"])
+        self._say(text)
+        self._pressure_finished()
 
     def _start_pressure_import(self, source):
         self._require_idle()
@@ -918,12 +1039,12 @@ class OptimiserController(QObject):
                   + samples_note)
         self.changed.emit()
         if trigger and trigger["source"]:
-            # A configured TDMS source means this test's pressure is wanted; the
-            # result can still be saved without it.
+            # A configured TDMS source means this test's pressure is wanted: check
+            # now that it was recorded. The result can still be saved without it.
             try:
-                self._start_tdms_import(baseline=trigger["baseline"])
+                self._start_tdms_check(baseline=trigger["baseline"])
             except (ValueError, OSError) as exc:
-                self._pressure_failed(f"NO window saved; TDMS import needs attention: {exc}")
+                self._pressure_failed(f"NO window saved; TDMS check needs attention: {exc}")
         return window
 
     def cancel_window(self, reason="Window discarded. Re-settle before starting another window."):

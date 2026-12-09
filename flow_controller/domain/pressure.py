@@ -1,6 +1,6 @@
 """Validated pressure results and deterministic processing of completed captures.
 
-RMS and peak are computed after removing the complete record's mean. The
+RMS is computed after removing the complete record's mean. The
 analysis band limits only the dominant spectral search. Spectrum amplitudes
 use Welch's RMS spectrum convention, not a PSD or peak-amplitude convention.
 DAQ clipping must be reported by the acquisition system; it cannot reliably
@@ -27,6 +27,9 @@ MAX_SAMPLES = 20_000_000
 MAX_FILE_BYTES = 1_000_000_000
 MAX_SUMMARY_BYTES = 16_384
 MAX_MANIFEST_BYTES = 65_536
+# The peak excursion older versions saved. A summary that still carries it is
+# accepted, so their files open, and the value is not kept.
+LEGACY_PEAK = "peak_abs_pa"
 
 
 def _json_object(payload, limit=MAX_SUMMARY_BYTES):
@@ -160,8 +163,8 @@ def validate_pressure_summary(payload):
         return _validate_dual_pressure_summary(payload)
     required = {"protocol", "type", "experiment_id", "trial_id", "capture_id", "start", "end",
                 "sample_rate_hz", "sample_count", "units", "channel", "calibration_id", "rms_pa",
-                "peak_abs_pa", "dominant_frequency_hz", "dominant_amplitude_pa", "quality", "analysis"}
-    optional = {"rms_window_sd_pa", "raw_file", "raw_sha256", "request_id", "association"}
+                "dominant_frequency_hz", "dominant_amplitude_pa", "quality", "analysis"}
+    optional = {"rms_window_sd_pa", "raw_file", "raw_sha256", "request_id", "association", LEGACY_PEAK}
     if not required <= payload.keys():
         raise ValueError(f"Pressure summary is missing: {', '.join(sorted(required - payload.keys()))}.")
     if payload.keys() - required - optional:
@@ -188,10 +191,10 @@ def validate_pressure_summary(payload):
     result.update(start=start.isoformat(), end=end.isoformat(), sample_rate_hz=rate, sample_count=count)
     result["analysis"] = _analysis(payload["analysis"], rate, count)
     result["quality"] = _quality(payload["quality"])
-    for key in ("rms_pa", "peak_abs_pa", "dominant_frequency_hz", "dominant_amplitude_pa"):
+    for key in ("rms_pa", "dominant_frequency_hz", "dominant_amplitude_pa"):
         result[key] = _number(payload[key], key, 0)
-    if result["peak_abs_pa"] < result["rms_pa"]:
-        raise ValueError("peak_abs_pa must be at least rms_pa.")
+    if LEGACY_PEAK in payload:
+        _number(payload[LEGACY_PEAK], LEGACY_PEAK, 0)
     low, high = result["analysis"]["band_hz"]
     if not low <= result["dominant_frequency_hz"] <= high:
         raise ValueError("dominant_frequency_hz is outside analysis.band_hz.")
@@ -235,13 +238,13 @@ def validate_pressure_summary(payload):
 
 
 def _validate_metric_fields(payload, analysis):
-    required = {"rms_pa", "peak_abs_pa", "dominant_frequency_hz",
+    required = {"rms_pa", "dominant_frequency_hz",
                 "dominant_amplitude_pa", "rms_window_sd_pa"}
-    if not isinstance(payload, dict) or set(payload) != required:
+    if not isinstance(payload, dict) or set(payload) - {LEGACY_PEAK} != required:
         raise ValueError("Pressure metrics have missing or unrecognized fields.")
     result = {key: _number(payload[key], key, 0) for key in required}
-    if result["peak_abs_pa"] < result["rms_pa"]:
-        raise ValueError("peak_abs_pa must be at least rms_pa.")
+    if LEGACY_PEAK in payload:
+        _number(payload[LEGACY_PEAK], LEGACY_PEAK, 0)
     low, high = analysis["band_hz"]
     if not low <= result["dominant_frequency_hz"] <= high:
         raise ValueError("dominant_frequency_hz is outside analysis.band_hz.")
@@ -278,7 +281,7 @@ def _validate_dual_pressure_summary(payload):
              **{key: result[key] for key in ("experiment_id", "trial_id", "capture_id", "start", "end",
                                               "sample_rate_hz", "sample_count")},
              "channel": "dual/validation", "calibration_id": "dual-validation",
-             "rms_pa": 0, "peak_abs_pa": 0, "dominant_frequency_hz": 0,
+             "rms_pa": 0, "dominant_frequency_hz": 0,
              "dominant_amplitude_pa": 0, "quality": {"clipped": False, "nonfinite": False},
              "analysis": {"id": PROCESSOR_ID, "band_hz": [0, rate / 2], "window": "flattop",
                           "segment_samples": min(count, 16), "overlap_samples": 0,
@@ -419,7 +422,7 @@ def pressure_metrics(samples, rate, analysis, scale=1.0, offset=0.0):
         rms_sd = float(np.std(chunk_rms / peak) * peak)
     else:
         rms_sd = 0.0
-    return {"rms_pa": rms, "peak_abs_pa": peak,
+    return {"rms_pa": rms,
             "dominant_frequency_hz": float(frequencies[index]),
             "dominant_amplitude_pa": float(np.sqrt(spectrum[index])),
             "rms_window_sd_pa": rms_sd}

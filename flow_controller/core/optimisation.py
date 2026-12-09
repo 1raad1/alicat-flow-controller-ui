@@ -230,6 +230,8 @@ class Experiment:
                     validate_mexa_result(trial["window"], result)
                 if trial.get("pressure") is not None:
                     experiment._validate_pressure(trial["pressure"], trial)
+                if trial.get("pressure_recording") is not None:
+                    validate_recording(trial["pressure_recording"])
                 if trial.get("photo") is not None:
                     validate_photo(trial["photo"])
                 if trial.get("condition_log") is not None:
@@ -482,6 +484,24 @@ class Experiment:
         self._commit(data)
         return True
 
+    def attach_recording(self, found):
+        """Keep where the pending test's pressure recording was found, to read it later.
+
+        ``found`` is what the check of the TDMS file returned. A later choice
+        replaces an earlier one. Returns False, and changes nothing, when the
+        recording is not this test's to keep: its window was abandoned since,
+        or the test has been saved.
+        """
+        trial = self.pending
+        if (trial is None or not trial.get("window")
+                or trial.get("capture_id") != found.get("capture_id")):
+            return False
+        record = validate_recording(dict(found, found_at=now_iso()))
+        data, updated = self._pending_copy()
+        updated["pressure_recording"] = record
+        self._commit(data)
+        return True
+
     def _validate_pressure(self, payload, trial, data=None):
         data = self.data if data is None else data
         summary = validate_pressure_summary(payload)
@@ -523,7 +543,11 @@ class Experiment:
         return summary
 
     def attach_pressure(self, payload):
-        """Attach once, or acknowledge an identical retry, without finalising NO."""
+        """Attach once, or acknowledge an identical retry, without finalising NO.
+
+        A completed test that has no pressure result can still receive one, since
+        the recordings are read after the campaign. Nothing else of it changes.
+        """
         if not isinstance(payload, dict):
             raise ValueError("Pressure result must be a JSON object.")
         trial = next((t for t in self.trials if t["id"] == payload.get("trial_id")), None)
@@ -532,14 +556,17 @@ class Experiment:
         summary = self._validate_pressure(payload, trial)
         previous = trial.get("pressure")
         if previous is not None:
-            if previous != summary:
+            if validate_pressure_summary(previous) != summary:
                 raise ValueError("This capture already has a different pressure result; it cannot be overwritten.")
             return False
-        if trial["status"] != "pending":
-            raise ValueError("A completed test cannot be changed.")
-        data, updated = self._pending_copy()
+        data = deepcopy(self.data)
+        updated = next(t for t in data["trials"] if t["id"] == trial["id"])
         updated["pressure"] = summary
         data.setdefault("pressure_signature", pressure_signature(summary))
+        if updated.get("condition_log") is not None:
+            # The condition log of a test saved earlier gains the result read since.
+            updated["condition_log"]["pressure"] = deepcopy(summary)
+            validate_condition_log(updated, data, self.config)
         self._commit(data)
         return True
 
@@ -746,11 +773,11 @@ class Experiment:
                       "mexa_alarms_seen_json", "mexa_warnings_seen_json",
                       "response_calibration_json", "condition_log_json",
                       "capture_id", "pressure_rms_pa",
-                      "pressure_peak_abs_pa", "pressure_dominant_amplitude_pa", "pressure_dominant_frequency_hz",
+                      "pressure_dominant_amplitude_pa", "pressure_dominant_frequency_hz",
                       "pressure_rms_window_sd_pa", "pressure_start", "pressure_end",
                       "pressure_1_label", "pressure_1_dominant_amplitude_pa", "pressure_1_dominant_frequency_hz",
                       "pressure_2_label", "pressure_2_dominant_amplitude_pa", "pressure_2_dominant_frequency_hz",
-                      "pressure_raw_file", "pressure_summary_json",
+                      "pressure_raw_file", "pressure_recording_file", "pressure_summary_json",
                       "throughput", "inlet_area_mm2", "bulk_velocity_m_s",
                       "observed_bulk_velocity_m_s",
                       "pressure_1_rms_pa", "pressure_2_rms_pa",
@@ -848,11 +875,11 @@ class Experiment:
                     "condition_log_json": compact_json(condition),
                     "capture_id": t.get("capture_id"),
                     "pressure_rms_pa": pressure.get("rms_pa"),
-                    "pressure_peak_abs_pa": pressure.get("peak_abs_pa"),
                     "pressure_dominant_amplitude_pa": pressure.get("dominant_amplitude_pa"),
                     "pressure_dominant_frequency_hz": pressure.get("dominant_frequency_hz"),
                     "pressure_rms_window_sd_pa": pressure.get("rms_window_sd_pa"),
-                    "pressure_start": pressure.get("start"), "pressure_end": pressure.get("end"),
+                    "pressure_start": pressure.get("start"),
+                    "pressure_end": pressure.get("end"),
                     "pressure_1_label": pressure_1.get("label"),
                     "pressure_1_dominant_amplitude_pa": pressure_1_metrics.get("dominant_amplitude_pa"),
                     "pressure_1_dominant_frequency_hz": pressure_1_metrics.get("dominant_frequency_hz"),
@@ -860,6 +887,7 @@ class Experiment:
                     "pressure_2_dominant_amplitude_pa": pressure_2_metrics.get("dominant_amplitude_pa"),
                     "pressure_2_dominant_frequency_hz": pressure_2_metrics.get("dominant_frequency_hz"),
                     "pressure_raw_file": csv_text(pressure.get("raw_file", "")),
+                    "pressure_recording_file": csv_text((t.get("pressure_recording") or {}).get("path", "")),
                     "pressure_summary_json": compact_json(pressure or None),
                     "throughput": self.config.throughput,
                     "inlet_area_mm2": self.config.inlet_area_mm2,
@@ -969,6 +997,8 @@ def _response_calibration_summary(data, run_id):
 
 
 PHOTO_KEYS = {"capture_id", "path", "requested_at", "saved_at"}
+# Where the check after a test found its pressure recording, kept for reading it later.
+RECORDING_KEYS = {"capture_id", "path", "timing_source", "start", "duration_s", "found_at"}
 
 
 def validate_photo(photo):
@@ -987,6 +1017,25 @@ def validate_photo(photo):
     return dict(photo)
 
 
+def validate_recording(record):
+    """Check the record of where a test's pressure recording was found, and return it.
+
+    The record is the file and the part of it the test's log to stop interval
+    selects. The file is not opened here, and may since have been moved.
+    """
+    if not isinstance(record, dict) or set(record) != RECORDING_KEYS:
+        raise ValueError("Invalid pressure-recording record.")
+    if (not isinstance(record["capture_id"], str) or not 0 < len(record["capture_id"]) <= 128
+            or not isinstance(record["path"], str) or not 0 < len(record["path"]) <= 4096
+            or record["timing_source"] not in ("tdms_waveform", "trigger")):
+        raise ValueError("Invalid pressure-recording record.")
+    _iso_timestamp(record["start"], "Pressure recording start")
+    _iso_timestamp(record["found_at"], "Pressure recording found-at")
+    if not 0 < _stored_number(record["duration_s"], "Pressure recording duration") <= 86_400:
+        raise ValueError("Invalid pressure-recording record.")
+    return dict(record)
+
+
 def build_condition_log(trial, data, config):
     """Build one self-contained, bounded scientific record for a finalised condition."""
     if trial.get("status") not in ("completed", "invalid"):
@@ -1000,7 +1049,7 @@ def build_condition_log(trial, data, config):
     suggestion_exclusions = {
         "id", "number", "status", "created_at", "window", "result",
         "condition_log", "reason", "invalidated_at", "pressure", "capture_id",
-        "photo",
+        "photo", "pressure_recording",
     }
     suggestion = {key: deepcopy(value) for key, value in trial.items()
                   if key not in suggestion_exclusions}

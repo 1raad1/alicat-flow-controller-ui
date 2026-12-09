@@ -45,7 +45,7 @@ def pressure_for(experiment):
         "experiment_id": experiment.data["id"], "trial_id": trial["id"], "capture_id": trial["capture_id"],
         "start": start.isoformat(), "end": (start + timedelta(seconds=4.999)).isoformat(),
         "sample_rate_hz": 1000, "sample_count": 5000, "units": "Pa", "channel": "pressure",
-        "calibration_id": "cal-1", "rms_pa": 2, "peak_abs_pa": 3,
+        "calibration_id": "cal-1", "rms_pa": 2,
         "dominant_frequency_hz": 125, "dominant_amplitude_pa": 2,
         "quality": {"clipped": False, "nonfinite": False},
         "analysis": {"id": "labview-v1", "band_hz": [50, 300], "window": "flattop",
@@ -57,7 +57,7 @@ def pressure_for(experiment):
 def dual_pressure_for(experiment):
     base = pressure_for(experiment)
     metrics = {key: base[key] for key in (
-        "rms_pa", "peak_abs_pa", "dominant_frequency_hz", "dominant_amplitude_pa")}
+        "rms_pa", "dominant_frequency_hz", "dominant_amplitude_pa")}
     metrics["rms_window_sd_pa"] = 0
     result = {key: base[key] for key in (
         "protocol", "type", "experiment_id", "trial_id", "capture_id", "start", "end",
@@ -189,6 +189,76 @@ class PressureExperimentIntegrationTests(unittest.TestCase):
         payload["rms_pa"] = 1.5
         with self.assertRaisesRegex(ValueError, "different pressure"):
             self.experiment.attach_pressure(payload)
+
+    def test_file_saved_with_a_peak_excursion_loads_and_no_longer_exports_it(self):
+        exp = self.experiment
+        payload = pressure_for(exp)
+        exp.attach_pressure(payload)
+        data = json.loads(exp.path.read_text(encoding="utf-8"))
+        data["trials"][0]["pressure"]["peak_abs_pa"] = 3
+        exp.path.write_text(json.dumps(data), encoding="utf-8")
+        older = Experiment.load(exp.path)
+        # The sender of the stored summary may repeat it, with or without the old value.
+        self.assertFalse(older.attach_pressure(payload))
+        self.assertFalse(older.attach_pressure(dict(payload, peak_abs_pa=3)))
+        older.complete(100, 10)
+        reloaded = Experiment.load(older.path)
+        self.assertEqual(reloaded.trials[0]["condition_log"]["pressure"], reloaded.trials[0]["pressure"])
+        destination = self.root / "older.csv"
+        reloaded.export_csv(destination)
+        with destination.open(encoding="utf-8-sig", newline="") as handle:
+            row = next(csv.DictReader(handle))
+        self.assertNotIn("pressure_peak_abs_pa", row)
+        self.assertEqual(float(row["pressure_rms_pa"]), 2)
+
+    def test_pressure_read_after_the_test_was_saved_joins_its_condition_log(self):
+        exp = self.experiment
+        payload = pressure_for(exp)
+        exp.complete(100, 10)
+        saved = deepcopy(exp.trials[0])
+        self.assertNotIn("pressure", saved["condition_log"])
+        self.assertTrue(exp.attach_pressure(payload))
+        trial = exp.trials[0]
+        self.assertEqual(trial["condition_log"]["pressure"], trial["pressure"])
+        del trial["condition_log"]["pressure"]
+        self.assertEqual({key: value for key, value in trial.items() if key != "pressure"}, saved)
+        reloaded = Experiment.load(exp.path)
+        self.assertEqual(reloaded.trials[0]["pressure"]["rms_pa"], 2)
+        self.assertFalse(reloaded.attach_pressure(payload))
+        with self.assertRaisesRegex(ValueError, "different pressure"):
+            reloaded.attach_pressure(dict(payload, rms_pa=1.5))
+        reloaded.add_trial({"point": POINT, "method": "repeat"})
+        reloaded.invalidate("flame lost")
+        with self.assertRaisesRegex(ValueError, "invalid test"):
+            reloaded.attach_pressure(dict(payload, trial_id=reloaded.trials[1]["id"]))
+
+    def test_recording_record_is_kept_for_the_pending_window_only(self):
+        exp = self.experiment
+        found = {"capture_id": exp.pending["capture_id"], "path": str(self.root / "capture.tdms"),
+                 "timing_source": "tdms_waveform", "start": exp.pending["window"]["start"],
+                 "duration_s": 5.0}
+        self.assertFalse(exp.attach_recording(dict(found, capture_id="another")))
+        with self.assertRaisesRegex(ValueError, "pressure-recording"):
+            exp.attach_recording(dict(found, duration_s=0))
+        self.assertTrue(exp.attach_recording(found))
+        self.assertTrue(exp.attach_recording(dict(found, path=str(self.root / "chosen.tdms"))))
+        record = exp.pending["pressure_recording"]
+        self.assertEqual(record["path"], str(self.root / "chosen.tdms"))
+        exp.complete(100, 10)
+        self.assertFalse(exp.attach_recording(found))
+        trial = exp.trials[0]
+        self.assertEqual(trial["pressure_recording"], record)
+        self.assertNotIn("pressure_recording", trial["condition_log"]["suggestion"])
+        self.assertEqual(Experiment.load(exp.path).trials[0], trial)
+        destination = self.root / "recording.csv"
+        exp.export_csv(destination)
+        with destination.open(encoding="utf-8-sig", newline="") as handle:
+            self.assertEqual(next(csv.DictReader(handle))["pressure_recording_file"], record["path"])
+        data = json.loads(exp.path.read_text(encoding="utf-8"))
+        data["trials"][0]["pressure_recording"]["timing_source"] = "newest file"
+        exp.path.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "pressure-recording"):
+            Experiment.load(exp.path)
 
     def test_campaign_signature_rejects_changed_analysis_on_second_trial(self):
         exp = self.experiment
@@ -478,46 +548,74 @@ class PressureControllerIntegrationTests(unittest.TestCase):
         self.assertIsNone(self.controller.experiment.pending["window"])
         self.assertNotEqual(self.controller.experiment.pending["capture_id"], request["capture_id"])
 
-    def test_plain_triggers_automatically_import_new_two_second_tdms_after_no_tail(self):
+    def find_quickly(self):
         from flow_controller.domain.tdms_capture import find_tdms_capture
-        self.controller.configure_tdms_source(self.tdms_profile())
-        request = self.begin_plain_live()
-        path = self.write_direct_tdms()
 
         def find(source, capture, baseline, **kwargs):
             return find_tdms_capture(source, capture, baseline, timeout_s=2, stable_s=0, **kwargs)
 
-        with patch("flow_controller.core.optimiser_controller.find_tdms_capture", side_effect=find):
+        return patch("flow_controller.core.optimiser_controller.find_tdms_capture", side_effect=find)
+
+    def test_plain_triggers_check_the_new_tdms_after_the_no_tail_and_it_is_read_after_the_test(self):
+        self.controller.configure_tdms_source(self.tdms_profile())
+        request = self.begin_plain_live()
+        path = self.write_direct_tdms()
+        with self.find_quickly(), \
+                patch("flow_controller.domain.tdms_capture.pressure_metrics") as metrics:
             self.complete_plain_live_window()
             self.await_import()
+        metrics.assert_not_called()
         trial = self.controller.experiment.pending
-        self.assertIsNotNone(trial.get("pressure"), self.controller.last_message)
+        self.assertIsNone(trial.get("pressure"))
+        recording = trial.get("pressure_recording")
+        self.assertIsNotNone(recording, self.controller.last_message)
+        self.assertEqual(recording["path"], str(path))
+        self.assertEqual(recording["capture_id"], request["capture_id"])
+        self.assertEqual(recording["duration_s"], 2)
+        self.assertIn("Pressure recording found: capture.tdms", self.controller.last_message)
+        self.assertEqual(self.controller.pressure_backlog(), [])
+        self.assertEqual(trial["window"]["mexa"]["duration_s"], 5)
+        self.controller.complete_from_mexa(basis_confirmed=True)
+        saved = self.controller.experiment.trials[0]
+        self.assertNotIn("pressure", saved["condition_log"])
+        self.assertEqual([t["id"] for t in self.controller.pressure_backlog()], [saved["id"]])
+        self.controller.read_pressure_recordings()
+        self.assertEqual(self.controller.pressure_activity, "reading")
+        self.await_import()
+        self.assertEqual(self.controller.last_message, "Pressure read for 1 of 1 tests.")
+        trial = self.controller.experiment.trials[0]
         self.assertEqual(trial["pressure"]["sample_count"], 2000)
         self.assertEqual(trial["pressure"]["raw_file"], str(path))
         self.assertEqual(trial["pressure"]["capture_id"], request["capture_id"])
-        self.assertEqual(trial["window"]["mexa"]["duration_s"], 5)
-        self.controller.complete_from_mexa(basis_confirmed=True)
+        self.assertEqual({key: value for key, value in trial.items() if key not in ("pressure", "condition_log")},
+                         {key: value for key, value in saved.items() if key != "condition_log"})
         reloaded = Experiment.load(self.controller.experiment.path)
         self.assertEqual(reloaded.trials[0]["status"], "completed")
         self.assertEqual(reloaded.trials[0]["condition_log"]["pressure"], trial["pressure"])
+        self.assertEqual(reloaded.trials[0]["pressure_recording"], recording)
+        self.assertEqual(self.controller.pressure_backlog(), [])
+        with self.assertRaisesRegex(ValueError, "No saved test"):
+            self.controller.read_pressure_recordings()
 
-    def test_saved_window_starts_automatic_tdms_import_only_when_a_source_is_configured(self):
+    def test_saved_window_starts_the_tdms_check_only_when_a_source_is_configured(self):
         self.controller.configure_tdms_source(self.tdms_profile())
         self.begin_plain_live()
-        with patch.object(self.controller, "_start_tdms_import") as start:
+        with patch.object(self.controller, "_start_tdms_check") as start:
             self.complete_plain_live_window()
         start.assert_called_once()
         self.assertIsNotNone(start.call_args.kwargs.get("baseline"))
 
-    def test_saved_window_without_a_tdms_source_does_not_start_an_import_or_report_an_error(self):
+    def test_saved_window_without_a_tdms_source_does_not_start_a_check_or_report_an_error(self):
         self.begin_plain_live()
-        with patch.object(self.controller, "_start_tdms_import") as start:
+        with patch.object(self.controller, "_start_tdms_check") as start:
             self.complete_plain_live_window()
         start.assert_not_called()
         self.assertIsNone(self.controller.pressure_worker)
         self.assertFalse(self.controller._pressure_error)
         self.assertNotIn("TDMS", self.controller.last_message)
         self.assertNotIn("pressure", self.controller.experiment.pending)
+        self.controller.complete_from_mexa(basis_confirmed=True)
+        self.assertEqual(self.controller.pressure_backlog(), [])
 
     def test_configure_source_repairs_saved_pending_window_then_direct_file_retry(self):
         self.begin_plain_live()
@@ -528,20 +626,25 @@ class PressureControllerIntegrationTests(unittest.TestCase):
         self.assertEqual(acquisition["tdms_source"]["group"], "converted")
         self.assertEqual(Experiment.load(self.controller.experiment.path).pending["window"]["labview_capture"], acquisition)
         wrong = self.write_direct_tdms("wrong.tdms", shift=3600)
-        self.controller.import_tdms(wrong)
+        self.controller.choose_tdms_file(wrong)
+        self.assertEqual(self.controller.pressure_activity, "checking")
         self.await_import()
-        self.assertIsNone(self.controller.experiment.pending.get("pressure"))
+        self.assertIsNone(self.controller.experiment.pending.get("pressure_recording"))
         self.assertIn("cover", self.controller._pressure_error)
         corrected = dict(self.tdms_profile(), scale_pa_per_unit=4, calibration_id="corrected-cal")
         self.controller.configure_tdms_source(corrected)
         path = self.write_direct_tdms()
-        self.controller.import_tdms(path)
+        self.controller.choose_tdms_file(path)
         self.await_import()
         trial = self.controller.experiment.pending
+        self.assertEqual(trial["pressure_recording"]["path"], str(path), self.controller.last_message)
+        self.controller.complete_from_mexa(basis_confirmed=True)
+        self.controller.read_pressure_recordings()
+        self.await_import()
+        trial = self.controller.experiment.trials[0]
         self.assertIsNotNone(trial.get("pressure"), self.controller.last_message)
         self.assertEqual(trial["pressure"]["analysis"]["scale_pa_per_unit"], 4)
         self.assertEqual(trial["pressure"]["calibration_id"], "corrected-cal")
-        self.controller.complete_from_mexa(basis_confirmed=True)
 
     def test_automatic_tdms_failure_retains_no_window_for_explicit_retry(self):
         self.controller.configure_tdms_source(self.tdms_profile())
@@ -554,13 +657,44 @@ class PressureControllerIntegrationTests(unittest.TestCase):
         pending = self.controller.experiment.pending
         saved_window = deepcopy(pending["window"])
         self.assertEqual(pending["status"], "pending")
-        self.assertIsNone(pending.get("pressure"))
+        self.assertIsNone(pending.get("pressure_recording"))
         self.assertIn("Multiple TDMS", self.controller._pressure_error)
-        self.controller.import_tdms(path)
+        self.assertIn("TDMS check:", self.controller._pressure_error)
+        self.controller.choose_tdms_file(path)
         self.await_import()
-        self.assertIsNotNone(self.controller.experiment.pending.get("pressure"), self.controller.last_message)
+        self.assertEqual(self.controller.experiment.pending["pressure_recording"]["path"], str(path),
+                         self.controller.last_message)
         self.assertEqual(self.controller.experiment.pending["window"], saved_window)
         self.assertIsNone(self.controller._pressure_error)
+
+    def test_reading_after_the_test_matches_by_waveform_time_and_reports_what_it_cannot_read(self):
+        self.controller.configure_tdms_source(self.tdms_profile())
+        self.begin_plain_live()
+        with patch("flow_controller.core.optimiser_controller.find_tdms_capture",
+                   side_effect=ValueError("No new or changed TDMS recording matches this trigger.")):
+            self.complete_plain_live_window()
+            self.await_import()
+        # Saved with no recording found: it stays on the list of tests to read.
+        self.controller.complete_from_mexa(basis_confirmed=True)
+        self.assertEqual(len(self.controller.pressure_backlog()), 1)
+        self.controller.read_pressure_recordings()
+        self.await_import()
+        self.assertIn("Pressure read for 0 of 1 tests. Not read: Test 1: No TDMS recording",
+                      self.controller.last_message)
+        self.assertIsNone(self.controller.experiment.trials[0].get("pressure"))
+        self.assertEqual(len(self.controller.pressure_backlog()), 1)
+        # The recording turns up, in a folder the campaign is then pointed at.
+        elsewhere = self.root / "moved"
+        elsewhere.mkdir()
+        path = self.write_direct_tdms("moved/capture.tdms")
+        self.write_direct_tdms("moved/another-test.tdms", shift=3600)
+        self.controller.configure_tdms_source(dict(self.tdms_profile(), folder=str(elsewhere)))
+        self.controller.read_pressure_recordings()
+        self.await_import()
+        self.assertEqual(self.controller.last_message, "Pressure read for 1 of 1 tests.")
+        trial = self.controller.experiment.trials[0]
+        self.assertEqual(trial["pressure"]["raw_file"], str(path))
+        self.assertEqual(Experiment.load(self.controller.experiment.path).trials[0], trial)
 
     def test_no_tail_waits_for_actual_samples_after_fractional_delay(self):
         self.begin_plain_live(delay=3.2)
@@ -663,7 +797,7 @@ class PressureControllerIntegrationTests(unittest.TestCase):
 
     def file_ready(self, raw_file):
         summary = pressure_for(self.controller.experiment)
-        for key in ("end", "sample_count", "units", "rms_pa", "peak_abs_pa",
+        for key in ("end", "sample_count", "units", "rms_pa",
                     "dominant_frequency_hz", "dominant_amplitude_pa"):
             summary.pop(key)
         summary.update(type="file_ready", raw_file=str(raw_file), format="csv", column="pressure_pa")

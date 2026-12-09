@@ -27,7 +27,7 @@ def trial(point, no=40, pressure=5):
     return {"point": list(point), "status": "completed",
             "window": {"observed_point": list(point)},
             "result": {"corrected_no": no, "corrected_sem": .05},
-            "pressure": {"rms_pa": pressure, "peak_abs_pa": pressure * 2,
+            "pressure": {"rms_pa": pressure,
                          "dominant_amplitude_pa": pressure * .8}}
 
 
@@ -44,9 +44,8 @@ def dual_response_data():
     for index, item in enumerate(data):
         rms = item["pressure"]["rms_pa"]
         item["pressure"] = {"transducers": [
-            {"id": "pressure_1", "metrics": {"rms_pa": rms, "peak_abs_pa": rms * 2}},
-            {"id": "pressure_2", "metrics": {"rms_pa": rms * (1.2 + .1 * (index % 3)),
-                                             "peak_abs_pa": rms * 2.5}},
+            {"id": "pressure_1", "metrics": {"rms_pa": rms}},
+            {"id": "pressure_2", "metrics": {"rms_pa": rms * (1.2 + .1 * (index % 3))}},
         ]}
     return data
 
@@ -84,9 +83,15 @@ class PressureValuesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             pressure_values("mean_pa", data)
         missing = deepcopy(data)
-        missing[2]["pressure"].pop("peak_abs_pa")
-        with self.assertRaisesRegex(ValueError, "peak_abs_pa"):
-            pressure_values("peak_abs_pa", missing)
+        missing[2]["pressure"].pop("dominant_amplitude_pa")
+        with self.assertRaisesRegex(ValueError, "dominant_amplitude_pa"):
+            pressure_values("dominant_amplitude_pa", missing)
+        # The peak excursion is no longer a response, even where an older test still carries it.
+        carrying = deepcopy(data)
+        for item in carrying:
+            item["pressure"]["peak_abs_pa"] = 2 * item["pressure"]["rms_pa"]
+        with self.assertRaises(ValueError):
+            pressure_values("peak_abs_pa", carrying)
         negative = deepcopy(data)
         negative[1]["pressure"]["rms_pa"] = -.1
         with self.assertRaisesRegex(ValueError, "nonnegative"):
@@ -187,14 +192,14 @@ class PredictMapsTests(unittest.TestCase):
     def test_metric_changes_the_pressure_map_but_not_the_no_map(self):
         data = response_data()
         for index, item in enumerate(data):
-            item["pressure"]["peak_abs_pa"] = 20 - 2 * item["pressure"]["rms_pa"] + .3 * index
+            item["pressure"]["dominant_amplitude_pa"] = 20 - 2 * item["pressure"]["rms_pa"] + .3 * index
         points = points_of(data)
         rms = predict_maps(config(), data, points, "rms_pa")
-        peak = predict_maps(config(), data, points, "peak_abs_pa")
-        self.assertEqual(set(peak), ONE_KEYS)
-        self.assertFalse(np.allclose(rms["pressure_mean"], peak["pressure_mean"], rtol=.05))
-        np.testing.assert_allclose(rms["no_mean"], peak["no_mean"], rtol=1e-10, atol=1e-10)
-        np.testing.assert_allclose(rms["no_sd"], peak["no_sd"], rtol=1e-10, atol=1e-10)
+        dominant = predict_maps(config(), data, points, "dominant_amplitude_pa")
+        self.assertEqual(set(dominant), ONE_KEYS)
+        self.assertFalse(np.allclose(rms["pressure_mean"], dominant["pressure_mean"], rtol=.05))
+        np.testing.assert_allclose(rms["no_mean"], dominant["no_mean"], rtol=1e-10, atol=1e-10)
+        np.testing.assert_allclose(rms["no_sd"], dominant["no_sd"], rtol=1e-10, atol=1e-10)
         with self.assertRaises(ValueError):
             predict_maps(config(), data, points, "unknown")
 
