@@ -94,7 +94,7 @@ class QtOperationActionTests(unittest.TestCase):
     def test_inactive_listener_uses_labview_default_address(self):
         tab = self._tab(self._session())
         self.assertEqual(tab.udp_host.text(), '127.0.0.1')
-        self.assertEqual(tab.udp_port.text(), '61557')
+        self.assertEqual(tab.udp_port.text(), '5056')
         self.assertEqual(tab.udp_btn.text(), 'Start Listener')
 
     def test_udp_initial_state_uses_listener_and_dispatch_does_not_parse_label(self):

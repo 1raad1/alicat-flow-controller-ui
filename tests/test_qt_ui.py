@@ -6,6 +6,7 @@ import os
 import math
 import tempfile
 import unittest
+from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -150,6 +151,58 @@ class QtUiTests(unittest.TestCase):
         self.assertTrue(tab.connect_btn.isEnabled())
         session.connection_progress.emit('Waiting for COM_TEST…')
         self.assertEqual(tab.connect_btn.text(), 'Connect Selected')
+
+    def test_connecting_starts_the_readings_and_disconnecting_stops_them(self):
+        session = FlowSession(worker=SimpleNamespace(shutdown=lambda: None))
+        self.addCleanup(session.shutdown)
+        jobs = []
+
+        def submit(coroutine, callback=None):
+            jobs.append(coroutine)
+            self.addCleanup(coroutine.close)
+            return Future()
+
+        session._submit = submit
+        with patch('flow_controller.core.session.serial.tools.list_ports.comports',
+                   return_value=[SimpleNamespace(device='COM_TEST')]):
+            tab = ConnectionTab(session)
+        self.addCleanup(tab.close)
+
+        # One button to begin with, and no separate switch for the monitor.
+        self.assertFalse(hasattr(tab, 'monitor_btn'))
+        self.assertFalse(tab.connect_btn.isHidden())
+        self.assertTrue(tab.disconnect_btn.isHidden())
+        self.assertTrue(tab.reconnect_btn.isHidden())
+
+        session.port = 'COM_TEST'
+        session.selection = {'A': ('Air', 'General')}
+        session._rebuild_assignments()
+        session._finish_connect(
+            SimpleNamespace(result=lambda: ({'A': {'gas': 'Air'}}, {})))
+        self.assertTrue(session.controllers_connected)
+        self.assertTrue(session.is_monitoring)
+        self.assertEqual(len(jobs), 1)
+        self.assertTrue(tab.connect_btn.isHidden())
+        self.assertFalse(tab.disconnect_btn.isHidden())
+        self.assertFalse(tab.reconnect_btn.isHidden())
+        self.assertEqual(tab.conn_status.text(), 'Connected')
+
+        # Stopped from elsewhere, the connection says it is reading nothing.
+        session.stop_monitoring()
+        self.assertEqual(tab.conn_status.text(),
+                         'Connected — readings stopped')
+        session.is_monitoring = True
+        session.monitoring_changed.emit(True)
+        self.assertEqual(tab.conn_status.text(), 'Connected')
+
+        tab.disconnect_btn.click()
+        session._monitor_future.set_result(None)
+        self.assertFalse(session.is_monitoring)
+        self.assertFalse(session.controllers_connected)
+        self.assertEqual(tab.conn_status.text(), 'Not connected')
+        self.assertFalse(tab.connect_btn.isHidden())
+        self.assertTrue(tab.disconnect_btn.isHidden())
+        self.assertTrue(tab.reconnect_btn.isHidden())
 
     def test_top_bar_owns_batch_and_zero_actions(self):
         session = _SafetySession()

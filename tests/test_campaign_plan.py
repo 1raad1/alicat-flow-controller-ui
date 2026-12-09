@@ -593,10 +593,10 @@ class PlanDialogTests(unittest.TestCase):
         self.assertEqual((dialog.planned_tests, dialog.min_tests, dialog.min_improvement_ppm,
                           dialog.consecutive), (None, 15, 1.0, 3))
         for key, text, message in (
-                ("planned", "3", "Planned completed tests must be a whole number from 4"),
+                ("planned", "3", "Planned completed tests must be a whole number from 6"),
                 ("planned", "10", "cannot be fewer than the minimum completed tests"),
                 ("planned", "20.5", "Planned completed tests must be a whole number."),
-                ("min_tests", "2", "Minimum completed tests before convergence must be a whole number from 4"),
+                ("min_tests", "2", "Minimum completed tests before convergence must be a whole number from 6"),
                 ("min_improvement", "0", "Smallest NO improvement that matters must be above 0"),
                 ("consecutive", "2.5", "Consecutive suggestions meeting the criteria must be a whole number."),
                 ("consecutive", "25", "from 1 to 20")):

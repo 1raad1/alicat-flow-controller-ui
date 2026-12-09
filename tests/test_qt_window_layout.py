@@ -70,10 +70,10 @@ class WindowLayoutTests(unittest.TestCase):
         self.assertIs(window._tabs.currentWidget(), window.logging_tab)
         self.assertEqual(window._nav_tabs.currentIndex(), 2)
         self.assertIs(window._layout_stack.currentWidget(), window.logging_tab.panel_bar)
-        self.start_udp.assert_called_once_with('127.0.0.1', 61557)
+        self.start_udp.assert_called_once_with('127.0.0.1', 5056)
 
     def test_listener_auto_start_happens_once_and_manual_stop_survives_rebuild(self):
-        self.start_udp.assert_called_once_with('127.0.0.1', 61557)
+        self.start_udp.assert_called_once_with('127.0.0.1', 5056)
         self.session.udp_changed.emit(False, 'Stopped')
         self.window._rebuild()
         self.app.processEvents()

@@ -789,7 +789,11 @@ class FlowSession(QObject):
     # ==================================================================== #
 
     def connect_all(self, port=None, baudrate=None, *, accept_no_autocalc=False):
-        """Program each assigned unit's gas and confirm it answers.
+        """Program each assigned unit's gas, confirm it answers, start reading.
+
+        A connection that succeeds starts the live monitor: set points only
+        reach the rig through the monitor's loop, so being connected without
+        it is a state with nothing to offer.  ``disconnect_all`` stops it.
 
         Returns ``'needs_confirmation'`` when auto-calculation would be lost by
         this assignment and the caller has not already accepted that; the view
@@ -987,6 +991,9 @@ class FlowSession(QObject):
         for key, unit in self.assignments.items():
             if unit:
                 self._log_conn(f"  {key}: Unit {unit}")
+        # Should this fail the rig stays connected with the reason reported,
+        # and Reconnect is the way to try the monitor again.
+        self.start_monitoring()
 
     def disconnect_all(self):
         if self.is_monitoring:

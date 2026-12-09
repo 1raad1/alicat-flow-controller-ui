@@ -1,7 +1,7 @@
 """The sidebar: what has to stay in reach whichever page is showing.
 
-Four things, top to bottom.  The saved sequences, which can be opened or run
-from here.  A small camera view, shut until asked for.  The state of each
+Four things, top to bottom.  A small camera view, shut until asked for.  The
+saved sequences, which can be opened or run from here.  The state of each
 link the run depends on.  And the two stops, at the bottom edge where they do
 not move when the list above them grows.
 
@@ -369,7 +369,7 @@ class FlowRow(QFrame):
 
 
 class Sidebar(QWidget):
-    """Brand, controllers, saved sequences, camera, links and the stops."""
+    """Brand, controllers, camera, saved sequences, links and the stops."""
 
     #: ``'operation'``, ``'camera'``, ``'connection'`` or ``'mexa'``.
     page_requested = Signal(str)
@@ -396,13 +396,13 @@ class Sidebar(QWidget):
         inner.setContentsMargins(theme.PAD_SM, 0, theme.PAD_SM, theme.PAD_SM)
         inner.setSpacing(0)
         inner.addWidget(self._build_flows())
+        inner.addWidget(self._build_camera(camera_open))
         self._count = _text('', 'SideMeta')
         inner.addWidget(_heading('Sequences', self._count))
         self._list = QVBoxLayout()
         self._list.setContentsMargins(0, 0, 0, 0)
         self._list.setSpacing(1)
         inner.addLayout(self._list)
-        inner.addWidget(self._build_camera(camera_open))
         inner.addStretch(1)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)

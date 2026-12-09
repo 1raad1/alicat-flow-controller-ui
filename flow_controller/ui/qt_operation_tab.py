@@ -435,12 +435,12 @@ class OperationTab(QWidget):
         layout.setContentsMargins(theme.PAD_LG, theme.PAD_XS,
                                   theme.PAD_LG, theme.PAD_XS)
         layout.setSpacing(theme.PAD_SM)
-        self.controls_panel_btn = QPushButton('Controls')
-        self.controls_panel_btn.setCheckable(True)
-        self.controls_panel_btn.setChecked(True)
-        self.controls_panel_btn.setToolTip('Show or fold the setup controls')
-        self.controls_panel_btn.toggled.connect(
-            lambda shown: self._columns_splitter.set_panel_collapsed(0, not shown))
+        # Pressed in means the setup controls are folded away.
+        self.controllers_only_btn = QPushButton('Controller only view')
+        self.controllers_only_btn.setCheckable(True)
+        self.controllers_only_btn.setToolTip('Fold the setup controls and show only the controllers')
+        self.controllers_only_btn.toggled.connect(
+            lambda only: self._columns_splitter.set_panel_collapsed(0, only))
         self.sequence_panel_btn = QPushButton('Sequence')
         # The one switch for the record and replay panel, under the name
         # the rest of the module has always used for it.
@@ -448,7 +448,7 @@ class OperationTab(QWidget):
         self.sequence_panel_btn.setCheckable(True)
         self.sequence_panel_btn.setToolTip('Show or fold the record / replay panel')
         self.sequence_panel_btn.toggled.connect(self._toggle_sequence)
-        for button in (self.controls_panel_btn, self.sequence_panel_btn):
+        for button in (self.controllers_only_btn, self.sequence_panel_btn):
             button.setObjectName('PanelToggle')
             button.setProperty('density', 'compact')
             layout.addWidget(button)
@@ -477,9 +477,9 @@ class OperationTab(QWidget):
 
     def _controls_collapsed(self, index, collapsed):
         if index == 0:
-            self.controls_panel_btn.blockSignals(True)
-            self.controls_panel_btn.setChecked(not collapsed)
-            self.controls_panel_btn.blockSignals(False)
+            self.controllers_only_btn.blockSignals(True)
+            self.controllers_only_btn.setChecked(collapsed)
+            self.controllers_only_btn.blockSignals(False)
 
     def _panel_collapsed(self, index, collapsed):
         if index != 1:
@@ -614,7 +614,7 @@ class OperationTab(QWidget):
         udp = self.session._udp
         self._udp_listening = bool(udp.listening)
         initial_host = udp.host if udp.listening else '127.0.0.1'
-        initial_port = udp.port if udp.listening else 61557
+        initial_port = udp.port if udp.listening else 5056
         grid, entries = field_grid([('LabVIEW UDP host', initial_host),
                                     ('LabVIEW UDP port', initial_port)],
                                    columns=1, width=96)
@@ -671,7 +671,7 @@ class OperationTab(QWidget):
             self.session.stop_udp()
         else:
             self.session.start_udp(self.udp_host.text().strip() or '127.0.0.1',
-                                   int(_number(self.udp_port, 61557)))
+                                   int(_number(self.udp_port, 5056)))
 
     # -- auto-calculate --------------------------------------------------- #
     def _card_autocalc(self):

@@ -1,10 +1,12 @@
 """Connection & Assignment — the screen that turns a COM port into a rig.
 
-Four steps, in the order an operator actually performs them: pick the port,
-find out what is on it, say what each controller *is*, then open the
-connection.  The ordering is the whole point of the screen — a controller
-cannot be assigned before it is found, and nothing may be connected before it
-is assigned, because an unassigned unit is a gas nobody has named.
+Three steps, in the order an operator actually performs them: pick the port,
+find out what is on it, then say what each controller *is* and connect.  The
+ordering is the whole point of the screen — a controller cannot be assigned
+before it is found, and nothing may be connected before it is assigned,
+because an unassigned unit is a gas nobody has named.  Connecting starts the
+live readings and disconnecting stops them: a connection that reads nothing
+and sends nothing is not a state the operator has a use for.
 
 Everything here is view.  No serial call, no state rule and no safety
 interlock lives in this file: the tab renders :class:`FlowSession` signals and
@@ -616,7 +618,7 @@ class GasTableDialog(QDialog):
 #  The tab                                                                #
 # ---------------------------------------------------------------------- #
 class ConnectionTab(QWidget):
-    """Steps 1–4 down the left, live confirmation down the right."""
+    """Steps 1–3 down the left, live confirmation down the right."""
 
     def __init__(self, session, parent=None):
         super().__init__(parent)
@@ -720,7 +722,6 @@ class ConnectionTab(QWidget):
         layout.addWidget(self._build_step1())
         layout.addWidget(self._build_step2())
         layout.addWidget(self._build_step3())
-        layout.addWidget(self._build_step4())
         layout.addStretch(1)
         return column
 
@@ -807,10 +808,13 @@ class ConnectionTab(QWidget):
     # -- step 3 ---------------------------------------------------------
     def _build_step3(self):
         card = Card(
-            'Assign Controllers', index=3,
-            help_text=('Choose which detected controllers participate, assign '
-                       'their gas and rig role, and review whether the current '
-                       'assignment supports automatic flow calculation.'))
+            'Assign & Connect', index=3,
+            help_text=('Choose which detected controllers participate and '
+                       'assign their gas and rig role, then connect them. '
+                       'Connecting starts the live readings and disconnecting '
+                       'stops them; Reconnect reopens the port under the same '
+                       'assignment. Connection details and failures appear '
+                       'below.'))
         card.add(label('Untick a controller to leave it out of monitoring, '
                        'logging and every safety action.',
                        color=theme.AMBER, size=8))
@@ -828,8 +832,22 @@ class ConnectionTab(QWidget):
         clear.clicked.connect(lambda: self._set_all_included(False))
         row.addWidget(clear)
         row.addStretch(1)
-        self.autocalc_label = label('', color=theme.TEXT_DIM, size=8)
-        row.addWidget(self.autocalc_label)
+        # One place, two states: Connect until the rig is connected, then the
+        # two things that can be done to a connection.
+        self.connect_btn = QPushButton('Connect Selected')
+        self.connect_btn.setProperty('variant', 'accent')
+        self.connect_btn.setProperty('density', 'compact')
+        self.connect_btn.clicked.connect(self._on_connect)
+        row.addWidget(self.connect_btn)
+        self.disconnect_btn = QPushButton('Disconnect')
+        self.disconnect_btn.setProperty('density', 'compact')
+        self.disconnect_btn.clicked.connect(self.session.disconnect_all)
+        row.addWidget(self.disconnect_btn)
+        self.reconnect_btn = QPushButton('Reconnect')
+        self.reconnect_btn.setProperty('variant', 'quiet')
+        self.reconnect_btn.setProperty('density', 'compact')
+        self.reconnect_btn.clicked.connect(self.session.restart_connection)
+        row.addWidget(self.reconnect_btn)
         card.add_layout(row)
 
         header = QWidget()
@@ -851,31 +869,6 @@ class ConnectionTab(QWidget):
                                       color=theme.TEXT_DIM, size=9)
         self.rows_layout.addWidget(self.rows_placeholder)
         card.add(holder)
-        return card
-
-    # -- step 4 ---------------------------------------------------------
-    def _build_step4(self):
-        card = Card(
-            'Connect Selected & Monitor', index=4,
-            help_text=('Open the selected controllers, reconnect an existing '
-                       'assignment, and start or stop the live polling loop. '
-                       'Connection details and failures appear below.'))
-
-        row = QHBoxLayout()
-        row.setSpacing(theme.PAD_SM)
-        self.connect_btn = QPushButton('Connect Selected')
-        self.connect_btn.setProperty('variant', 'accent')
-        self.connect_btn.clicked.connect(self._on_connect)
-        row.addWidget(self.connect_btn)
-        self.disconnect_btn = QPushButton('Disconnect')
-        self.disconnect_btn.clicked.connect(self.session.disconnect_all)
-        row.addWidget(self.disconnect_btn)
-        self.reconnect_btn = QPushButton('Reconnect')
-        self.reconnect_btn.setProperty('variant', 'quiet')
-        self.reconnect_btn.clicked.connect(self.session.restart_connection)
-        row.addWidget(self.reconnect_btn)
-        row.addStretch(1)
-        card.add_layout(row)
 
         status_row = QHBoxLayout()
         status_row.setSpacing(theme.PAD_SM)
@@ -888,15 +881,12 @@ class ConnectionTab(QWidget):
         # moment, once they are.
         self.conn_mark = motion.BusyMark()
         status_row.addWidget(self.conn_mark)
-        status_row.addStretch(1)
         self.restart_status = label('', color=theme.TEXT_DIM, size=8)
         status_row.addWidget(self.restart_status)
+        status_row.addStretch(1)
+        self.autocalc_label = label('', color=theme.TEXT_DIM, size=8)
+        status_row.addWidget(self.autocalc_label)
         card.add_layout(status_row)
-
-        self.monitor_btn = QPushButton('Start Live Monitor')
-        self.monitor_btn.setProperty('variant', 'ready')
-        self.monitor_btn.clicked.connect(self._on_monitor)
-        card.add(self.monitor_btn)
 
         self.conn_log = _log_view(112)
         self.conn_log.setPlainText('No connection attempt yet.')
@@ -929,7 +919,7 @@ class ConnectionTab(QWidget):
         self.live_layout.setContentsMargins(0, 0, 0, 0)
         self.live_layout.setSpacing(theme.PAD_XS + 1)
         self.live_placeholder = label(
-            'Connect and start monitoring to view live readings.',
+            'Connect to view live readings.',
             color=theme.TEXT_DIM, size=9)
         self.live_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.live_layout.addWidget(self.live_placeholder)
@@ -1249,7 +1239,7 @@ class ConnectionTab(QWidget):
             row.set_locked(locked)
 
     # ================================================================== #
-    #  Step 4 — connect and monitor                                      #
+    #  Step 3, continued — connect                                       #
     # ================================================================== #
     def _on_connect(self):
         self._remember_connection_choice()
@@ -1282,13 +1272,31 @@ class ConnectionTab(QWidget):
         if self.session.is_connecting:
             self.connect_btn.setText(text)
 
-    def _on_connection(self, connected):
-        self._connected = connected
-        self.conn_status.setText('Connected' if connected else 'Not connected')
-        color = theme.OK if connected else theme.DANGER
+    def _paint_connection(self):
+        """Say where the connection stands, readings included.
+
+        Connecting starts the readings, so "connected" means they are
+        arriving.  They can still stop on their own -- a port that went away,
+        or Stop Monitoring on the Operation tab -- and then the connection is
+        one that sends and reads nothing, which is said rather than left
+        looking healthy.
+        """
+        if not self._connected:
+            text, color, hint = 'Not connected', theme.DANGER, ''
+        elif self.session.is_monitoring:
+            text, color, hint = 'Connected', theme.OK, ''
+        else:
+            text, color = 'Connected — readings stopped', theme.WARN
+            hint = 'Reconnect to start the live readings again.'
+        self.conn_status.setText(text)
+        self.conn_status.setToolTip(hint)
         self.conn_status.setStyleSheet(
             f"color: {color}; background: transparent;")
         self.conn_dot.set_color(color)
+
+    def _on_connection(self, connected):
+        self._connected = connected
+        self._paint_connection()
         # ``connection_changed`` also reports "not connected" as an attempt
         # starts, which is not the attempt's result.
         if connected and self.conn_mark.state() == motion.BusyMark.BUSY:
@@ -1309,18 +1317,8 @@ class ConnectionTab(QWidget):
         self.autocalc_label.setStyleSheet(
             f"color: {theme.OK}; background: transparent;")
 
-    def _on_monitor(self):
-        self.session.toggle_monitoring(self._port())
-
     def _on_monitoring(self, monitoring):
-        self.monitor_btn.setText('Stop Live Monitor' if monitoring
-                                 else 'Start Live Monitor')
-        self.monitor_btn.setProperty('variant',
-                                     'danger' if monitoring else 'ready')
-        # A property that decides which QSS rule applies only takes effect
-        # after the widget is re-polished.
-        self.monitor_btn.style().unpolish(self.monitor_btn)
-        self.monitor_btn.style().polish(self.monitor_btn)
+        self._paint_connection()
         if not monitoring:
             self.rate_label.setText('')
             for row in self._live_rows.values():
@@ -1348,13 +1346,16 @@ class ConnectionTab(QWidget):
             self._scan_active
             or not (session.is_connecting or self._connected
                     or session.is_monitoring))
+        # Connect gives way to Disconnect and Reconnect once it has worked.
+        self.connect_btn.setVisible(not self._connected)
+        self.disconnect_btn.setVisible(self._connected)
+        self.reconnect_btn.setVisible(self._connected)
         self.connect_btn.setEnabled(
             not busy and not self._connected and not session.is_monitoring)
         self.disconnect_btn.setEnabled(self._connected)
         # Reconnect re-opens the port under the same assignment; the session
         # refuses it unless it really is connected and not mid-E-STOP.
         self.reconnect_btn.setEnabled(self._connected and session.estop_armed)
-        self.monitor_btn.setEnabled(self._connected and not session.is_connecting)
 
     # ================================================================== #
     #  Live column                                                       #

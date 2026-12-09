@@ -213,7 +213,7 @@ class MainWindow(QMainWindow):
         # Start once per window, after subscribers exist. UI rebuilds do not
         # restart a listener the operator has deliberately stopped.
         if not self.session._udp.listening:
-            self.session.start_udp('127.0.0.1', 61557)
+            self.session.start_udp('127.0.0.1', 5056)
 
         if theme.CONFIG_ERROR:
             self.show_message(f'Appearance config ignored ({theme.CONFIG_ERROR}) '
@@ -893,7 +893,7 @@ class MainWindow(QMainWindow):
         return menu
 
     def _blur_row(self, menu):
-        """The blur-strength slider, as an entry of the appearance menu."""
+        """The Tint slider, as an entry of the appearance menu."""
         row = QWidget()
         row.setObjectName('MenuRow')
         line = QHBoxLayout(row)
@@ -901,14 +901,14 @@ class MainWindow(QMainWindow):
         line.setContentsMargins(theme.scale(30), theme.PAD_XS,
                                 theme.scale(12), theme.PAD_XS)
         line.setSpacing(theme.PAD_MD)
-        line.addWidget(label('Blur strength', size=10,
+        line.addWidget(label('Tint', size=10,
                              object_name='MenuRowLabel'))
         slider = QSlider(Qt.Orientation.Horizontal)
         slider.setRange(0, 100)
         slider.setPageStep(10)
         slider.setFixedWidth(theme.scale(120))
         slider.setCursor(Qt.CursorShape.PointingHandCursor)
-        slider.setAccessibleName('Blur strength')
+        slider.setAccessibleName('Tint')
         slider.setValue(self._wanted_blur())
         slider.valueChanged.connect(self.set_blur)
         line.addWidget(slider)
@@ -942,7 +942,7 @@ class MainWindow(QMainWindow):
         self._choose(opaque=bool(opaque))
 
     def _wanted_blur(self):
-        """Where the blur-strength slider stands, from 0 to 100."""
+        """Where the Tint slider stands, from 0 to 100."""
         config = self._pending_config
         if config is None:
             return theme.BLUR

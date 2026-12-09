@@ -290,7 +290,7 @@ class OperationWindow(QMainWindow):
         for key, text in (
                 ('poll', 'poll  10.2 Hz  (0 ms extra)'),
                 ('log', 'log  OFF'),
-                ('udp', 'UDP  127.0.0.1:61557  ready'),
+                ('udp', 'UDP  127.0.0.1:5056  ready'),
                 ('safety', 'discrepancy  nominal'),
         ):
             widget = QLabel(text)
@@ -358,7 +358,7 @@ class OperationWindow(QMainWindow):
         self._stop_log.clicked.connect(lambda: self._set_logging(False))
         card.add(row(self._start_log, self._stop_log, self._log_state, None))
 
-        grid, _ = field_grid([('LabVIEW UDP port', 61557),
+        grid, _ = field_grid([('LabVIEW UDP port', 5056),
                               ('Extra pass delay (ms)', 0)], width=70)
         card.add_layout(grid)
 
