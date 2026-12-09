@@ -2268,7 +2268,7 @@ Orchestration, meaning the worker threads, the live session and the LabVIEW trig
 | TDMS search and matching | `domain/tdms_capture.py` | [`tdms_capture.py:405`](flow_controller/domain/tdms_capture.py#L405) | [4.7](#47-no-response-time-and-window-timing) |
 | Analyser response test | `domain/analyser_response.py` | [`analyser_response.py:173`](flow_controller/domain/analyser_response.py#L173) | [4.7](#47-no-response-time-and-window-timing) |
 | Campaign file | `core/optimisation.py` | [`optimisation.py:129`](flow_controller/core/optimisation.py#L129) | none |
-| Campaign folder and test folders | `core/campaign_export.py` | [`campaign_export.py:286`](flow_controller/core/campaign_export.py#L286) | [5.8](#58-records-and-csv-export) |
+| Campaign folder and test folders | `core/campaign_export.py` | [`campaign_export.py:295`](flow_controller/core/campaign_export.py#L295) | [5.8](#58-records-and-csv-export) |
 | Controller | `core/optimiser_controller.py` | [`optimiser_controller.py:86`](flow_controller/core/optimiser_controller.py#L86) | none |
 | Window (UI) | `ui/qt_optimiser.py` | [`qt_optimiser.py:907`](flow_controller/ui/qt_optimiser.py#L907) | none |
 
@@ -2643,7 +2643,7 @@ pressure.
 **Import initial tests** ([`optimiser_controller.py:262`](flow_controller/core/optimiser_controller.py#L262))
 does the same from test folders ([Section 5.8](#58-records-and-csv-export)). Copy test folders, or whole
 campaign folders, from earlier campaigns into this campaign's `initial tests` folder, then press it.
-[`campaign_export.py:230`](flow_controller/core/campaign_export.py#L230) finds every folder holding a
+[`campaign_export.py:231`](flow_controller/core/campaign_export.py#L231) finds every folder holding a
 `test.json`, and [`optimisation.py:597`](flow_controller/core/optimisation.py#L597) reads the test and its
 campaign's ID and settings from that file, so the source campaign file is not needed. The rules below apply
 unchanged. The `imported_from` record names the source file given in `test.json` and the SHA-256 of
@@ -2718,6 +2718,7 @@ and TDMS files stay where LabVIEW wrote them.
 ```text
 burner\
   burner.fcbo.json
+  processed.csv             one row per test
   initial tests\            test folders copied from earlier campaigns (Section 5.7)
   burner test 001\
     raw.csv  processed.csv  flow_log.csv  test.json
@@ -2728,7 +2729,7 @@ burner\
 | --- | --- | --- |
 | `raw.csv` | Every analyser record received during the window, with the columns of the MEXA receiver log ([`records.py:25`](mexa_bridge/records.py#L25)). A result typed in by hand adds one `entered average` row with its NO, O2 and SEM. | When the window is saved; the typed row when the result is saved |
 | `flow_log.csv` | Every flow-controller pass, with the acquisition-log columns of [Section 2.5](#25-logging-and-graphs) except the `mexa_` block, plus `timestamp_utc` | When the window is saved |
-| `processed.csv` | The test's row of the CSV export below | After every change to the test |
+| `processed.csv` | The test's row of the CSV export below. The campaign folder has a `processed.csv` too, with one row per test, for comparing tests. | After every change to a test |
 | `test.json` | The test record, with its campaign's ID, file name and settings, for [Section 5.7](#57-importing-earlier-tests) | After every change to the test |
 
 Each row starts with `test`, `trial_id` and `phase`. The phase is `response delay` for samples taken
@@ -2742,7 +2743,7 @@ window writes nothing.
 
 After every save of the campaign file,
 [`optimisation.py:317`](flow_controller/core/optimisation.py#L317) calls
-[`campaign_export.py:286`](flow_controller/core/campaign_export.py#L286), which rewrites the folders of
+[`campaign_export.py:295`](flow_controller/core/campaign_export.py#L295), which rewrites the folders of
 tests that changed. Each file is written to a temporary file and swapped in. If the swap fails, usually
 because the file is open in Excel, the campaign file is still saved, the status line names the file, and
 the next save tries again. A test measured before test folders existed gets a folder with no passes or
