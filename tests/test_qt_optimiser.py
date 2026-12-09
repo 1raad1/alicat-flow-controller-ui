@@ -16,7 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np
 from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog
+from PySide6.QtWidgets import QApplication, QCheckBox, QDialog
 
 from flow_controller.core.session import FlowSession, MODE_STAGED
 from flow_controller.core.optimiser_controller import OptimiserController
@@ -158,7 +158,7 @@ class QtOptimiserTests(unittest.TestCase):
         self.targets = settings.targets(point)
         self.publish(0)
         self.controller.prepare_targets()
-        self.controller.start_window(True, True)
+        self.controller.start_window(True)
         self.publish(2)
         self.publish(5)
         window = self.controller.finish_window()
@@ -172,8 +172,39 @@ class QtOptimiserTests(unittest.TestCase):
         self.session._rebuild_assignments()
         self.publish(0)
         self.controller.prepare_targets()
-        self.controller.start_window(pilot_off=True, settled=True)
+        self.controller.start_window(settled=True)
         self.assertIsNotNone(self.controller.capture)
+
+    def test_one_tick_box_confirms_that_all_flows_are_settled(self):
+        pane = OptimiserPane(self.controller)
+        self.addCleanup(pane.close)
+        self.assertFalse(hasattr(pane, "pilot"))
+        self.assertNotIn("Pilot off", [box.text() for box in pane.findChildren(QCheckBox)])
+        with self.assertRaisesRegex(ValueError, "Confirm"):
+            pane._start()
+        self.assertIsNone(self.controller.capture)
+        pane.settled.setChecked(True)
+        pane._start()
+        self.assertIsNotNone(self.controller.capture)
+        self.publish(2)
+        self.publish(5)
+        # The window makes no separate statement about the pilot.
+        self.assertNotIn("pilot_off_confirmed", self.controller.finish_window())
+
+    def test_a_campaign_whose_windows_carry_the_old_pilot_confirmation_still_opens(self):
+        import json
+        self.controller.start_window(True)
+        self.publish(2)
+        self.publish(5)
+        self.controller.finish_window()
+        self.controller.complete(100, 10, basis_confirmed=True)
+        data = json.loads(self.controller.experiment.path.read_text(encoding="utf-8"))
+        trial = data["trials"][0]
+        for window in (trial["window"], trial["condition_log"]["measurement_window"]):
+            window["pilot_off_confirmed"] = True
+        old = Path(self.directory.name) / "old.fcbo.json"
+        old.write_text(json.dumps(data), encoding="utf-8")
+        self.assertTrue(Experiment.load(old).trials[0]["window"]["pilot_off_confirmed"])
 
     def test_nonzero_pilot_and_unconfirmed_window_rejected(self):
         with self.assertRaises(ValueError):
@@ -184,14 +215,14 @@ class QtOptimiserTests(unittest.TestCase):
                 self.session._rebuild_assignments()
                 self.publish(0, {"P": {"flow": 1.0, "sp": 1.0}})
                 with self.assertRaisesRegex(ValueError, "pilot"):
-                    self.controller.start_window(True, True)
+                    self.controller.start_window(True)
                 self.assertIsNone(self.controller.capture)
         self.publish(0, {"P": {"flow": .01, "sp": .01}})
         with self.assertRaisesRegex(ValueError, "pilot"):
-            self.controller.start_window(True, True)
+            self.controller.start_window(True)
 
     def test_complete_flow_window_and_manual_result(self):
-        self.controller.start_window(True, True)
+        self.controller.start_window(True)
         self.publish(2)
         self.publish(5)
         window = self.controller.finish_window()
@@ -219,7 +250,7 @@ class QtOptimiserTests(unittest.TestCase):
         clock.start()
         self.addCleanup(clock.stop)
         self.mexa(1)
-        self.controller.start_window(True, True, live=True)
+        self.controller.start_window(True, live=True)
 
     def test_reference_o2_copies_once_and_remains_manually_editable(self):
         dialog = ExperimentDialog(mexa=self.session.mexa)
@@ -313,6 +344,7 @@ class QtOptimiserTests(unittest.TestCase):
             self.mexa(1, o2_percent=7.654321)
             pane._new()
         self.assertEqual(self.controller.experiment.config.reference_o2, 7.654321)
+        path = path.parent / "copied-reference" / path.name
         self.assertEqual(Experiment.load(path).config.reference_o2, 7.654321)
         self.assertTrue(self.session.setpoint_queue.empty())
 
@@ -373,7 +405,7 @@ class QtOptimiserTests(unittest.TestCase):
 
     def test_live_missing_stream_never_falls_back_to_manual(self):
         with self.assertRaises(ValueError):
-            self.controller.start_window(True, True, live=True)
+            self.controller.start_window(True, live=True)
         self.assertIsNone(self.controller.capture)
 
     def test_unlogged_preview_stream_cannot_start_an_optimiser_window(self):
@@ -382,7 +414,7 @@ class QtOptimiserTests(unittest.TestCase):
             sample = self.mexa(1)
             self.session.mexa.latest = replace(sample, log_path="")
             with self.assertRaisesRegex(ValueError, "Save received MEXA logs"):
-                self.controller.start_window(True, True, live=True)
+                self.controller.start_window(True, live=True)
         self.assertIsNone(self.controller.capture)
         self.assertTrue(self.session.setpoint_queue.empty())
 
@@ -390,7 +422,7 @@ class QtOptimiserTests(unittest.TestCase):
         with patch("mexa_bridge.records.time.time", side_effect=lambda: self.clock.timestamp()):
             self.mexa(1, simulated=True)
             with self.assertRaisesRegex(ValueError, "Simulated"):
-                self.controller.start_window(True, True, live=True)
+                self.controller.start_window(True, live=True)
         self.assertIsNone(self.controller.capture)
 
     def test_live_save_stores_utc_and_rejects_tampered_means_on_reload(self):
@@ -405,7 +437,7 @@ class QtOptimiserTests(unittest.TestCase):
             Experiment.load(experiment.path)
 
     def test_manual_capture_not_affected_by_unrelated_mexa_disconnect(self):
-        self.controller.start_window(True, True)
+        self.controller.start_window(True)
         self.session.mexa.interrupted.emit("Disconnected")
         self.assertIsNotNone(self.controller.capture)
 
@@ -430,7 +462,7 @@ class QtOptimiserTests(unittest.TestCase):
     def test_raw_readings_cannot_be_saved_without_window_and_basis_confirmation(self):
         with self.assertRaises(ValueError):
             self.controller.complete(0, 10, basis_confirmed=True)
-        self.controller.start_window(True, True)
+        self.controller.start_window(True)
         self.publish(2)
         self.publish(5)
         self.controller.finish_window()
@@ -439,7 +471,7 @@ class QtOptimiserTests(unittest.TestCase):
         self.assertEqual(self.controller.experiment.pending["status"], "pending")
 
     def test_flow_loss_at_finish_cannot_commit_a_window(self):
-        self.controller.start_window(True, True)
+        self.controller.start_window(True)
         self.publish(2)
         self.publish(5)
         self.session._latest_samples["A"] = {"flow": None, "sp": None}
@@ -448,17 +480,17 @@ class QtOptimiserTests(unittest.TestCase):
         self.assertIsNone(self.controller.experiment.pending["window"])
 
     def test_missing_reading_discards_capture_not_success(self):
-        self.controller.start_window(True, True)
+        self.controller.start_window(True)
         self.publish(2, {"A": {"flow": None, "sp": None}})
         self.assertIsNone(self.controller.capture)
         self.assertIsNone(self.controller.experiment.pending["window"])
         self.assertIn("discarded", self.controller.last_message)
 
     def test_timestamp_gap_and_configuration_change_discard_capture(self):
-        self.controller.start_window(True, True)
+        self.controller.start_window(True)
         self.publish(20)
         self.assertIsNone(self.controller.capture)
-        self.controller.start_window(True, True)
+        self.controller.start_window(True)
         self.session.assignments_changed.emit(dict(self.session.assignments))
         self.assertIsNone(self.controller.capture)
 
@@ -475,10 +507,10 @@ class QtOptimiserTests(unittest.TestCase):
     def test_freshness_and_wrong_flow_block_measurements(self):
         self.clock += timedelta(seconds=30)
         with self.assertRaisesRegex(ValueError, "Fresh"):
-            self.controller.start_window(True, True)
+            self.controller.start_window(True)
         self.publish(30, {"A": {"flow": 0, "sp": self.targets["nh3_rich"]}})
         with self.assertRaisesRegex(ValueError, "proposed"):
-            self.controller.start_window(True, True)
+            self.controller.start_window(True)
 
     def test_worker_returns_one_persisted_trial_without_actuation(self):
         self.controller.invalidate("Skip fixture point")
@@ -503,7 +535,7 @@ class QtOptimiserTests(unittest.TestCase):
         self.assertEqual(pane.start_button.property("variant"), "accent")
         self.assertIsNone(pane.ask_button.property("variant"))
 
-        self.controller.start_window(True, True)
+        self.controller.start_window(True)
         self.publish(2)
         self.publish(5)
         self.controller.finish_window()
@@ -535,7 +567,7 @@ class QtOptimiserTests(unittest.TestCase):
         self.assertIsNone(pane._model_request())
         self.assertIn("second completed test", pane.model_note.text())
 
-        self.controller.start_window(True, True)
+        self.controller.start_window(True)
         self.publish(2)
         self.publish(5)
         self.controller.finish_window()

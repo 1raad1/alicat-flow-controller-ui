@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog,
 from ..core.sequence import HOLD, LINEAR, SMOOTH
 from ..core.session import SEQ_IDLE, SEQ_RECORDING, SEQ_REPLAYING
 from ..domain.roles import AIR_KEYS
+from . import qt_motion as motion
 from . import qt_theme as theme
 from .qt_widgets import label, paint_glass
 
@@ -86,6 +87,7 @@ class KeyPointDialog(QDialog):
     def __init__(self, track, *, index=None, when=0.0, value=0.0,
                  interp=HOLD, parent=None):
         super().__init__(parent)
+        motion.fade_in(self)
         editing = index is not None
         self.setWindowTitle('Edit key point' if editing else 'Add key point')
         self.setModal(True)
@@ -782,7 +784,7 @@ class CurveEditor(pg.PlotWidget):
         track = self.active_track
         if track is None:
             return
-        menu = QMenu(self)
+        menu = motion.fade_in(QMenu(self))
         if index is None:
             add_action = menu.addAction('Add key point here…')
             chosen = menu.exec(global_position)

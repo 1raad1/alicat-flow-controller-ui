@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 
 import pyte
 
+from . import qt_motion as motion
 from . import qt_theme as theme
 from .qt_widgets import Card, StatusDot, label, mono
 
@@ -815,7 +816,7 @@ class AgentLauncherPane(Card):
         self.setup_button.setProperty('density', 'compact')
         self.setup_button.setToolTip(
             'Install, sign in, or refresh detection for Codex and Claude Code.')
-        setup_menu = QMenu(self.setup_button)
+        setup_menu = motion.fade_in(QMenu(self.setup_button))
         self.sign_in_actions = {}
         for key, profile in AGENT_PROFILES.items():
             action = setup_menu.addAction(

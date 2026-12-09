@@ -1,5 +1,6 @@
 """Offscreen integration tests for the guarded analyser-response workflow."""
 
+import csv
 from datetime import datetime, timedelta, timezone
 from dataclasses import replace
 import math
@@ -16,6 +17,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+from flow_controller.core.campaign_export import case_folder
 from flow_controller.core.optimisation import Experiment
 from flow_controller.core.optimiser_controller import OptimiserController
 from flow_controller.core.session import FlowSession, MODE_STAGED
@@ -307,7 +309,7 @@ class QtAnalyserResponseTests(unittest.TestCase):
         run = self.controller.experiment.record_response_run(self.response_run(delay=5))
         self.publish(0, self.targets)
         self.mexa(0, no_ppm=10)
-        self.controller.start_window(True, True, live=True)
+        self.controller.start_window(True, live=True)
         self.assertIsNotNone(self.controller.settle_wait)
         self.assertIsNone(self.controller.capture)
         self.mono += 4
@@ -327,6 +329,15 @@ class QtAnalyserResponseTests(unittest.TestCase):
         self.assertEqual(window["pre_window_delay_s"], 5)
         self.assertEqual(window["response_run_id"], run["id"])
         self.assertEqual(window["total_observation_s"], 10)
+        # The test's folder keeps the transient too, marked apart from the averaged window.
+        folder = case_folder(self.controller.experiment.path, 1)
+        with (folder / "raw.csv").open(encoding="utf-8-sig", newline="") as handle:
+            raw = [(row["no_ppm"], row["phase"]) for row in csv.DictReader(handle)]
+        self.assertEqual(raw, [("999", "response delay"), ("100", "window"),
+                               ("102", "window"), ("104", "window")])
+        with (folder / "flow_log.csv").open(encoding="utf-8-sig", newline="") as handle:
+            phases = [row["phase"] for row in csv.DictReader(handle)]
+        self.assertEqual(phases, ["response delay", "window", "window", "window"])
 
     def test_delay_cancellation_and_freshness_fault_discard_cleanly(self):
         self.conditions()
@@ -335,7 +346,7 @@ class QtAnalyserResponseTests(unittest.TestCase):
             with self.subTest(fault=fault):
                 self.publish(0, self.targets)
                 self.mexa(0)
-                self.controller.start_window(True, True, live=True)
+                self.controller.start_window(True, live=True)
                 if fault == "cancel":
                     self.controller.cancel_window()
                 elif fault == "link":

@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 from ..core import connection_prefs
 from ..core.session import SCAN_UNITS
 from ..domain import roles, rql
+from . import qt_motion as motion
 from . import qt_theme as theme
 from .qt_widgets import (
     Card, FlowBar, StageHeader, StatusDot, label, mono, paint_glass,
@@ -68,6 +69,9 @@ def zone_colors():
     }
 
 LOG_LIMIT = 400
+#: How long the tick stays beside "Connected", in milliseconds.  The green
+#: dot says the same thing for as long as it is true.
+CONNECTED_TICK_MS = 1600
 
 
 def _config_label(config):
@@ -482,6 +486,7 @@ class GasTableDialog(QDialog):
 
     def __init__(self, session, unit, gases, parent=None):
         super().__init__(parent)
+        motion.fade_in(self)
         self._session = session
         self._unit = unit
         self._gases = dict(gases or {})
@@ -769,6 +774,9 @@ class ConnectionTab(QWidget):
         self.scan_btn.setProperty('variant', 'accent')
         self.scan_btn.clicked.connect(self._on_scan_clicked)
         row.addWidget(self.scan_btn)
+        # Turns while the scan runs and ends as a tick when it has a result.
+        self.scan_mark = motion.BusyMark()
+        row.addWidget(self.scan_mark)
         self.scan_status = label('Ready to scan', color=theme.TEXT_DIM, size=8)
         row.addWidget(self.scan_status, 1)
         card.add_layout(row)
@@ -876,6 +884,10 @@ class ConnectionTab(QWidget):
         self.conn_status = label('Not connected', color=theme.DANGER, size=9,
                                  bold=True)
         status_row.addWidget(self.conn_status)
+        # Turns while the controllers are being opened; a tick, shown for a
+        # moment, once they are.
+        self.conn_mark = motion.BusyMark()
+        status_row.addWidget(self.conn_mark)
         status_row.addStretch(1)
         self.restart_status = label('', color=theme.TEXT_DIM, size=8)
         status_row.addWidget(self.restart_status)
@@ -978,6 +990,8 @@ class ConnectionTab(QWidget):
             view.verticalScrollBar().maximum())
 
     def _on_failed(self, title, detail):
+        if not self.session.is_connecting:
+            self.conn_mark.stop()      # an attempt that never got started
         QMessageBox.critical(self, title, detail)
 
     def _on_ports(self, ports):
@@ -1044,6 +1058,7 @@ class ConnectionTab(QWidget):
         self.scan_bar.setRange(0, len(SCAN_UNITS))
         self.scan_bar.setValue(0)
         self.scan_bar.setVisible(True)
+        self.scan_mark.start()
         self.scan_status.setText('Scanning…')
         self.scan_log.setPlainText('')
         self._sync_buttons()
@@ -1062,9 +1077,14 @@ class ConnectionTab(QWidget):
         self.scan_btn.setText('Scan A–Z')
         self.scan_bar.setVisible(False)
         if result is None:
+            self.scan_mark.stop()
             self.scan_status.setText('Scan failed')
             self._sync_buttons()
             return
+        if result.controllers and not result.error:
+            self.scan_mark.succeed()
+        else:
+            self.scan_mark.stop()
         for controller in result.controllers:
             self._controllers[controller.unit] = controller
         found = len(result.controllers)
@@ -1254,6 +1274,8 @@ class ConnectionTab(QWidget):
     def _on_connecting(self, connecting):
         self.connect_btn.setText('Connecting…' if connecting
                                  else 'Connect Selected')
+        if connecting:
+            self.conn_mark.start()
         self._sync_buttons()
 
     def _on_connection_progress(self, text):
@@ -1267,6 +1289,12 @@ class ConnectionTab(QWidget):
         self.conn_status.setStyleSheet(
             f"color: {color}; background: transparent;")
         self.conn_dot.set_color(color)
+        # ``connection_changed`` also reports "not connected" as an attempt
+        # starts, which is not the attempt's result.
+        if connected and self.conn_mark.state() == motion.BusyMark.BUSY:
+            self.conn_mark.succeed(hold_ms=CONNECTED_TICK_MS)
+        elif not connected and not self.session.is_connecting:
+            self.conn_mark.stop()
         self._set_rows_locked(connected)
         if connected:
             self._rebuild_live()

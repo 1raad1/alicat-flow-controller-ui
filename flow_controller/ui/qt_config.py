@@ -33,6 +33,10 @@ DEFAULTS = {
     # True paints the window in ``bg`` with nothing showing through it, on a
     # machine that could have frosted it.
     'opaque': False,
+    # Blur strength, 0 to 100: how much the frosted window hides of what is
+    # behind it (see ``qt_theme.frost_tint``).  ``None`` is the look the
+    # ``glass`` section describes.
+    'blur': None,
     'font': {
         # Split family from fallback so the settings dialog can drive the
         # family with an installed-font dropdown while the fallback chain --
@@ -81,24 +85,28 @@ DEFAULTS = {
         'text_muted': '#b1b5bb',
         'text_dim': '#8c9199',
 
-        # The accent family is the user's palette: #950101 for fills and
-        # #3d0000 for the pressed and soft tones.  ``accent_strong`` is the
-        # fill that has to read as "on" against the sheet (a ticked box, a
-        # progress bar) and ``accent_line`` the tone for a one-pixel stroke,
-        # which the fill colour is too dark for on a dark sheet.
-        'accent': '#950101',
-        'accent_hover': '#b10a0a',
-        'accent_pressed': '#3d0000',
-        'accent_soft': '#3d0000',
-        'accent_strong': '#950101',
-        'accent_line': '#c93030',
-        'on_accent': '#ffffff',      # text drawn on top of an accent fill
-        # Pure red is kept for the stops and used for nothing else.
+        # The accent is the user's blue, #bbd5da, the same fill in both
+        # modes.  It is pale, so the text on it is dark.  ``accent_strong``
+        # is the fill that has to read as "on" against the sheet (a ticked
+        # box, a progress bar) and ``accent_line`` the tone for a one-pixel
+        # stroke; on a dark sheet the fill colour does for both.
+        # ``accent_soft`` is a selected row, a deep shade of the same hue so
+        # that bright text can sit on it.
+        'accent': '#bbd5da',
+        'accent_hover': '#cfe2e6',
+        'accent_pressed': '#93b8c0',
+        'accent_soft': '#27434a',
+        'accent_strong': '#bbd5da',
+        'accent_line': '#bbd5da',
+        'on_accent': '#10262b',      # text drawn on top of an accent fill
+        # Pure red is kept for Zero all and used for nothing else, and
+        # this orange for Zero fuel.
         'stop': '#ff0000',
         'stop_hover': '#ff3a3a',
+        'stop_fuel': '#ff8a1f',
 
         'ok': '#3ddc97',
-        'info': '#e0a8a8',
+        'info': '#a8c8cf',
         'warn': '#f2b84b',
         'amber': '#e08a2b',
         'danger': '#d9432f',
@@ -170,9 +178,9 @@ DEFAULTS = {
             'text_muted': '#4a525c',
             'text_dim': '#69717b',
 
-            # The user's light palette: #bbd5da for fills, #dff1f1 for the
-            # soft tone.  Both are pale, so text on them is dark and the
-            # strong and line tones are a deeper shade of the same hue.
+            # The same fill, with #dff1f1 for the soft tone.  Both are
+            # pale, so the strong and line tones, which have to show on a
+            # light sheet, are a deeper shade of the same hue.
             'accent': '#bbd5da',
             'accent_hover': '#a8c8cf',
             'accent_pressed': '#93b8c0',
@@ -182,6 +190,7 @@ DEFAULTS = {
             'on_accent': '#10262b',
             'stop': '#ff0000',
             'stop_hover': '#e00000',
+            'stop_fuel': '#c2570c',   # deep enough to be read as text
 
             'ok': '#12915c',
             'info': '#3f7480',
@@ -305,7 +314,7 @@ def save_mode(mode, config_path=None):
     return save_appearance(mode=mode, config_path=config_path)
 
 
-def save_appearance(mode=None, opaque=None, config_path=None):
+def save_appearance(mode=None, opaque=None, blur=None, config_path=None):
     """Record the choices the window offers, leaving the rest of the file.
 
     A choice left as ``None`` is not touched.  Returns an error string, or
@@ -326,6 +335,8 @@ def save_appearance(mode=None, opaque=None, config_path=None):
         raw['mode'] = mode if mode in MODES else MODES[0]
     if opaque is not None:
         raw['opaque'] = bool(opaque)
+    if blur is not None:
+        raw['blur'] = max(0, min(100, int(blur)))
     return save(raw, target)
 
 

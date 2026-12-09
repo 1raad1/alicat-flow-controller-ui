@@ -15,6 +15,7 @@ from ..core.experiment_plan import (
     RUN_IDLE,
     RUN_RUNNING,
 )
+from . import qt_motion as motion
 from . import qt_theme as theme
 from .qt_widgets import StatusDot, label
 
@@ -168,7 +169,7 @@ class ExperimentPlanPane(QWidget):
         self.stage.setText(f"Stage {index} of {total}: {name}")
 
     def _on_attention(self, reason):
-        box = QMessageBox(self)
+        box = motion.fade_in(QMessageBox(self))
         box.setIcon(QMessageBox.Icon.Warning)
         box.setWindowTitle("Automated test sequence needs an operator")
         box.setText(reason)

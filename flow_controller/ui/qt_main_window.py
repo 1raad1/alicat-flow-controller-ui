@@ -19,9 +19,9 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSplitter,
-    QSplitterHandle, QStackedWidget, QTabBar, QTabWidget, QVBoxLayout,
-    QWidget,
+    QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSlider,
+    QSplitter, QSplitterHandle, QStackedWidget, QTabBar, QTabWidget,
+    QVBoxLayout, QWidget, QWidgetAction,
 )
 
 from .. import APP_VERSION
@@ -29,6 +29,7 @@ from ..core.optimiser_controller import OptimiserController
 from ..core.session import FlowSession, SEQ_IDLE, SEQ_RECORDING, SEQ_REPLAYING
 from . import qt_config
 from . import qt_icons
+from . import qt_motion as motion
 from . import qt_theme as theme
 from .qt_connection_tab import ConnectionTab
 from .qt_logging_tab import LoggingTab
@@ -70,7 +71,8 @@ WINDOW_BUTTON_WIDTH = 46
 #: Icon and short label for each page, in tab order.  The tab widget keeps
 #: the full names; these are what there is room for in the first row.
 NAV = (('plug', 'Connection'), ('gauge', 'Operation'), ('chart', 'Graphs'),
-       ('flask', 'MEXA'), ('camera', 'Camera'), ('sparkles', 'Optimiser'))
+       ('flask', 'NO Analyser'), ('camera', 'Camera'),
+       ('sparkles', 'Bayesian Optimiser'))
 
 
 class WindowButton(QAbstractButton):
@@ -294,7 +296,7 @@ class MainWindow(QMainWindow):
         row.setContentsMargins(theme.PAD_MD, 0, 0, 0)
         row.setSpacing(theme.PAD_SM - 2)
 
-        self._nav_tabs = QTabBar()
+        self._nav_tabs = motion.SlidingTabBar()
         self._nav_tabs.setObjectName('TitleTabs')
         self._nav_tabs.setDocumentMode(True)
         self._nav_tabs.setExpanding(False)
@@ -314,13 +316,7 @@ class MainWindow(QMainWindow):
         self._log_button.clicked.connect(self._toggle_logging)
         row.addWidget(self._log_button)
 
-        # Filled in by ``_build_sidebar``, which builds the three safety
-        # buttons together and hands the send button up to this row.
-        self._send_slot = QHBoxLayout()
-        self._send_slot.setContentsMargins(0, 0, 0, 0)
-        row.addLayout(self._send_slot)
-
-        # Appearance: light or dark, and frosted or opaque, in a menu.
+        # Appearance: light or dark, frosted or opaque, and how frosted.
         mode = QPushButton()
         mode.setObjectName('IconButton')
         mode.setIconSize(QSize(theme.scale(15), theme.scale(15)))
@@ -462,9 +458,9 @@ class MainWindow(QMainWindow):
         tabs.addTab(self.connection_tab, 'Connection && Assignment')
         tabs.addTab(self.operation_tab, 'Operation && Monitoring')
         tabs.addTab(self.logging_tab, 'Logging && Graphs')
-        tabs.addTab(self.mexa_tab, 'MEXA analyser')
+        tabs.addTab(self.mexa_tab, 'NO Analyser')
         tabs.addTab(self.camera_tab, 'Camera')
-        tabs.addTab(self.optimiser_tab, 'Bayesian optimiser')
+        tabs.addTab(self.optimiser_tab, 'Bayesian Optimiser')
         self.operation_tab.camera_card.settings_requested.connect(
             lambda: tabs.setCurrentWidget(self.camera_tab))
 
@@ -521,29 +517,29 @@ class MainWindow(QMainWindow):
         self.layout_bar.setVisible(getattr(page, 'panel_bar', None) is not None)
 
     def _build_sidebar(self):
-        """The sidebar, and the send button it hands up to the first row.
+        """The sidebar, with the three batch buttons at its foot.
 
-        The three safety buttons are built together by ``SafetyBar`` so they
-        share one arming rule.  The two stops stay in it, at the foot of the
-        sidebar; the send goes to the first row, and asks before it writes.
+        The buttons are built together by ``SafetyBar`` so they share one
+        arming rule, and stay in its order: the send, which asks before it
+        writes, above the two stops.  Each carries its function key.
         """
         stops = SafetyBar(self.session, self._review_send, vertical=True)
         self._safety = stops
         send = stops.buttons['SET ALL FLOWS']
-        stops.layout().removeWidget(send)
-        send.setText('Set all flows')
-        send.setObjectName('TopButton')
-        send.setIcon(qt_icons.icon('send', theme.ON_ACCENT, 13))
+        send.setText(' Set all flows')
+        send.setObjectName('SideSend')
+        send.setProperty('variant', 'plain')
+        send.setIcon(qt_icons.icon('send', theme.ACCENT_LINE, 13))
         send.setIconSize(QSize(theme.scale(13), theme.scale(13)))
         send.setCursor(Qt.CursorShape.PointingHandCursor)
         send.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         send.setToolTip('Review every setpoint field against what its '
                         'controller holds, then send them together '
                         f"({SAFETY_KEYS['SET ALL FLOWS']}).")
-        self._send_slot.addWidget(send)
         self._send_button = send
+        self._send_hint = self._key_hint(send, 'SET ALL FLOWS', 'plain')
         for key, text, name, icon_color in (
-                ('ZERO FUEL', 'Zero fuel', 'StopFuel', theme.WARN),
+                ('ZERO FUEL', 'Zero fuel', 'StopFuel', theme.STOP_FUEL),
                 ('ZERO ALL', 'Zero all', 'StopAll', '#ffffff')):
             button = stops.buttons[key]
             button.setText(f'  {text}')
@@ -553,6 +549,7 @@ class MainWindow(QMainWindow):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setToolTip(
                 f"{button.toolTip().rstrip('.')} ({SAFETY_KEYS[key]}).")
+            self._key_hint(button, key, name)
 
         sidebar = Sidebar(self.session, self.camera, self.operation_tab, stops,
                           row_height=theme.scale(ROW_HEIGHT),
@@ -560,6 +557,23 @@ class MainWindow(QMainWindow):
         sidebar.page_requested.connect(self._show_page)
         self.sidebar = sidebar
         return sidebar
+
+    @staticmethod
+    def _key_hint(button, name, kind):
+        """Write a batch button's function key at its right-hand edge.
+
+        A label inside the button, which lets clicks through.  ``kind`` picks
+        its colour: a faint tone of whatever the button's own text is.
+        """
+        hint = QLabel(SAFETY_KEYS[name], button)
+        hint.setObjectName('KeyHint')
+        hint.setProperty('on', kind)
+        hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        line = QHBoxLayout(button)
+        line.setContentsMargins(0, 0, theme.scale(11), 0)
+        line.addStretch(1)
+        line.addWidget(hint)
+        return hint
 
     def _remember_sidebar(self, *_args):
         self._sidebar_width = self._split.sizes()[0]
@@ -724,19 +738,27 @@ class MainWindow(QMainWindow):
             button.style().polish(button)
 
     def _paint_send_button(self, unsent=0):
-        """Say how many setpoint fields are waiting, and stand out if any are."""
+        """Say how many setpoint fields are waiting, and fill in if any are."""
         button = getattr(self, '_send_button', None)
         if button is None:
             return
         button.setText(f' Set all flows · {unsent}' if unsent
                        else ' Set all flows')
         variant = 'accent' if unsent else 'plain'
-        if button.property('variant') != variant:
+        if button.property('variant') == variant:
+            return
+
+        def change():
             button.setProperty('variant', variant)
             button.setIcon(qt_icons.icon(
-                'send', theme.ON_ACCENT if unsent else theme.TEXT_BRIGHT, 13))
-            button.style().unpolish(button)
-            button.style().polish(button)
+                'send', theme.ON_ACCENT if unsent else theme.ACCENT_LINE, 13))
+            self._send_hint.setProperty('on', variant)
+            for widget in (button, self._send_hint):
+                widget.style().unpolish(widget)
+                widget.style().polish(widget)
+
+        # The outline and the filled button cross-fade into each other.
+        button.restyle(change)
 
     def _on_optimiser_progress(self, text):
         self._optimiser_text = str(text or '')
@@ -842,16 +864,14 @@ class MainWindow(QMainWindow):
         button = getattr(self, '_mode_button', None)
         if button is None:
             return
-        button.setIcon(qt_icons.icon(
-            'sun' if self._wanted_mode() == 'light' else 'moon',
-            theme.TEXT_BRIGHT, 15))
+        button.setIcon(qt_icons.icon('settings', theme.TEXT_BRIGHT, 15))
         button.setToolTip('Appearance')
 
     def appearance_menu(self):
         """The menu under the appearance button, ticked as things stand."""
         # A child of the window, not of the button: choosing from it can
         # rebuild the first row, and the button with it.
-        menu = QMenu(self)
+        menu = motion.fade_in(QMenu(self))
         wanted = self._wanted_mode()
         for mode, text in (('dark', 'Dark'), ('light', 'Light')):
             action = menu.addAction(text)
@@ -867,7 +887,39 @@ class MainWindow(QMainWindow):
         opaque.setChecked(self._wanted_opaque() or not can_frost)
         opaque.setEnabled(can_frost)
         opaque.triggered.connect(self.set_opaque)
+        menu.blur_slider = None
+        if can_frost and not self._wanted_opaque():
+            menu.addAction(self._blur_row(menu))
         return menu
+
+    def _blur_row(self, menu):
+        """The blur-strength slider, as an entry of the appearance menu."""
+        row = QWidget()
+        row.setObjectName('MenuRow')
+        line = QHBoxLayout(row)
+        # The text of a menu entry starts past the column of ticks.
+        line.setContentsMargins(theme.scale(30), theme.PAD_XS,
+                                theme.scale(12), theme.PAD_XS)
+        line.setSpacing(theme.PAD_MD)
+        line.addWidget(label('Blur strength', size=10,
+                             object_name='MenuRowLabel'))
+        slider = QSlider(Qt.Orientation.Horizontal)
+        slider.setRange(0, 100)
+        slider.setPageStep(10)
+        slider.setFixedWidth(theme.scale(120))
+        slider.setCursor(Qt.CursorShape.PointingHandCursor)
+        slider.setAccessibleName('Blur strength')
+        slider.setValue(self._wanted_blur())
+        slider.valueChanged.connect(self.set_blur)
+        line.addWidget(slider)
+        menu.blur_slider = slider
+        # Dragging changes the window as it goes; the file is written once.
+        before = slider.value()
+        menu.aboutToHide.connect(
+            lambda: self._save_blur() if slider.value() != before else None)
+        action = QWidgetAction(menu)
+        action.setDefaultWidget(row)
+        return action
 
     def _show_appearance_menu(self):
         menu = self.appearance_menu()
@@ -888,6 +940,32 @@ class MainWindow(QMainWindow):
     def set_opaque(self, opaque):
         """An opaque window, or the frosted one, remembered."""
         self._choose(opaque=bool(opaque))
+
+    def _wanted_blur(self):
+        """Where the blur-strength slider stands, from 0 to 100."""
+        config = self._pending_config
+        if config is None:
+            return theme.BLUR
+        return theme.blur_strength(qt_config.resolved(config)['glass'],
+                                   qt_win_frame.frost_method(),
+                                   config.get('blur'))
+
+    def set_blur(self, strength):
+        """How much the frosted window hides, changed without a rebuild.
+
+        Nothing but the window's tint depends on it, so unlike the other
+        choices it is applied at once, during a run as well.
+        """
+        strength = max(0, min(100, int(strength)))
+        if self._pending_config is not None:
+            self._pending_config['blur'] = strength
+        theme.set_blur(strength)
+        self.centralWidget().update()
+
+    def _save_blur(self):
+        error = qt_config.save_appearance(blur=theme.CONFIG.get('blur'))
+        if error:
+            self.show_message(f'Could not save the choice: {error}')
 
     def _choose(self, **choice):
         config = copy.deepcopy(self._pending_config or theme.CONFIG)
@@ -1006,7 +1084,7 @@ class MainWindow(QMainWindow):
             running.append('a sequence is '
                            + SEQ_WORDS.get(session.sequence_state, 'running'))
 
-        box = QMessageBox(self)
+        box = motion.fade_in(QMessageBox(self))
         box.setIcon(QMessageBox.Icon.Warning)
         box.setWindowTitle('Close Flow Controller?')
         box.setText('Close while ' + ', '.join(running) + '?')

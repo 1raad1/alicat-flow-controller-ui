@@ -52,6 +52,13 @@ def hex_rgb(value):
         return (0, 0, 0)
 
 
+def mix(color, other, share):
+    """``color`` with ``share`` of it kept and the rest ``other``, as hex."""
+    return '#' + ''.join(
+        f'{round(a * share + b * (1 - share)):02x}'
+        for a, b in zip(hex_rgb(color), hex_rgb(other)))
+
+
 def tint(color, alpha):
     """A config colour plus an alpha -> the RGBA tuple the painters want."""
     return hex_rgb(color) + (int(alpha),)
@@ -124,6 +131,68 @@ def font_pt(size):
     return max(6, round(size * FONT_SCALE))
 
 
+#: The alpha of the tint the window lays over Windows' blur, at the two ends
+#: of the blur-strength slider.  Where the blur is the accent the window
+#: always lays a tint; over the system backdrop, which is tinted already, the
+#: slider starts from none.
+FROST_ALPHA_RANGE = {'accent': (128, 250), 'backdrop': (0, 235)}
+
+
+def _blur_setting(value):
+    """A saved blur strength as a number from 0 to 100, or ``None``."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return max(0.0, min(100.0, float(value)))
+
+
+def frost_alpha(glass, method, strength=None):
+    """The alpha of the window's own tint, for a blur strength.
+
+    Windows fixes how wide its blur is, so strength is given by the tint laid
+    over the blur: the more of it, the less of what is behind the window
+    comes through.  With no strength chosen the alpha is the configured one.
+    """
+    if method not in FROST_ALPHA_RANGE:
+        return 0
+    strength = _blur_setting(strength)
+    if strength is None:
+        return int(glass['frost_alpha']) if method == 'accent' else 0
+    low, high = FROST_ALPHA_RANGE[method]
+    return round(low + (high - low) * strength / 100)
+
+
+def blur_strength(glass, method, strength=None):
+    """Where the slider stands: the chosen strength, or the configured look's."""
+    chosen = _blur_setting(strength)
+    if chosen is not None:
+        return round(chosen)
+    if method not in FROST_ALPHA_RANGE:
+        return 0
+    low, high = FROST_ALPHA_RANGE[method]
+    alpha = frost_alpha(glass, method)
+    return max(0, min(100, round(100 * (alpha - low) / (high - low))))
+
+
+def frost_tint(glass, method, strength=None):
+    """The window's own tint over the blur, or ``None`` for no tint."""
+    alpha = frost_alpha(glass, method, strength)
+    return tint(glass['frost'], alpha) if alpha > 0 else None
+
+
+def set_blur(strength):
+    """Change the blur strength in place.
+
+    Only the window's tint depends on it, and that is read each time the
+    window is painted, so nothing has to be rebuilt: the caller repaints.
+    """
+    CONFIG['blur'] = strength
+    glass = qt_config.resolved(CONFIG)['glass']
+    method = qt_win_frame.frost_method()
+    globals().update(
+        BLUR=blur_strength(glass, method, strength),
+        FROST_TINT=frost_tint(glass, method, strength) if FROSTED else None)
+
+
 def scale(pixels):
     """Scale a design-time pixel width by the user's base font size.
 
@@ -179,6 +248,7 @@ def apply(config=None):
         ACCENT_SOFT=colors['accent_soft'], ACCENT_STRONG=colors['accent_strong'],
         ACCENT_LINE=colors['accent_line'],
         STOP=colors['stop'], STOP_HOVER=colors['stop_hover'],
+        STOP_FUEL=colors['stop_fuel'],
         OK=colors['ok'], INFO=colors['info'], WARN=colors['warn'],
         AMBER=colors['amber'], DANGER=colors['danger'],
         DANGER_HOVER=colors['danger_hover'], TEAL=colors['teal'],
@@ -223,9 +293,11 @@ def apply(config=None):
         INK=ink, WELL=hex_rgb(glass['well']),
         WELL_GAIN=float(glass['well_gain']),
         FROSTED=frosted, OPAQUE=opaque,
-        # The window's own tint, where the blur comes with none.
-        FROST_TINT=(tint(glass['frost'], glass['frost_alpha'])
-                    if frosted and method == 'accent' else None),
+        BLUR=blur_strength(glass, method, palette.get('blur')),
+        # The window's own tint: all the tint there is where the blur comes
+        # with none, and the chosen blur strength everywhere.
+        FROST_TINT=(frost_tint(glass, method, palette.get('blur'))
+                    if frosted else None),
         GLASS_TINT=(tint(glass['tint'], glass['tint_alpha'])
                     if frosted else lift),
         GLASS_TINT_SOFT=(tint(glass['tint_soft'], glass['tint_soft_alpha'])
@@ -371,7 +443,6 @@ QLabel[face="mono"] {{ font-family: {FONT_MONO}; }}
     border-color: {rgba(hex_rgb(DANGER_HOVER) + (130,))};
 }}
 #LogButton[state="idle"] {{ color: {TEXT_MUTED}; }}
-#TopButton {{ padding: 5px 11px; font-weight: 500; }}
 
 #SideHeading {{ color: {TEXT_DIM}; font-size: {pt(8)}pt; }}
 #SideMeta {{ color: {TEXT_DIM}; font-size: {pt(8)}pt;
@@ -395,17 +466,40 @@ QLabel[face="mono"] {{ font-family: {FONT_MONO}; }}
 #SideRow[on="1"] #SideRowSub {{ color: {INFO}; }}
 #MiniButton {{ padding: 2px 9px; font-size: {pt(8)}pt; }}
 
-/* The two stops.  Zero fuel is an outline, Zero all a filled block: the one
-   that shuts everything is the one the eye has to find first. */
+/* The send, above the stops and shaped like them.  It is always in the
+   accent colour: an outline while nothing is waiting, and the filled accent
+   button once a field is. */
+#SideSend {{ text-align: left; padding: 8px 12px; font-weight: 500; }}
+#SideSend[variant="plain"] {{
+    color: {ACCENT_LINE};
+    background-color: {rgba(hex_rgb(ACCENT_LINE) + (24,))};
+    border-color: {rgba(hex_rgb(ACCENT_LINE) + (120,))};
+}}
+#SideSend[variant="plain"]:hover {{
+    background-color: {rgba(hex_rgb(ACCENT_LINE) + (52,))};
+    border-color: {ACCENT_LINE}; }}
+
+/* The function key at the right-hand edge of each of the three, in a faint
+   tone of the button's own text. */
+#KeyHint {{ font-family: {FONT_MONO}; font-size: {pt(8)}pt;
+            color: {TEXT_DIM}; }}
+#KeyHint[on="accent"] {{ color: {mix(ON_ACCENT, ACCENT, 0.6)}; }}
+#KeyHint[on="plain"] {{ color: {mix(ACCENT_LINE, BG, 0.6)}; }}
+#KeyHint[on="StopFuel"] {{ color: {mix(STOP_FUEL, BG, 0.6)}; }}
+#KeyHint[on="StopAll"] {{ color: {mix('#ffffff', STOP, 0.62)}; }}
+#KeyHint:disabled {{ color: rgba(255, 255, 255, 44); }}
+
+/* The two stops.  Zero fuel is an orange outline, Zero all a block of pure
+   red: the one that shuts everything is the one the eye has to find first. */
 #StopFuel {{
-    color: {WARN}; font-weight: 600; text-align: left;
+    color: {STOP_FUEL}; font-weight: 600; text-align: left;
     padding: 8px 12px;
-    background-color: {rgba(hex_rgb(WARN) + (24,))};
-    border: 1px solid {rgba(hex_rgb(WARN) + (120,))};
+    background-color: {rgba(hex_rgb(STOP_FUEL) + (24,))};
+    border: 1px solid {rgba(hex_rgb(STOP_FUEL) + (120,))};
     border-radius: {RADIUS_CONTROL}px;
 }}
-#StopFuel:hover {{ background-color: {rgba(hex_rgb(WARN) + (52,))};
-                   border-color: {WARN}; }}
+#StopFuel:hover {{ background-color: {rgba(hex_rgb(STOP_FUEL) + (52,))};
+                   border-color: {STOP_FUEL}; }}
 #StopAll {{
     color: #ffffff; font-weight: 600; text-align: left;
     padding: 11px 12px;
@@ -415,7 +509,8 @@ QLabel[face="mono"] {{ font-family: {FONT_MONO}; }}
 }}
 #StopAll:hover {{ background-color: {STOP_HOVER};
                   border-color: {STOP_HOVER}; }}
-#StopFuel:disabled, #StopAll:disabled {{
+#StopFuel:disabled, #StopAll:disabled,
+#SideSend[variant="plain"]:disabled {{
     color: {TEXT_DIM};
     background-color: rgba(255, 255, 255, 6);
     border-color: rgba(255, 255, 255, 14);
@@ -454,6 +549,9 @@ QTabBar::tab:selected {{
     color: {TEXT_BRIGHT};
     background-color: rgba(255, 255, 255, 26);
 }}
+/* The first row's tabs: the block behind the current one is painted by
+   ``qt_motion.SlidingTabBar``, which slides it to the tab just chosen. */
+#TitleTabs::tab:selected {{ background-color: transparent; }}
 
 /* ---- Card interior ------------------------------------------------- */
 /* The card frame itself is painted, not styled — see qt_widgets.Card. */
@@ -552,6 +650,8 @@ QMenu::indicator {{
     margin-left: 8px;
 }}
 QMenu::indicator:checked {{ image: {_chevron('tick', ACCENT_LINE)}; }}
+#MenuRow {{ background-color: transparent; }}
+#MenuRowLabel {{ color: {TEXT}; }}
 QMenu#CombustionSettingsMenu {{
     background-color: {BG_CARD_ALT};
     border: 1px solid {BORDER};
@@ -670,10 +770,12 @@ QCheckBox::indicator {{
     background-color: rgba(0, 0, 0, 92);
 }}
 QCheckBox::indicator:hover {{ border-color: {ACCENT_LINE}; }}
+/* Filled and ticked.  The fill alone is not enough: in dark mode it is pale,
+   and a pale box with nothing in it reads as an empty one. */
 QCheckBox::indicator:checked {{
     background-color: {ACCENT_STRONG};
     border-color: {ACCENT_LINE};
-    image: none;
+    image: {_chevron('tick', BG_CARD)};
 }}
 
 QSlider::groove:horizontal {{ height: 4px; border-radius: 2px;
