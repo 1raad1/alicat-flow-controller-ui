@@ -3,8 +3,6 @@
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-import csv
-import json
 import os
 from pathlib import Path
 import tempfile
@@ -18,7 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np
 from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QLabel
+from PySide6.QtWidgets import QApplication, QCheckBox, QDialog
 
 from flow_controller.core.session import FlowSession, MODE_STAGED
 from flow_controller.core.optimiser_controller import OptimiserController
@@ -27,7 +25,7 @@ from flow_controller.ui.qt_main_window import MainWindow
 from flow_controller.domain.response_maps import predict_slice
 from flow_controller.ui.qt_optimiser import ExperimentDialog, OptimiserPane, SLICE_POINTS
 from flow_controller.ui.qt_operation_tab import OperationTab
-from flow_controller.core.optimisation import Experiment, PILOT_OFF, PILOT_RECORDED
+from flow_controller.core.optimisation import Experiment
 from mexa_bridge.protocol import simulated_cycle
 from mexa_bridge.records import ReceivedSample, make_packet
 
@@ -77,7 +75,6 @@ class QtOptimiserTests(unittest.TestCase):
         self.session.shutdown()
 
     def publish(self, seconds, overrides=None):
-        self.seconds = seconds
         self.clock = datetime(2026, 8, 27, 12) + timedelta(seconds=seconds)
         samples = {}
         for role, unit in self.session.assignments.items():
@@ -90,16 +87,11 @@ class QtOptimiserTests(unittest.TestCase):
     def test_prepare_populates_ui_but_never_queues_commands(self):
         tab = OperationTab(self.session, optimiser=self.controller)
         self.addCleanup(tab.close)
-        # The pilot is not part of a test, so its field is the operator's.
-        tab._cards["P"].entry.setText("1.5")
         self.controller.prepare_targets()
         self.assertTrue(self.session.setpoint_queue.empty())
         for unit, card in tab._cards.items():
-            if unit != "P":
-                self.assertAlmostEqual(float(card.entry.text()),
-                                       self.targets.get(tab._card_keys[unit], 0), places=5)
-        self.assertEqual(tab._cards["P"].entry.text(), "1.5")
-        self.assertIn("pilot field left as it is", self.controller.last_message)
+            self.assertAlmostEqual(float(card.entry.text()), self.targets.get(tab._card_keys[unit], 0), places=5)
+        self.assertEqual(float(tab._cards["P"].entry.text()), 0)
 
     def test_new_experiment_initial_points_follow_active_dimensions(self):
         dialog = ExperimentDialog()
@@ -182,178 +174,52 @@ class QtOptimiserTests(unittest.TestCase):
         self.controller.prepare_targets()
         self.controller.start_window(settled=True)
         self.assertIsNotNone(self.controller.capture)
-        self.publish(2)
-        self.publish(5)
-        # With no pilot line there is nothing to record.
-        self.assertEqual(self.controller.finish_window()["pilot_flows"], {})
 
-    def test_a_window_needs_only_the_settled_confirmation(self):
-        with self.assertRaisesRegex(ValueError, "Confirm stable"):
-            self.controller.start_window()
-        self.assertIsNone(self.controller.capture)
+    def test_one_tick_box_confirms_that_all_flows_are_settled(self):
         pane = OptimiserPane(self.controller)
         self.addCleanup(pane.close)
         self.assertFalse(hasattr(pane, "pilot"))
-        self.assertNotIn("Pilot off", [box.text() for box in (pane.settled, pane.live, pane.photo)])
+        self.assertNotIn("Pilot off", [box.text() for box in pane.findChildren(QCheckBox)])
+        with self.assertRaisesRegex(ValueError, "Confirm"):
+            pane._start()
+        self.assertIsNone(self.controller.capture)
         pane.settled.setChecked(True)
         pane._start()
         self.assertIsNotNone(self.controller.capture)
-
-    def test_any_pilot_fuel_may_burn_during_a_window(self):
-        for index, gas in enumerate(("NH3", "H2", "CH4")):
-            with self.subTest(gas=gas):
-                self.session.selection["P"] = (gas, "Pilot")
-                self.session._rebuild_assignments()
-                self.publish(10 * index, {"P": {"flow": 1.0, "sp": 1.0}})
-                self.controller.start_window(True)
-                self.assertIsNotNone(self.controller.capture)
-                self.assertEqual(self.controller.capture.pilot_rows[0]["P"]["role"],
-                                 gas.lower() + "_pilot")
-                self.controller.cancel_window()
-
-    def test_a_burning_pilot_is_recorded_with_the_test(self):
-        pilot = {"P": {"flow": 1.02, "sp": 1.0}}
-        self.publish(0, pilot)
-        self.controller.start_window(True)
-        self.publish(2, {"P": {"flow": .98, "sp": 1.0}})
-        self.publish(5, pilot)
-        window = self.controller.finish_window()
-        self.assertNotIn("pilot_off_confirmed", window)
-        record = window["pilot_flows"]["P"]
-        self.assertEqual(record["role"], "ch4_pilot")
-        self.assertEqual(record["count"], 3)
-        self.assertEqual(record["setpoint_slpm"], 1.0)
-        self.assertAlmostEqual(record["mean_slpm"], (1.02 + .98 + 1.02) / 3)
-        self.assertEqual((record["min_slpm"], record["max_slpm"]), (.98, 1.02))
-        # The pilot fuel is not part of the operating point or the power.
-        self.assertNotIn("ch4_pilot", window["mean_flows"])
-        self.assertAlmostEqual(window["power_kw"], 10, delta=.05)
-
-        self.controller.complete(100, 10, basis_confirmed=True)
-        trial = self.controller.experiment.trials[0]
-        log = trial["condition_log"]
-        self.assertEqual(log["requested_condition"]["pilot_requirement"], PILOT_RECORDED)
-        self.assertEqual(log["measurement_window"]["pilot_flows"], window["pilot_flows"])
-        reopened = Experiment.load(self.controller.experiment.path)
-        self.assertEqual(reopened.data["pilot"], PILOT_RECORDED)
-        self.assertEqual(reopened.trials[0]["window"]["pilot_flows"], window["pilot_flows"])
-
-        export = Path(self.directory.name) / "tests.csv"
-        reopened.export_csv(export)
-        with export.open(encoding="utf-8-sig", newline="") as handle:
-            row = next(csv.DictReader(handle))
-        self.assertEqual(row["pilot_lines"], "P ch4_pilot")
-        self.assertAlmostEqual(float(row["pilot_flow_slpm"]), record["mean_slpm"])
-
-        pane = OptimiserPane(self.controller)
-        self.addCleanup(pane.close)
-        pane.refresh()
-        texts = [item.text() for item in pane.findChildren(QLabel)]
-        self.assertIn("Pilot  ·  CH4 1.01 SLPM", texts)
-
-    def test_a_pilot_that_is_off_is_recorded_as_off(self):
-        self.controller.start_window(True)
         self.publish(2)
         self.publish(5)
-        window = self.controller.finish_window()
-        record = window["pilot_flows"]["P"]
-        self.assertEqual((record["setpoint_slpm"], record["mean_slpm"]), (0.0, 0.0))
-        self.controller.complete(100, 10, basis_confirmed=True)
-        pane = OptimiserPane(self.controller)
-        self.addCleanup(pane.close)
-        pane.refresh()
-        self.assertIn("Pilot  ·  off", [item.text() for item in pane.findChildren(QLabel)])
+        # The window makes no separate statement about the pilot.
+        self.assertNotIn("pilot_off_confirmed", self.controller.finish_window())
 
-    def test_the_pilot_must_hold_its_setpoint_through_the_window(self):
-        self.publish(0, {"P": {"flow": .5, "sp": 1.0}})
-        with self.assertRaisesRegex(ValueError, "pilot is not at its setpoint"):
-            self.controller.start_window(True)
-        self.assertIsNone(self.controller.capture)
-
-        for name, later, reason in (
-                ("setpoint moved", {"flow": 1.5, "sp": 1.5}, "pilot setpoint changed"),
-                ("flow fell away", {"flow": .4, "sp": 1.0}, "pilot is not at its setpoint")):
-            with self.subTest(name=name):
-                self.publish(self.seconds + 10, {"P": {"flow": 1.0, "sp": 1.0}})
-                self.controller.start_window(True)
-                self.publish(self.seconds + 2, {"P": later})
-                self.assertIsNone(self.controller.capture)
-                self.assertIn("Window discarded", self.controller.last_message)
-                self.assertIn(reason, self.controller.last_message)
-                self.assertIsNone(self.controller.experiment.pending.get("window"))
-
-    def test_other_lines_outside_the_test_must_still_be_off(self):
-        self.session.selection["X"] = ("CH4", "Zone 1")
-        self.session._rebuild_assignments()
-        self.publish(0, {"X": {"flow": 1.0, "sp": 1.0}})
-        with self.assertRaisesRegex(ValueError, "not part of this test"):
-            self.controller.start_window(True)
-        self.assertIsNone(self.controller.capture)
-
-    def _saved_under_the_pilot_off_rule(self):
-        """A campaign file as written before the pilot was allowed to burn."""
+    def test_a_campaign_whose_windows_carry_the_old_pilot_confirmation_still_opens(self):
+        import json
         self.controller.start_window(True)
         self.publish(2)
         self.publish(5)
         self.controller.finish_window()
         self.controller.complete(100, 10, basis_confirmed=True)
         data = json.loads(self.controller.experiment.path.read_text(encoding="utf-8"))
-        data["pilot"] = PILOT_OFF
         trial = data["trials"][0]
         for window in (trial["window"], trial["condition_log"]["measurement_window"]):
-            del window["pilot_flows"]
             window["pilot_off_confirmed"] = True
-        trial["condition_log"]["requested_condition"]["pilot_requirement"] = PILOT_OFF
-        return data
-
-    def test_a_campaign_saved_under_the_pilot_off_rule_still_opens(self):
-        data = self._saved_under_the_pilot_off_rule()
         old = Path(self.directory.name) / "old.fcbo.json"
         old.write_text(json.dumps(data), encoding="utf-8")
-        experiment = Experiment.load(old)
-        self.assertEqual(experiment.trials[0]["condition_log"]["requested_condition"]
-                         ["pilot_requirement"], PILOT_OFF)
-        export = Path(self.directory.name) / "old.csv"
-        experiment.export_csv(export)
-        with export.open(encoding="utf-8-sig", newline="") as handle:
-            row = next(csv.DictReader(handle))
-        self.assertEqual((row["pilot_lines"], float(row["pilot_flow_slpm"])), ("", 0.0))
+        self.assertTrue(Experiment.load(old).trials[0]["window"]["pilot_off_confirmed"])
 
-        # Its next test is measured under the new rule and says so.
-        self.controller.load(old)
-        self.controller.experiment.add_trial({"point": [.4, 1.3, .6], "method": "test"})
-        self.targets = self.settings.targets([.4, 1.3, .6])
-        self.publish(20, {"P": {"flow": 1.0, "sp": 1.0}})
-        self.controller.start_window(True)
-        self.publish(22, {"P": {"flow": 1.0, "sp": 1.0}})
-        self.publish(25, {"P": {"flow": 1.0, "sp": 1.0}})
-        self.controller.finish_window()
-        self.controller.complete(100, 10, basis_confirmed=True)
-        first, second = Experiment.load(old).trials
-        self.assertEqual(first["condition_log"]["requested_condition"]["pilot_requirement"],
-                         PILOT_OFF)
-        self.assertEqual(second["condition_log"]["requested_condition"]["pilot_requirement"],
-                         PILOT_RECORDED)
-
-    def test_a_window_that_says_nothing_about_the_pilot_is_refused(self):
-        data = self._saved_under_the_pilot_off_rule()
-        path = Path(self.directory.name) / "broken.fcbo.json"
-        for change in (
-                lambda window: window.pop("pilot_off_confirmed"),
-                lambda window: window.update(pilot_off_confirmed=False),
-                lambda window: (window.pop("pilot_off_confirmed"),
-                                window.update(pilot_flows={"P": {"role": "ch4_pilot"}})),
-                lambda window: (window.pop("pilot_off_confirmed"), window.update(pilot_flows={
-                    "P": {"role": "ch4_pilot", "count": 3, "setpoint_slpm": 1.0,
-                          "mean_slpm": 2.0, "sd_slpm": 0.0, "min_slpm": 2.0,
-                          "max_slpm": 2.0}}))):
-            broken = json.loads(json.dumps(data))
-            trial = broken["trials"][0]
-            for window in (trial["window"], trial["condition_log"]["measurement_window"]):
-                change(window)
-            path.write_text(json.dumps(broken), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "[Pp]ilot"):
-                Experiment.load(path)
+    def test_nonzero_pilot_and_unconfirmed_window_rejected(self):
+        with self.assertRaises(ValueError):
+            self.controller.start_window()
+        for gas in ("NH3", "H2", "CH4"):
+            with self.subTest(gas=gas):
+                self.session.selection["P"] = (gas, "Pilot")
+                self.session._rebuild_assignments()
+                self.publish(0, {"P": {"flow": 1.0, "sp": 1.0}})
+                with self.assertRaisesRegex(ValueError, "pilot"):
+                    self.controller.start_window(True)
+                self.assertIsNone(self.controller.capture)
+        self.publish(0, {"P": {"flow": .01, "sp": .01}})
+        with self.assertRaisesRegex(ValueError, "pilot"):
+            self.controller.start_window(True)
 
     def test_complete_flow_window_and_manual_result(self):
         self.controller.start_window(True)

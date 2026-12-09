@@ -39,7 +39,6 @@ FUEL_KEYS = frozenset({
     'nh3_pilot', 'h2_pilot', 'ch4_pilot',
 })
 AIR_KEYS = frozenset({'rich_air', 'lean_air'})
-PILOT_KEYS = frozenset({'nh3_pilot', 'h2_pilot', 'ch4_pilot'})
 
 #: Roles whose setpoint is always approached as a ramp rather than a step.
 #: The pilot and the air stages feed a lit flame; a step change there is a

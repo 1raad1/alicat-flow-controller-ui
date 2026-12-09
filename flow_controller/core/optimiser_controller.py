@@ -13,13 +13,12 @@ import uuid
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
 from .analyser_response_controller import AnalyserResponseController
-from .optimisation import (Experiment, MeasurementWindow, FLOW_ABS_TOL, FLOW_REL_TOL, atomic_save,
-                           check_pilot)
+from .optimisation import Experiment, MeasurementWindow, FLOW_ABS_TOL, FLOW_REL_TOL, atomic_save
 from ..domain.bayesian import finite, suggest
 from ..domain.convergence import DEFAULT_CONSECUTIVE, DEFAULT_MIN_IMPROVEMENT_PPM
 from ..domain.pressure import load_pressure_result, process_pressure_file
 from ..domain.tdms_capture import validate_tdms_source, folder_snapshot, find_tdms_capture, process_tdms_capture
-from ..domain.roles import ROLE_MAP, PILOT_KEYS
+from ..domain.roles import ROLE_MAP
 from mexa_bridge.records import LiveWindow, epoch
 
 
@@ -360,8 +359,8 @@ class OptimiserController(QObject):
         self.session.set_autocalc_request(self.experiment.config.request(self.experiment.pending["point"]))
         self.session.set_targets(targets)
         self.targets_ready.emit(dict(targets))
-        self._say("Target fields loaded, with unused lines at zero and the pilot field left as it "
-                  "is; no commands sent. Review all fields and transitions before applying.")
+        self._say("Target fields loaded, including pilot/unused lines at zero; no commands sent. "
+                  "Review all fields and transitions before applying.")
         return targets
 
     def _checked_readings(self, targets):
@@ -377,31 +376,23 @@ class OptimiserController(QObject):
         samples = self.session.latest_samples()  # never fall back to cached good data
         flows = {role: 0.0 for role in targets}
         setpoints = {role: 0.0 for role in targets}
-        pilot = {}
         for unit in self.session.assigned_units():
             pair = self.session.selection[unit]
             role = ROLE_MAP.get(tuple(pair))
             target = targets.get(role, 0.0)
             sample = samples.get(unit, {})
-            if role in PILOT_KEYS and role not in targets:
-                # The pilot has no target: off or burning, it is recorded, and
-                # it only has to be holding its own setpoint.
-                value, setpoint = check_pilot(unit, sample.get("flow"), sample.get("sp"))
-                pilot[unit] = {"role": role, "flow": value, "setpoint": setpoint}
-                continue
             value = finite(sample.get("flow"), f"Fresh flow for unit {unit}")
             setpoint = finite(sample.get("sp"), f"Fresh setpoint for unit {unit}")
             tolerance = max(FLOW_ABS_TOL, FLOW_REL_TOL * target)
             setpoint_tolerance = 1e-6 if target == 0 else tolerance
             if abs(value - target) > tolerance or abs(setpoint - target) > setpoint_tolerance:
                 if role not in targets:
-                    raise ValueError(f"Unit {unit}: every gas line that is not part of this test "
-                                     "must be off for the measurement.")
+                    raise ValueError(f"Unit {unit}: pilot and all additional gas lines must be off for this measurement.")
                 raise ValueError(f"Unit {unit} is not at the proposed condition. Re-settle before measuring.")
             if role in targets:
                 flows[role] = value
                 setpoints[role] = setpoint
-        return stamp, flows, setpoints, pilot
+        return stamp, flows, setpoints
 
     def _measurement_context(self):
         """Return compact, read-only rig metadata for a condition boundary."""
@@ -444,7 +435,7 @@ class OptimiserController(QObject):
         self._require_idle()
         targets = self._pending_targets()
         if not settled:
-            raise ValueError("Confirm settled burner/flows before arming LabVIEW.")
+            raise ValueError("Confirm that the burner and all flows are settled before arming LabVIEW.")
         if self.experiment.pending.get("window"):
             raise ValueError("This trial already has a saved window.")
         self._checked_readings(targets)
@@ -509,7 +500,7 @@ class OptimiserController(QObject):
                 if not self.session.logging_active:
                     raise ValueError("Could not open the flow CSV log. Check its destination before recording again.")
                 targets = self._pending_targets()
-                stamp, flows, setpoints, pilot = self._checked_readings(targets)
+                stamp, flows, setpoints = self._checked_readings(targets)
                 live = self._labview_options.get("live", False)
                 baseline = self.session.mexa.checked_sample() if live else None
                 delay = self.experiment.response_delay_seconds if live else 0.0
@@ -520,8 +511,7 @@ class OptimiserController(QObject):
                                     "response_run_id": run.get("id") if delay else None,
                                     "source": deepcopy(self._armed_tdms_source),
                                     "baseline": deepcopy(self._tdms_baseline)}
-                self._begin_window(stamp, flows, setpoints=setpoints, targets=targets,
-                                   baseline=baseline, pilot=pilot)
+                self._begin_window(stamp, flows, setpoints=setpoints, targets=targets, baseline=baseline)
                 self._labview_started = True
                 self.session.labview_stop_deferred = True
                 self._labview_log_owned = self.session.log_path if self.session.logging_active else None
@@ -779,11 +769,11 @@ class OptimiserController(QObject):
         targets = self._pending_targets()
         if not settled:
             raise ValueError(
-                "Confirm stable burner/flows. The analyser must already be settled "
-                "unless this campaign has a selected response-delay calibration.")
+                "Confirm that the burner and all flows are settled. The analyser must already be "
+                "settled unless this campaign has a selected response-delay calibration.")
         if self.experiment.pending.get("window"):
             raise ValueError("This test already has a completed window. Save its result or mark it invalid.")
-        stamp, flows, setpoints, pilot = self._checked_readings(targets)
+        stamp, flows, setpoints = self._checked_readings(targets)
         baseline = self.session.mexa.checked_sample() if live else None
         self._labview_started = False
         self._pressure_error = None
@@ -800,10 +790,10 @@ class OptimiserController(QObject):
             self.changed.emit()
             return
         self._begin_window(stamp, flows, setpoints=setpoints, targets=targets,
-                           baseline=baseline, pilot=pilot)
+                           baseline=baseline)
 
     def _begin_window(self, stamp, flows, *, setpoints, targets, baseline=None, delay=0.0,
-                      response_run_id=None, pilot=None):
+                      response_run_id=None):
         """Start averaging after any response delay has elapsed."""
         live = baseline is not None
         mexa_capture = LiveWindow(baseline) if live else None
@@ -811,12 +801,12 @@ class OptimiserController(QObject):
         self.capture = MeasurementWindow(
             self.experiment.config, targets, self.session.assignments,
             rig_context=self._measurement_context(), flow_audit_log=flow_log)
-        self.capture.add(stamp, flows, setpoints, pilot)
+        self.capture.add(stamp, flows, setpoints)
         self.mexa_capture = mexa_capture
         self._capture_delay = float(delay)
         self._response_run_id = response_run_id
         photo = self._request_photo()
-        self._say(("Capturing flows and new MEXA samples. Keep the condition steady."
+        self._say(("Capturing flows and new MEXA samples. Keep the pilot off and condition steady."
                    if live else "Capturing flows. Average raw dry NO and O2 over the same window.")
                   + photo)
         self.changed.emit()
@@ -825,14 +815,14 @@ class OptimiserController(QObject):
         if self.capture is None:
             return
         try:
-            stamp, flows, setpoints, pilot = self._checked_readings(self.capture.targets)
+            stamp, flows, setpoints = self._checked_readings(self.capture.targets)
             if (self.capture.stamps and
                     (stamp - self.capture.stamps[-1]).total_seconds() > max(5, 3 * self.session.poll_interval_s)):
                 raise ValueError("A gap in flow telemetry interrupted the measurement.")
             if (self.capture.stamps and
                     (stamp - self.capture.stamps[0]).total_seconds() > 3600):
                 raise ValueError("The measurement exceeded the one-hour capture limit.")
-            self.capture.add(stamp, flows, setpoints, pilot)
+            self.capture.add(stamp, flows, setpoints)
             if self.mexa_capture:
                 self.session.mexa.checked_sample()
             elapsed = (self.capture.stamps[-1] - self.capture.stamps[0]).total_seconds()
@@ -949,7 +939,7 @@ class OptimiserController(QObject):
         if self.settle_wait:
             try:
                 baseline = self.session.mexa.checked_sample()
-                stamp, flows, setpoints, pilot = self._checked_readings(self.settle_wait["targets"])
+                stamp, flows, setpoints = self._checked_readings(self.settle_wait["targets"])
                 elapsed = self._clock() - self.settle_wait["started"]
                 remaining = max(0.0, self.settle_wait["delay_s"] - elapsed)
                 if remaining > 0:
@@ -962,7 +952,7 @@ class OptimiserController(QObject):
                 self._begin_window(
                     stamp, flows, setpoints=setpoints, targets=wait["targets"], baseline=baseline,
                     delay=wait["delay_s"],
-                    response_run_id=wait.get("response_run_id"), pilot=pilot)
+                    response_run_id=wait.get("response_run_id"))
             except ValueError as exc:
                 self.cancel_window(f"Window discarded during response delay: {exc}")
             return

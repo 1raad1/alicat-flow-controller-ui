@@ -539,7 +539,7 @@ class ExperimentDialog(QDialog):
         scroll.setWidget(content)
         outer.addWidget(scroll)
         layout.addWidget(note(
-            "NH3/H2, rich stage 1 and lean overall. Enter a rig-approved search "
+            "Pilot-off NH3/H2, rich stage 1 and lean overall. Enter a rig-approved search "
             "region; these bounds do not establish flame stability or safe transitions."))
         form = QFormLayout()
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
@@ -835,17 +835,6 @@ def _value_grid(pairs):
         row.addLayout(cell)
     row.addStretch(1)
     return holder
-
-
-def pilot_text(window):
-    """What the pilot did during one saved window, or '' when nothing says."""
-    pilot = window.get("pilot_flows")
-    if pilot:
-        if all(item["setpoint_slpm"] == 0 for item in pilot.values()):
-            return "off"
-        return ",  ".join(f"{item['role'].split('_')[0].upper()} {item['mean_slpm']:.3g} SLPM"
-                          for _unit, item in sorted(pilot.items()))
-    return "off" if window.get("pilot_off_confirmed") is True else ""
 
 
 class _Sheet(QFrame):
@@ -1201,9 +1190,9 @@ class OptimiserPane(QWidget):
         checks = QHBoxLayout()
         checks.setSpacing(theme.scale(18))
         self.settled = QCheckBox("Flows settled")
-        self.settled.setToolTip("Burner and flows, the pilot included, are settled; the analyser is "
-                                "settled or a calibrated delay is available. The pilot may be off or "
-                                "burning: its flow is recorded with the test.")
+        self.settled.setToolTip("The burner and all flows are settled, with the pilot and every line "
+                                "outside this test at zero; the analyser is settled or a calibrated "
+                                "delay is available.")
         self.live = QCheckBox("Live MEXA capture")
         self.live.setToolTip(
             "Capture NO/O2 automatically from the MEXA network link. Connect in the NO Analyser tab "
@@ -1297,9 +1286,6 @@ class OptimiserPane(QWidget):
                 line.addWidget(label(f"NO {result['no_ppm']:.4g} ppm raw  ·  O2 {result['o2_percent']:.4g} %",
                                      color=theme.TEXT_MUTED, size=8, monospace=True))
             body.addLayout(line)
-            pilot = pilot_text(window)
-            if pilot:
-                body.addWidget(label("Pilot  ·  " + pilot, color=theme.TEXT_MUTED, size=9))
         pressure = trial.get("pressure")
         pairs = _dual_transducers(pressure)
         if pairs:
@@ -1348,7 +1334,7 @@ class OptimiserPane(QWidget):
         else:
             config = experiment.config
             planned = experiment.planned_tests
-            self.intro_title.setText(f"Lowest NO at {config.reference_o2:g} % O2")
+            self.intro_title.setText(f"Lowest NO at {config.reference_o2:g} % O2, pilot off")
             self.intro_text.setText(
                 "The optimiser proposes an operating point. Load its target fields, send the flows "
                 "from the Operation page, and one measurement window gives one corrected NO value "

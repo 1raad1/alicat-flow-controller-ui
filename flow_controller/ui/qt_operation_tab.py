@@ -746,10 +746,7 @@ class OperationTab(QWidget):
     def _load_optimiser_targets(self, targets):
         """Populate fields only; never emit a setpoint request here."""
         for unit, card in self._cards.items():
-            role = self._card_keys[unit]
-            if role in roles.PILOT_KEYS and role not in targets:
-                continue    # the pilot is not part of a test: its field is the operator's
-            card.entry.setText(f"{targets.get(role, 0.0):.6f}")
+            card.entry.setText(f"{targets.get(self._card_keys[unit], 0.0):.6f}")
         request = self.session.autocalc_request
         for name, value in (
                 ('Power (kW)', request.power_kw),
@@ -757,9 +754,8 @@ class OperationTab(QWidget):
                 ('Stage 1 split (%)', request.split_rich * 100),
                 ('φ stage 1', request.phi_stage1), ('φ global', request.phi_global)):
             self._calc_fields[name].setText(f'{value:.8g}')
-        self.calc_status.setText('Optimiser targets loaded into controller fields, with zero for '
-                                'unused lines; the pilot field is left as it is. No commands sent; '
-                                'review before applying.')
+        self.calc_status.setText('Optimiser targets loaded into controller fields, including zero '
+                                'for pilot/unused lines. No commands sent; review before applying.')
 
     def _on_autocalc(self, available, config):
         """Reflect what the current assignment can actually calculate."""
