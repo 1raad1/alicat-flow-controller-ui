@@ -256,7 +256,7 @@ class QtVelocityMappingTests(unittest.TestCase):
         self.assertEqual(self.controller.prepare_targets(), self.targets)
         self.assertAlmostEqual(self.session.autocalc_request.power_kw,
                                settings.values(POINT)["power_kw"])
-        self.controller.start_window(True, True)
+        self.controller.start_window(True)
         self.publish(2)
         self.publish(5)
         window = self.controller.finish_window()
@@ -314,7 +314,7 @@ class QtVelocityMappingTests(unittest.TestCase):
         self.controller.experiment.add_trial({"point": POINT[:3], "method": "test"})
         self.targets = settings.targets(POINT[:3])
         self.publish(0)
-        self.controller.start_window(True, True)
+        self.controller.start_window(True)
         self.publish(2)
         self.publish(5)
         self.controller.finish_window()

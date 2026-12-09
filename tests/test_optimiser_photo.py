@@ -112,7 +112,7 @@ class OptimiserPhotoTests(unittest.TestCase):
         self.session._publish_pass(self.clock, samples, list(samples))
 
     def window(self):
-        self.controller.start_window(True, True)
+        self.controller.start_window(True)
         self.publish(2)
         self.publish(5)
 
@@ -189,7 +189,7 @@ class OptimiserPhotoTests(unittest.TestCase):
         self.controller.experiment.add_trial({"point": [.4, 1.3, .6], "method": "test"})
         self.targets = self.settings.targets([.4, 1.3, .6])
         self.publish(20)
-        self.controller.start_window(True, True)
+        self.controller.start_window(True)
         self.assertEqual(len(self.camera.calls), 2)
         self.camera.captured.emit("C:/photos/IMG_0008.JPG")
         self.assertEqual(self.pending["photo"]["path"], "C:/photos/IMG_0008.JPG")
@@ -215,7 +215,7 @@ class OptimiserPhotoTests(unittest.TestCase):
 
     def test_the_photo_of_a_discarded_window_is_not_the_next_windows(self):
         self.controller.photo_mode = True
-        self.controller.start_window(True, True)
+        self.controller.start_window(True)
         self.camera.captured.emit("C:/photos/first.jpg")
         self.assertIn("photo", self.pending)
         self.controller.cancel_window()
@@ -223,14 +223,14 @@ class OptimiserPhotoTests(unittest.TestCase):
 
         # A window discarded while its photo is still on the way.
         self.publish(10)
-        self.controller.start_window(True, True)
+        self.controller.start_window(True)
         self.controller.cancel_window()
         self.camera.captured.emit("C:/photos/second.jpg")
         self.assertNotIn("photo", self.pending)
         self.assertTrue(self.logged("second.jpg", "was not recorded"))
 
         self.publish(20)
-        self.controller.start_window(True, True)
+        self.controller.start_window(True)
         self.assertEqual(len(self.camera.calls), 3)
         self.camera.captured.emit("C:/photos/third.jpg")
         self.assertEqual(self.pending["photo"]["path"], "C:/photos/third.jpg")
@@ -266,7 +266,7 @@ class OptimiserPhotoTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.setUp()
                 self.controller.photo_mode = True
-                self.controller.start_window(True, True)
+                self.controller.start_window(True)
                 fail()
                 self.assertIn("Burner photo for test 1 failed", self.controller.last_message)
                 self.assertIn("The measurement window continues.",
@@ -286,7 +286,7 @@ class OptimiserPhotoTests(unittest.TestCase):
         self.assertTrue(self.session.start_logging(log))
         self.assertEqual(len(self.camera.calls), 1)
         self.now += 0.4
-        self.controller.start_window(True, True)
+        self.controller.start_window(True)
         self.assertEqual(len(self.camera.calls), 1)
         self.assertIn("Burner photo requested.", self.controller.last_message)
 
@@ -302,7 +302,7 @@ class OptimiserPhotoTests(unittest.TestCase):
         self.controller.photo_mode = True
         self.assertTrue(self.session.start_logging(self.folder / "run.csv"))
         self.now += self.photos.JOIN_S + 1
-        self.controller.start_window(True, True)
+        self.controller.start_window(True)
         self.assertEqual(len(self.camera.calls), 1)
         self.assertIn("Burner photo skipped: the previous photo is still transferring",
                       self.controller.last_message)
@@ -312,7 +312,7 @@ class OptimiserPhotoTests(unittest.TestCase):
     # -- the file ---------------------------------------------------------
     def test_a_file_with_a_malformed_photo_record_is_refused(self):
         self.controller.photo_mode = True
-        self.controller.start_window(True, True)
+        self.controller.start_window(True)
         self.camera.captured.emit("C:/photos/a.jpg")
         data = json.loads(self.path.read_text(encoding="utf-8"))
         for change in (lambda p: p.pop("saved_at"), lambda p: p.update(path=""),
@@ -353,7 +353,7 @@ class OptimiserPhotoTests(unittest.TestCase):
         self.assertFalse(pane.photo_label.isHidden())
         self.assertIn("taken when the window starts", pane.photo_label.text())
 
-        self.controller.start_window(True, True)
+        self.controller.start_window(True)
         self.assertIn("not received yet", pane.photo_label.text())
         self.camera.captured.emit("C:/photos/IMG_0007.JPG")
         self.assertIn("C:/photos/IMG_0007.JPG", pane.photo_label.text())

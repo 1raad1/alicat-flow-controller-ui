@@ -539,7 +539,7 @@ class ExperimentDialog(QDialog):
         scroll.setWidget(content)
         outer.addWidget(scroll)
         layout.addWidget(note(
-            "Pilot-off NH3/H2, rich stage 1 and lean overall. Enter a rig-approved search "
+            "NH3/H2, rich stage 1 and lean overall. Enter a rig-approved search "
             "region; these bounds do not establish flame stability or safe transitions."))
         form = QFormLayout()
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
@@ -835,6 +835,17 @@ def _value_grid(pairs):
         row.addLayout(cell)
     row.addStretch(1)
     return holder
+
+
+def pilot_text(window):
+    """What the pilot did during one saved window, or '' when nothing says."""
+    pilot = window.get("pilot_flows")
+    if pilot:
+        if all(item["setpoint_slpm"] == 0 for item in pilot.values()):
+            return "off"
+        return ",  ".join(f"{item['role'].split('_')[0].upper()} {item['mean_slpm']:.3g} SLPM"
+                          for _unit, item in sorted(pilot.items()))
+    return "off" if window.get("pilot_off_confirmed") is True else ""
 
 
 class _Sheet(QFrame):
@@ -1189,12 +1200,10 @@ class OptimiserPane(QWidget):
         box.addWidget(self.candidate)
         checks = QHBoxLayout()
         checks.setSpacing(theme.scale(18))
-        self.pilot = QCheckBox("Pilot off")
-        self.pilot.setToolTip("The pilot is off throughout this measurement. Switch it off using your "
-                              "established procedure.")
         self.settled = QCheckBox("Flows settled")
-        self.settled.setToolTip("Burner and flows are settled; the analyser is settled or a calibrated "
-                                "delay is available.")
+        self.settled.setToolTip("Burner and flows, the pilot included, are settled; the analyser is "
+                                "settled or a calibrated delay is available. The pilot may be off or "
+                                "burning: its flow is recorded with the test.")
         self.live = QCheckBox("Live MEXA capture")
         self.live.setToolTip(
             "Capture NO/O2 automatically from the MEXA network link. Connect in the NO Analyser tab "
@@ -1210,7 +1219,7 @@ class OptimiserPane(QWidget):
         self.photo.setChecked(bool(getattr(self.controller, "photo_mode", False)))
         self.photo.setEnabled(bool(getattr(self.controller, "photo_available", False)))
         self.photo.toggled.connect(lambda checked: setattr(self.controller, "photo_mode", checked))
-        for check in (self.pilot, self.settled, self.live, self.photo):
+        for check in (self.settled, self.live, self.photo):
             checks.addWidget(check)
         checks.addStretch(1)
         box.addLayout(checks)
@@ -1288,6 +1297,9 @@ class OptimiserPane(QWidget):
                 line.addWidget(label(f"NO {result['no_ppm']:.4g} ppm raw  ·  O2 {result['o2_percent']:.4g} %",
                                      color=theme.TEXT_MUTED, size=8, monospace=True))
             body.addLayout(line)
+            pilot = pilot_text(window)
+            if pilot:
+                body.addWidget(label("Pilot  ·  " + pilot, color=theme.TEXT_MUTED, size=9))
         pressure = trial.get("pressure")
         pairs = _dual_transducers(pressure)
         if pairs:
@@ -1336,7 +1348,7 @@ class OptimiserPane(QWidget):
         else:
             config = experiment.config
             planned = experiment.planned_tests
-            self.intro_title.setText(f"Lowest NO at {config.reference_o2:g} % O2, pilot off")
+            self.intro_title.setText(f"Lowest NO at {config.reference_o2:g} % O2")
             self.intro_text.setText(
                 "The optimiser proposes an operating point. Load its target fields, send the flows "
                 "from the Operation page, and one measurement window gives one corrected NO value "
@@ -1996,11 +2008,10 @@ class OptimiserPane(QWidget):
             self.controller.import_trials(paths)
 
     def _start(self):
-        self.controller.start_window(self.pilot.isChecked(), self.settled.isChecked(), live=self.live.isChecked())
+        self.controller.start_window(self.settled.isChecked(), live=self.live.isChecked())
 
     def _arm_labview(self):
-        self.controller.arm_labview(pilot_off=self.pilot.isChecked(),
-                                   settled=self.settled.isChecked(), live=self.live.isChecked())
+        self.controller.arm_labview(settled=self.settled.isChecked(), live=self.live.isChecked())
 
     def _configure_tdms(self):
         dialog = TdmsSourceDialog(getattr(self.controller, "tdms_source", None), self)
@@ -2070,7 +2081,7 @@ class OptimiserPane(QWidget):
             self._trial_id = trial_id
             for key, entry in self.inputs.items():
                 entry.setText(str(c.draft.get(key, "")))
-            for box in (self.pilot, self.settled, self.basis):
+            for box in (self.settled, self.basis):
                 box.setChecked(False)
         response_active = c.response.active
         busy = c.busy or response_active
@@ -2084,7 +2095,6 @@ class OptimiserPane(QWidget):
         pressure = pending.get("pressure") if pending else None
         mexa = (window or {}).get("mexa")
         self.live.setEnabled(bool(pending and not capturing and not window and not busy and not armed))
-        self.pilot.setEnabled(not capturing and not window and not armed)
         self.settled.setEnabled(not capturing and not window and not armed)
         self.new_button.setEnabled(not busy and not capturing)
         self.open_button.setEnabled(not busy and not capturing)

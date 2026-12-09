@@ -23,7 +23,7 @@ from ..domain.pressure import validate_pressure_summary, pressure_signature
 from ..domain.tdms_capture import validate_tdms_source
 from ..domain.combustion import CombustionCalculator
 from ..domain.gas_properties import O2_CORRECTION_AIR_PERCENT
-from ..domain.roles import ROLES
+from ..domain.roles import ROLES, PILOT_KEYS
 from mexa_bridge.records import CHANNEL_FIELDS, PROTOCOL, epoch, number
 
 
@@ -38,6 +38,10 @@ MAX_TRIALS = 500
 MAX_EXPERIMENT_BYTES = 50_000_000
 FLOW_REL_TOL = .03
 FLOW_ABS_TOL = .05  # SLPM measurement acceptance, NOT a safety threshold
+#: What a campaign file says about the pilot.  Campaigns made before the pilot
+#: was allowed to burn say it was off, and each of their windows was confirmed.
+PILOT_OFF = "off during measurements"
+PILOT_RECORDED = "may burn during measurements; its flow is recorded with each test"
 MAX_RESPONSE_RUNS = 20
 MAX_RESPONSE_SAMPLES = 4000
 MAX_STORED_FLOW = 1_000_000.0
@@ -148,7 +152,7 @@ class Experiment:
                 "analyser_response": {"conditions": {"A": None, "B": None},
                                       "runs": [], "selected_run_id": None},
                 "objective": "dry NO ppm corrected to fixed O2; not total NOx",
-                "pilot": "off during measurements",
+                "pilot": PILOT_RECORDED,
                 "plan": plan}
         atomic_save(path, data)
         return cls(path, data)
@@ -696,7 +700,8 @@ class Experiment:
                       "pressure_1_rms_pa", "pressure_2_rms_pa",
                       "imported_from_file", "imported_from_test",
                       "imported_from_experiment_id", "imported_from_trial_id",
-                      "photo_file", "photo_requested_at", "photo_saved_at"]
+                      "photo_file", "photo_requested_at", "photo_saved_at",
+                      "pilot_lines", "pilot_flow_slpm"]
             velocity_mode = self.config.throughput == "bulk_velocity"
             writer = csv.DictWriter(handle, fieldnames=fields)
             writer.writeheader()
@@ -817,6 +822,7 @@ class Experiment:
                     "photo_file": photo.get("path"),
                     "photo_requested_at": photo.get("requested_at"),
                     "photo_saved_at": photo.get("saved_at"),
+                    **pilot_columns(window),
                 })
 
 
@@ -927,6 +933,35 @@ def validate_photo(photo):
     return dict(photo)
 
 
+def pilot_columns(window):
+    """The two pilot columns of the CSV export for one window.
+
+    The flow is the sum over the pilot lines, 0 for a window confirmed
+    pilot-off, and blank when no pilot line was assigned or nothing was saved.
+    """
+    pilot = (window or {}).get("pilot_flows")
+    if pilot:
+        return {"pilot_lines": "; ".join(f"{unit} {item['role']}"
+                                         for unit, item in sorted(pilot.items())),
+                "pilot_flow_slpm": sum(item["mean_slpm"] for item in pilot.values())}
+    off = (window or {}).get("pilot_off_confirmed") is True
+    return {"pilot_lines": None, "pilot_flow_slpm": 0.0 if off else None}
+
+
+def pilot_statement(window, data):
+    """What one test's condition log says about the pilot.
+
+    It follows the window, not the campaign, so a test measured or imported
+    under the earlier pilot-off rule keeps saying so.
+    """
+    window = window or {}
+    if window.get("pilot_off_confirmed") is True:
+        return PILOT_OFF
+    if "pilot_flows" in window:
+        return PILOT_RECORDED
+    return data.get("pilot")
+
+
 def build_condition_log(trial, data, config):
     """Build one self-contained, bounded scientific record for a finalised condition."""
     if trial.get("status") not in ("completed", "invalid"):
@@ -960,7 +995,7 @@ def build_condition_log(trial, data, config):
             "target_flows_slpm": config.targets(trial["point"]),
             "reference_o2_percent": config.reference_o2,
             "objective": data.get("objective"),
-            "pilot_requirement": data.get("pilot"),
+            "pilot_requirement": pilot_statement(window, data),
         },
         "measurement_window": deepcopy(window),
         "result": deepcopy(result),
@@ -1217,11 +1252,49 @@ def _validate_role_statistics(statistics, means, targets, samples, kind):
             raise ValueError(f"Per-role {kind} statistics are inconsistent.")
 
 
+def check_pilot(unit, flow, setpoint):
+    """Require a pilot line to be holding its own setpoint.
+
+    The pilot has no target in a test.  It may be off or burning, but like
+    every other line it must be steady while the window is averaged.
+    """
+    flow = finite(flow, f"Fresh flow for unit {unit}")
+    setpoint = finite(setpoint, f"Fresh setpoint for unit {unit}")
+    if setpoint < 0 or abs(flow - setpoint) > max(FLOW_ABS_TOL, FLOW_REL_TOL * setpoint):
+        raise ValueError(f"Unit {unit}: the pilot is not at its setpoint. "
+                         "Let it settle before measuring.")
+    return flow, setpoint
+
+
+PILOT_FLOW_KEYS = {"role", "count", "setpoint_slpm", "mean_slpm", "sd_slpm",
+                   "min_slpm", "max_slpm"}
+
+
+def validate_pilot_flows(pilot, samples):
+    """Check a window's record of what each pilot line did."""
+    if not isinstance(pilot, dict) or len(pilot) > 8:
+        raise ValueError("The window does not record the pilot flow.")
+    for unit, item in pilot.items():
+        if (not isinstance(unit, str) or not 0 < len(unit) <= 16
+                or not isinstance(item, dict) or set(item) != PILOT_FLOW_KEYS
+                or item["role"] not in PILOT_KEYS or item["count"] != samples):
+            raise ValueError("Invalid pilot-flow record.")
+        setpoint, mean, sd, low, high = (
+            _stored_number(item[key], "Pilot flow")
+            for key in ("setpoint_slpm", "mean_slpm", "sd_slpm", "min_slpm", "max_slpm"))
+        tolerance = max(FLOW_ABS_TOL, FLOW_REL_TOL * setpoint) + 1e-9
+        if (setpoint < 0 or sd < 0 or not low - 1e-9 <= mean <= high + 1e-9
+                or abs(low - setpoint) > tolerance or abs(high - setpoint) > tolerance):
+            raise ValueError("Pilot-flow statistics are inconsistent.")
+
+
 def validate_window(window, config, requested_point=None):
     if not isinstance(window, dict):
         raise ValueError("Capture and finish a valid flow-measurement window first.")
+    # A window saved before the pilot was allowed to burn carries the
+    # operator's confirmation that it was off.  Later ones carry its flow.
     if window.get("pilot_off_confirmed") is not True:
-        raise ValueError("Pilot-off confirmation is missing.")
+        validate_pilot_flows(window.get("pilot_flows"), window.get("samples"))
     if len(window["observed_point"]) != 3:
         raise ValueError("Measured operating point must have three coordinates.")
     for value, (lower, upper) in zip(window["observed_point"], config.bounds[:3]):
@@ -1439,11 +1512,30 @@ class MeasurementWindow:
         self.flow_audit_log = None if flow_audit_log is None else str(flow_audit_log)
         self.rows = []
         self.setpoint_rows = []
+        self.pilot_rows = []
         self.stamps = []
 
-    def add(self, stamp, flows, setpoints=None):
+    def add(self, stamp, flows, setpoints=None, pilot=None):
+        """Add one polling pass.
+
+        ``pilot`` maps each pilot unit to its ``role``, ``flow`` and
+        ``setpoint``.  The pilot may burn, but its setpoint must not move
+        while the window is averaged.
+        """
         if self.stamps and stamp <= self.stamps[-1]:
             raise ValueError("Polling timestamps must advance throughout the measurement.")
+        pilot = {unit: dict(reading) for unit, reading in (pilot or {}).items()}
+        for unit, reading in pilot.items():
+            check_pilot(unit, reading["flow"], reading["setpoint"])
+        if self.pilot_rows:
+            first = self.pilot_rows[0]
+            if {unit: reading["role"] for unit, reading in pilot.items()} != {
+                    unit: reading["role"] for unit, reading in first.items()}:
+                raise ValueError("The pilot assignment changed during the window. Start a new window.")
+            for unit, reading in pilot.items():
+                if abs(reading["setpoint"] - first[unit]["setpoint"]) > 1e-6:
+                    raise ValueError(f"Unit {unit}: the pilot setpoint changed during the window. "
+                                     "Re-settle and start again.")
         for role, target in self.targets.items():
             value = finite(flows.get(role), f"Flow for {role}")
             setpoint = finite((setpoints or self.targets).get(role), f"Setpoint for {role}")
@@ -1455,6 +1547,7 @@ class MeasurementWindow:
         self.stamps.append(stamp)
         self.rows.append(dict(flows))
         self.setpoint_rows.append(dict(self.targets if setpoints is None else setpoints))
+        self.pilot_rows.append(pilot)
 
     def finish(self, *, end_context=None):
         if len(self.rows) < 3:
@@ -1477,6 +1570,16 @@ class MeasurementWindow:
         mean_setpoints = {key: item["mean_slpm"] for key, item in setpoint_statistics.items()}
         point, power = observed_condition(means)
         split = observed_split(means)
+        pilot_flows = {}
+        for unit, first in self.pilot_rows[0].items():
+            values = np.asarray([row[unit]["flow"] for row in self.pilot_rows], dtype=float)
+            pilot_flows[unit] = {
+                "role": first["role"], "count": len(values),
+                "setpoint_slpm": float(first["setpoint"]),
+                "mean_slpm": float(np.mean(values)),
+                "sd_slpm": float(np.std(values, ddof=1)),
+                "min_slpm": float(np.min(values)), "max_slpm": float(np.max(values)),
+            }
         window = {"start": self.stamps[0].astimezone(timezone.utc).isoformat(),
                   "end": self.stamps[-1].astimezone(timezone.utc).isoformat(),
                   "duration_s": duration, "samples": len(self.rows), "mean_flows": means,
@@ -1485,7 +1588,7 @@ class MeasurementWindow:
                   "mean_setpoints": mean_setpoints,
                   "setpoint_statistics": setpoint_statistics,
                   "observed_point": point, "power_kw": power, "split_rich": split,
-                  "assignments": self.assignments, "pilot_off_confirmed": True,
+                  "assignments": self.assignments, "pilot_flows": pilot_flows,
                   "tracking_relative_tolerance": FLOW_REL_TOL,
                   "tracking_absolute_tolerance_slpm": FLOW_ABS_TOL}
         if self.rig_context is not None:

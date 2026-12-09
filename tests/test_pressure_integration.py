@@ -300,7 +300,7 @@ class PressureControllerIntegrationTests(unittest.TestCase):
         return dict(request or self.controller.labview_request(), type=kind, request_id=f"request-{kind}")
 
     def capture_window(self):
-        request = self.controller.arm_labview(True, True)
+        request = self.controller.arm_labview(True)
         self.assertTrue(self.controller.handle_labview_packet(self.packet("start", request))["ok"])
         self.publish(2)
         self.publish(5)
@@ -341,7 +341,7 @@ class PressureControllerIntegrationTests(unittest.TestCase):
         delay_patch.start()
         self.addCleanup(delay_patch.stop)
         self.live_sample(0)
-        request = self.controller.arm_labview(True, True, live=True)
+        request = self.controller.arm_labview(True, live=True)
         self.session._on_udp_command("log")
         self.assertIsNotNone(self.controller.capture)
         return request
@@ -575,19 +575,18 @@ class PressureControllerIntegrationTests(unittest.TestCase):
             self.controller.experiment.attach_pressure(summary)
 
     def test_arm_requires_local_confirmations_and_fresh_telemetry(self):
-        for pilot_off, settled in ((False, True), (True, False)):
-            with self.assertRaisesRegex(ValueError, "Confirm"):
-                self.controller.arm_labview(pilot_off, settled)
+        with self.assertRaisesRegex(ValueError, "Confirm"):
+            self.controller.arm_labview(False)
         self.clock += timedelta(seconds=20)
         with self.assertRaisesRegex(ValueError, "Fresh"):
-            self.controller.arm_labview(True, True)
+            self.controller.arm_labview(True)
         self.assertFalse(self.controller.labview_armed)
         self.assertTrue(self.session.setpoint_queue.empty())
 
     def test_unarmed_unknown_protocol_and_bad_correlations_cannot_start(self):
         packet = self.packet("start")
         self.assertFalse(self.controller.handle_labview_packet(packet)["ok"])
-        self.controller.arm_labview(True, True)
+        self.controller.arm_labview(True)
         for key in ("protocol", "experiment_id", "trial_id", "capture_id"):
             invalid = dict(packet, **{key: "wrong"})
             with self.subTest(key=key):
@@ -597,7 +596,7 @@ class PressureControllerIntegrationTests(unittest.TestCase):
         self.assertTrue(self.session.setpoint_queue.empty())
 
     def test_correlated_start_status_stop_duplicates_preserve_one_window_and_log(self):
-        request = self.controller.arm_labview(True, True)
+        request = self.controller.arm_labview(True)
         packet = self.packet("start", request)
         ack = self.controller.handle_labview_packet(packet)
         self.assertTrue(ack["ok"])
@@ -628,7 +627,7 @@ class PressureControllerIntegrationTests(unittest.TestCase):
         self.assertEqual(self.controller.handle_labview_packet(summary)["state"], "completed")
         self.controller.experiment.add_trial({"point": POINT, "method": "repeat"})
         self.publish(10)
-        second = self.controller.arm_labview(True, True)
+        second = self.controller.arm_labview(True)
         self.assertTrue(self.controller.handle_labview_packet(second)["ok"])
         active_log = self.session.log_path
         ack = self.controller.handle_labview_packet(self.packet("stop", request))
@@ -639,11 +638,11 @@ class PressureControllerIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(self.controller.capture)
 
     def test_configuration_disarms_and_discard_changes_capture_identity(self):
-        request = self.controller.arm_labview(True, True)
+        request = self.controller.arm_labview(True)
         self.session.max_flow_changed.emit("A", 100)
         self.assertFalse(self.controller.labview_armed)
         self.assertFalse(self.controller.handle_labview_packet(request)["ok"])
-        request = self.controller.arm_labview(True, True)
+        request = self.controller.arm_labview(True)
         self.assertTrue(self.controller.handle_labview_packet(request)["ok"])
         self.controller.cancel_window()
         self.assertNotEqual(request["capture_id"], self.controller.experiment.pending["capture_id"])
@@ -698,7 +697,7 @@ class PressureControllerIntegrationTests(unittest.TestCase):
         self.assertIsNone(self.controller.capture)
         self.session._on_udp_command("stop")
         self.assertFalse(self.session.logging_active)
-        self.controller.arm_labview(True, True)
+        self.controller.arm_labview(True)
         self.session._on_udp_command("log")
         self.assertIsNotNone(self.controller.capture)
         self.publish(2)
@@ -715,7 +714,7 @@ class PressureControllerIntegrationTests(unittest.TestCase):
         self.controller._clock = lambda: clock[0]
         with patch.object(Experiment, "response_delay_seconds", new_callable=PropertyMock, return_value=3), \
                 patch.object(self.session.mexa, "checked_sample", return_value=baseline):
-            request = self.controller.arm_labview(True, True, live=True)
+            request = self.controller.arm_labview(True, live=True)
             start = self.controller.handle_labview_packet(request)
             self.assertEqual(start["state"], "waiting_for_analyser")
             self.assertIsNone(start["window_start"])

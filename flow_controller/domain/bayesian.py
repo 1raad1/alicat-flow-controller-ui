@@ -1,4 +1,4 @@
-"""One-point Bayesian design for the pilot-off NH3/H2 experiment.
+"""One-point Bayesian design for the NH3/H2 experiment.
 
 No Qt, persistence, serial I/O or actuation. NO optimisation integrates over
 uncertain latent baseline values (Monte Carlo noisy expected improvement).

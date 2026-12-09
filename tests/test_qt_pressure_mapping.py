@@ -130,7 +130,7 @@ class QtPressureMappingTests(unittest.TestCase):
         return [index for index, plot in enumerate(pane.map_plots) if not plot.isHidden()]
 
     def window(self):
-        self.controller.start_window(True, True)
+        self.controller.start_window(True)
         self.publish(2)
         self.publish(5)
         return self.controller.finish_window()
@@ -193,12 +193,12 @@ class QtPressureMappingTests(unittest.TestCase):
 
     def test_trigger_and_import_actions_forward_current_choices(self):
         pane = self.pane()
-        pane.pilot.setChecked(True)
+        self.assertFalse(hasattr(pane, "pilot"))
         pane.settled.setChecked(True)
         pane.live.setChecked(False)
         with patch.object(self.controller, "arm_labview", create=True) as arm:
             pane._arm_labview()
-            arm.assert_called_once_with(pilot_off=True, settled=True, live=False)
+            arm.assert_called_once_with(settled=True, live=False)
         with patch("flow_controller.ui.qt_optimiser.QFileDialog.getOpenFileName",
                    return_value=("pressure.tdms", "")), \
                 patch.object(self.controller, "import_tdms", create=True) as importer:
@@ -550,7 +550,7 @@ class QtPressureMappingTests(unittest.TestCase):
             pane.refresh()
             self.assertIn("converted / pressure", pane.tdms_source_label.text())
             self.assertTrue(pane.tdms_source_button.isEnabled())
-            self.controller.start_window(True, True)
+            self.controller.start_window(True)
             with patch.object(type(self.controller), "trigger_capture_active",
                               new_callable=unittest.mock.PropertyMock, create=True, return_value=True), \
                     patch.object(type(self.controller), "trigger_collecting_after_stop",

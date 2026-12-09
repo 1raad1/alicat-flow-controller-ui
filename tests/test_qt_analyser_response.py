@@ -307,7 +307,7 @@ class QtAnalyserResponseTests(unittest.TestCase):
         run = self.controller.experiment.record_response_run(self.response_run(delay=5))
         self.publish(0, self.targets)
         self.mexa(0, no_ppm=10)
-        self.controller.start_window(True, True, live=True)
+        self.controller.start_window(True, live=True)
         self.assertIsNotNone(self.controller.settle_wait)
         self.assertIsNone(self.controller.capture)
         self.mono += 4
@@ -335,7 +335,7 @@ class QtAnalyserResponseTests(unittest.TestCase):
             with self.subTest(fault=fault):
                 self.publish(0, self.targets)
                 self.mexa(0)
-                self.controller.start_window(True, True, live=True)
+                self.controller.start_window(True, live=True)
                 if fault == "cancel":
                     self.controller.cancel_window()
                 elif fault == "link":

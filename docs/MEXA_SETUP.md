@@ -298,10 +298,11 @@ the setup after changing sensors, sampling equipment, calibration or wiring.
 
 1. Create/open a campaign and obtain a suggestion as usual. Review and apply
    flows with the existing controls, following your transition procedure.
-2. Switch off the pilot and allow the burner and analyser to settle.
+2. Set the pilot as the test needs it, off or burning, and allow the burner
+   and analyser to settle.
 3. Connect the MEXA with **Save received MEXA logs on this PC** enabled.
    Source logging on the analyser PC is optional. Select **Capture NO/O2
-   automatically from the MEXA network link**, confirm pilot off and settled,
+   automatically from the MEXA network link**, tick **Flows settled**,
    then click **Start window**.
 4. Keep the condition steady. **Finish window** requires three or more new
    analyser records and three or more flow passes. Both streams must cover
