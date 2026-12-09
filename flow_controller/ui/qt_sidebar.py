@@ -29,6 +29,7 @@ from .. import APP_VERSION
 from ..core.sequence import Sequence
 from ..core.session import SEQ_IDLE, SEQ_REPLAYING
 from . import qt_icons
+from . import qt_motion as motion
 from . import qt_theme as theme
 from .qt_camera import CameraImage
 from .qt_operation_tab import SEQUENCE_SUFFIX
@@ -186,7 +187,7 @@ class SequenceRow(QFrame):
         super().leaveEvent(event)
 
     def contextMenuEvent(self, event):
-        menu = QMenu(self)
+        menu = motion.fade_in(QMenu(self))
         opening = menu.addAction('Open in the editor')
         opening.triggered.connect(lambda: self.opened.emit(self.path))
         if self._running:
@@ -292,6 +293,7 @@ class FlowRow(QFrame):
         self.entry.returnPressed.connect(self._send)
         card.entry.textChanged.connect(self._card_typed)
         card.unsent_changed.connect(self._paint_unsent)
+        card.sent.connect(lambda: motion.flash(self.entry))
         self._paint_unsent()
 
     # -- the field ------------------------------------------------------

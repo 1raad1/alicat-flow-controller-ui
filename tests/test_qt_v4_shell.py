@@ -22,7 +22,8 @@ from flow_controller.core.sequence import Keyframe, Sequence, Track
 from flow_controller.core.session import (
     FlowSession, MODE_STAGED, MODE_STANDARD, SEQ_IDLE, SEQ_RECORDING,
     SEQ_REPLAYING)
-from flow_controller.ui import qt_config, qt_theme as theme, qt_win_frame
+from flow_controller.ui import (
+    qt_config, qt_motion as motion, qt_theme as theme, qt_win_frame)
 from flow_controller.ui.qt_main_window import MainWindow, SAFETY_KEYS
 from flow_controller.ui.qt_operation_tab import SendReviewDialog
 from flow_controller.ui.qt_widgets import GlassBackdrop, label
@@ -1194,6 +1195,142 @@ class ShellTests(unittest.TestCase):
         card.set_stacked(True)
         self.assertFalse(card.is_stacked())
         tab._fit_cards()
+
+    # -- motion -----------------------------------------------------------
+    def test_the_tab_highlight_slides_and_the_page_does_not_wait(self):
+        window = self.window
+        bar = window._nav_tabs
+        self.assertIsInstance(bar, motion.SlidingTabBar)
+        # The sheet leaves the current tab without a block; the bar paints it.
+        self.assertIn('#TitleTabs::tab:selected { background-color: '
+                      'transparent; }', theme.STYLESHEET)
+        with patch.object(motion, 'enabled', return_value=True):
+            bar.setCurrentIndex(0)
+            QTest.qWait(motion.SLIDE_MS + 80)
+            bar.grab()
+            bar.setCurrentIndex(2)
+            # The page is the new one at once; only the block is on its way.
+            self.assertEqual(window._tabs.currentIndex(), 2)
+            self.assertTrue(bar.is_sliding())
+            QTest.qWait(motion.SLIDE_MS + 80)
+        self.assertFalse(bar.is_sliding())
+        self.assertEqual(bar.highlight_rect().toRect(),
+                         bar.tabRect(2).adjusted(2, 0, -2, 0))
+
+    def test_a_sent_set_point_is_marked_on_the_card_and_in_the_sidebar(self):
+        window = self.window
+        window._tabs.setCurrentWidget(window.operation_tab)
+        self._readings({unit: 2.0 for unit in SELECTION})
+        card = window.operation_tab._cards['A']
+        row = window.sidebar.flow_rows()['A']
+        card.entry.setText('12.5')
+        self.app.processEvents()
+        send = window._send_button
+        self.assertIsInstance(send, motion.FadeButton)
+        with patch.object(motion, 'enabled', return_value=True), \
+                patch.object(self.session, 'set_role_setpoint') as sent:
+            card.send_typed()
+            sent.assert_called_once()
+            for field in (card.entry, row.entry):
+                mark = field.findChild(QWidget, 'SentFlash')
+                self.assertIsNotNone(mark)
+                self.assertTrue(mark.isVisible())
+                self.assertEqual(mark.geometry(), field.rect())
+            # With nothing left unsent the send button goes back to its
+            # outline: the look is changed at once and the drawing fades.
+            self.assertEqual(send.property('variant'), 'plain')
+            self.assertTrue(send.is_fading())
+            QTest.qWait(motion.SENT_HOLD_MS + motion.SENT_FADE_MS + 150)
+        self.assertFalse(send.is_fading())
+        self.assertFalse(card.entry.findChild(QWidget, 'SentFlash').isVisible())
+
+        # A number that cannot be sent is not marked as sent.
+        card.entry.setText('abc')
+        with patch.object(motion, 'enabled', return_value=True):
+            card.send_typed()
+        self.assertFalse(card.entry.findChild(QWidget, 'SentFlash').isVisible())
+
+    def test_the_stops_never_fade(self):
+        window = self.window
+        with patch.object(motion, 'enabled', return_value=True):
+            for name in ('ZERO FUEL', 'ZERO ALL'):
+                button = window._safety.buttons[name]
+                button.click()
+                self.assertFalse(button.is_fading())
+        self.zero_fuel.assert_called_once()
+        self.zero_all.assert_called_once()
+
+    def test_scan_and_connect_show_a_busy_mark_that_ends_as_a_tick(self):
+        tab = self.window.connection_tab
+        session = self.session
+        self.window._tabs.setCurrentWidget(tab)
+        self.app.processEvents()
+        busy, done, idle = (motion.BusyMark.BUSY, motion.BusyMark.DONE,
+                            motion.BusyMark.IDLE)
+        with patch.object(motion, 'enabled', return_value=True), \
+                patch.object(QMessageBox, 'critical'):
+            # Connecting.  "Not connected" is reported as the attempt starts
+            # and is not its result.
+            session.is_connecting = True
+            session.connecting_changed.emit(True)
+            session.connection_changed.emit(False)
+            self.assertEqual(tab.conn_mark.state(), busy)
+            self.assertTrue(tab.conn_mark.isVisible())
+            session.is_connecting = False
+            session.connecting_changed.emit(False)
+            session.connection_changed.emit(True)
+            self.assertEqual(tab.conn_mark.state(), done)
+
+            # An attempt that fails takes the mark away with no tick.
+            session.is_connecting = True
+            session.connecting_changed.emit(True)
+            session.connection_changed.emit(False)
+            session.is_connecting = False
+            session.connecting_changed.emit(False)
+            session.connection_changed.emit(False)
+            self.assertEqual(tab.conn_mark.state(), idle)
+            # So does one that could not be started at all.
+            session.is_connecting = True
+            session.connecting_changed.emit(True)
+            session.is_connecting = False
+            session.connecting_changed.emit(False)
+            session.failed.emit('Connection failed', 'no port')
+            self.assertEqual(tab.conn_mark.state(), idle)
+
+            # Scanning.
+            session.scan_started.emit()
+            self.assertEqual(tab.scan_mark.state(), busy)
+            session.scan_finished.emit(None)
+            self.assertEqual(tab.scan_mark.state(), idle)
+            session.scan_started.emit()
+            found = SimpleNamespace(unit='A', gas='NH3', flow=0.0,
+                                    gas_table={}, raw='')
+            with patch.object(tab, '_populate_rows'):
+                session.scan_finished.emit(SimpleNamespace(
+                    controllers=[found], error='', port='COM1',
+                    baudrate=57600))
+            self.assertEqual(tab.scan_mark.state(), done)
+            # A scan that found nothing has not succeeded.
+            session.scan_started.emit()
+            with patch.object(tab, '_populate_rows'):
+                session.scan_finished.emit(SimpleNamespace(
+                    controllers=[], error='', port='COM1', baudrate=57600))
+            self.assertEqual(tab.scan_mark.state(), idle)
+
+    def test_menus_and_dialogs_fade_in(self):
+        window = self.window
+        with patch.object(motion, 'enabled', return_value=True):
+            menu = window.appearance_menu()
+            menu.aboutToShow.emit()
+            self.assertLess(menu.windowOpacity(), 0.2)
+            QTest.qWait(motion.SWAP_MS + 100)
+            self.assertEqual(menu.windowOpacity(), 1.0)
+            dialog = SendReviewDialog([], window)
+            dialog.show()
+            self.assertLess(dialog.windowOpacity(), 0.2)
+            QTest.qWait(motion.SWAP_MS + 100)
+            self.assertEqual(dialog.windowOpacity(), 1.0)
+            dialog.close()
 
 
 if __name__ == '__main__':

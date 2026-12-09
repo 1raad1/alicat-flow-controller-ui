@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -12,6 +13,7 @@ from PySide6.QtCore import QPoint, QSize, Qt, QVariantAnimation
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QSplitter, QWidget
 
+from flow_controller.ui import qt_motion
 from flow_controller.ui.qt_motion_panels import MotionSplitter
 
 
@@ -31,6 +33,11 @@ class MotionSplitterTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication(sys.argv)
+        # These check the motion itself, whatever this PC's Windows
+        # "Animation effects" setting happens to be.
+        moving = patch.object(qt_motion, 'enabled', return_value=True)
+        moving.start()
+        cls.addClassCleanup(moving.stop)
 
     def make_splitter(self, orientation=Qt.Orientation.Horizontal):
         splitter = MotionSplitter(orientation)

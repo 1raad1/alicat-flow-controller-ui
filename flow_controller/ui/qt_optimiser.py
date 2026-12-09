@@ -23,6 +23,7 @@ from ..domain.convergence import (DEFAULT_CONSECUTIVE, DEFAULT_MIN_IMPROVEMENT_P
                                   MIN_TESTS_PER_VARIABLE)
 from ..domain.gas_properties import O2_CORRECTION_AIR_PERCENT
 from ..domain.roles import ROLE_LABELS
+from . import qt_motion as motion
 from . import qt_theme as theme
 from .qt_widgets import divider, label, paint_glass
 
@@ -123,6 +124,7 @@ class TdmsSourceDialog(QDialog):
 
     def __init__(self, source=None, parent=None, *, dual=None):
         super().__init__(parent)
+        motion.fade_in(self)
         self.setWindowTitle("TDMS pressure source")
         self.resize(theme.scale(920), theme.scale(760))
         self.source = None
@@ -521,6 +523,7 @@ def point_text(config, point):
 class ExperimentDialog(QDialog):
     def __init__(self, request=None, parent=None, *, mexa=None, inlet_area_mm2=None):
         super().__init__(parent)
+        motion.fade_in(self)
         self._mexa = mexa
         self._stored_area = getattr(request, "inlet_area_mm2", None)
         self.setWindowTitle("New Bayesian experiment")

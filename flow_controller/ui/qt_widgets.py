@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core import unit_prefs
+from . import qt_motion as motion
 from . import qt_theme as theme
 
 
@@ -392,7 +393,7 @@ class Card(QFrame):
         self._collapsed = collapsed
         self._chevron.setText('▸' if collapsed else '▾')
         target = 0 if collapsed else self.body.sizeHint().height()
-        if not animate:
+        if not (animate and motion.enabled()):
             self.body.setMaximumHeight(target)
             if not collapsed:
                 self.body.setMaximumHeight(16777215)
@@ -552,6 +553,8 @@ class UnitCard(QFrame):
     ramp_off_requested = Signal(object, bool)
     #: The setpoint field started, or stopped, holding something unsent.
     unsent_changed = Signal()
+    #: The number in the field was handed on to be sent.
+    sent = Signal()
 
     def __init__(self, unit, gas_name, color, full_scale, caption=None,
                  declared_scale=None, declared_ramp=None,
@@ -736,7 +739,7 @@ class UnitCard(QFrame):
         self.settings_button.setToolTip(
             'Full scale, maximum command flow, and ramp settings')
         self.settings_button.setFixedSize(theme.scale(30), theme.scale(26))
-        self.settings_menu = QMenu(self.settings_button)
+        self.settings_menu = motion.fade_in(QMenu(self.settings_button))
         self.settings_menu.setObjectName('ControllerSettingsMenu')
         settings_panel = QWidget()
         settings_panel.setObjectName('ControllerSettingsPanel')
@@ -913,6 +916,9 @@ class UnitCard(QFrame):
         self._touched = False
         self._paint_unsent()
         self.setpoint_requested.emit(self._unit, value)
+        # An accent edge on the field that fades away: the number has gone.
+        motion.flash(self.entry)
+        self.sent.emit()
 
     def send_typed(self):
         """Send the number in the field, as the card's own Set button does."""

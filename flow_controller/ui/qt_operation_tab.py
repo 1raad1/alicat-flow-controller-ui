@@ -39,6 +39,7 @@ from ..core.session import (DEFAULT_LOG_DIR, MODE_STAGED, MODE_STANDARD,
                            SEQ_IDLE)
 from ..domain import roles, rql
 from ..domain.graphing import auto_bar_span
+from . import qt_motion as motion
 from . import qt_theme as theme
 from ..core.optimiser_controller import OptimiserController
 from .qt_motion_panels import MotionSplitter
@@ -160,7 +161,9 @@ class SafetyBar(QWidget):
                  'Zero every assigned non-air controller.'),
                 ('ZERO ALL', session.zero_all, None,
                  'Zero every assigned controller.')):
-            button = QPushButton(text)
+            # ``FadeButton`` so the window can fade the send button between
+            # its two looks.  The stops never change look and never fade.
+            button = motion.FadeButton(text)
             if variant:
                 button.setProperty('variant', variant)
             else:
@@ -200,6 +203,7 @@ class SendReviewDialog(QDialog):
 
     def __init__(self, rows, parent=None):
         super().__init__(parent)
+        motion.fade_in(self)
         self.setWindowTitle('Set all flows')
         self.setModal(True)
         #: Whether Send was pressed.  Read instead of ``exec``'s return value,
@@ -987,7 +991,7 @@ class OperationTab(QWidget):
         throw away editing they may be about to save under another name.
         """
         target = Path(path)
-        box = QMessageBox(self)
+        box = motion.fade_in(QMessageBox(self))
         box.setIcon(QMessageBox.Icon.Warning)
         box.setWindowTitle('Delete this sequence?')
         box.setText(f"Delete '{target.name[:-len('.fcseq.json')]}'?")
@@ -1020,7 +1024,7 @@ class OperationTab(QWidget):
             for track, wanted, actual in mismatches[:8])
         more = ('\n    …and '
                 f'{len(mismatches) - 8} more') if len(mismatches) > 8 else ''
-        box = QMessageBox(self)
+        box = motion.fade_in(QMessageBox(self))
         box.setIcon(QMessageBox.Icon.Warning)
         box.setWindowTitle('Flows do not match the start of this sequence')
         box.setText(f"'{sequence.name}' does not open where the rig is standing.")
@@ -1257,7 +1261,7 @@ class OperationTab(QWidget):
         button.setToolTip('Inlet geometry and live-estimate settings')
         button.setFixedSize(theme.scale(30), theme.scale(26))
 
-        menu = QMenu(button)
+        menu = motion.fade_in(QMenu(button))
         menu.setObjectName('CombustionSettingsMenu')
         panel = QWidget()
         panel.setObjectName('CombustionMenuPanel')

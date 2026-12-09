@@ -549,6 +549,9 @@ QTabBar::tab:selected {{
     color: {TEXT_BRIGHT};
     background-color: rgba(255, 255, 255, 26);
 }}
+/* The first row's tabs: the block behind the current one is painted by
+   ``qt_motion.SlidingTabBar``, which slides it to the tab just chosen. */
+#TitleTabs::tab:selected {{ background-color: transparent; }}
 
 /* ---- Card interior ------------------------------------------------- */
 /* The card frame itself is painted, not styled — see qt_widgets.Card. */

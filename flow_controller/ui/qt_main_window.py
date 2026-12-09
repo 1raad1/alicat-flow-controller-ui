@@ -29,6 +29,7 @@ from ..core.optimiser_controller import OptimiserController
 from ..core.session import FlowSession, SEQ_IDLE, SEQ_RECORDING, SEQ_REPLAYING
 from . import qt_config
 from . import qt_icons
+from . import qt_motion as motion
 from . import qt_theme as theme
 from .qt_connection_tab import ConnectionTab
 from .qt_logging_tab import LoggingTab
@@ -295,7 +296,7 @@ class MainWindow(QMainWindow):
         row.setContentsMargins(theme.PAD_MD, 0, 0, 0)
         row.setSpacing(theme.PAD_SM - 2)
 
-        self._nav_tabs = QTabBar()
+        self._nav_tabs = motion.SlidingTabBar()
         self._nav_tabs.setObjectName('TitleTabs')
         self._nav_tabs.setDocumentMode(True)
         self._nav_tabs.setExpanding(False)
@@ -744,7 +745,10 @@ class MainWindow(QMainWindow):
         button.setText(f' Set all flows · {unsent}' if unsent
                        else ' Set all flows')
         variant = 'accent' if unsent else 'plain'
-        if button.property('variant') != variant:
+        if button.property('variant') == variant:
+            return
+
+        def change():
             button.setProperty('variant', variant)
             button.setIcon(qt_icons.icon(
                 'send', theme.ON_ACCENT if unsent else theme.ACCENT_LINE, 13))
@@ -752,6 +756,9 @@ class MainWindow(QMainWindow):
             for widget in (button, self._send_hint):
                 widget.style().unpolish(widget)
                 widget.style().polish(widget)
+
+        # The outline and the filled button cross-fade into each other.
+        button.restyle(change)
 
     def _on_optimiser_progress(self, text):
         self._optimiser_text = str(text or '')
@@ -864,7 +871,7 @@ class MainWindow(QMainWindow):
         """The menu under the appearance button, ticked as things stand."""
         # A child of the window, not of the button: choosing from it can
         # rebuild the first row, and the button with it.
-        menu = QMenu(self)
+        menu = motion.fade_in(QMenu(self))
         wanted = self._wanted_mode()
         for mode, text in (('dark', 'Dark'), ('light', 'Light')):
             action = menu.addAction(text)
@@ -1077,7 +1084,7 @@ class MainWindow(QMainWindow):
             running.append('a sequence is '
                            + SEQ_WORDS.get(session.sequence_state, 'running'))
 
-        box = QMessageBox(self)
+        box = motion.fade_in(QMessageBox(self))
         box.setIcon(QMessageBox.Icon.Warning)
         box.setWindowTitle('Close Flow Controller?')
         box.setText('Close while ' + ', '.join(running) + '?')
