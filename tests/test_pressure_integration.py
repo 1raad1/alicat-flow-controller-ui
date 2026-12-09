@@ -20,6 +20,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QEventLoop, QTimer
 
+from flow_controller.core.campaign_export import case_folder
 from flow_controller.core.optimisation import Experiment, MeasurementWindow
 from flow_controller.core.optimiser_controller import OptimiserController
 from flow_controller.core.session import FlowSession, MODE_STAGED
@@ -439,6 +440,17 @@ class PressureControllerIntegrationTests(unittest.TestCase):
         self.assertEqual(trial["window"]["duration_s"], 11)
         self.assertEqual(trial["window"]["mexa"]["duration_s"], 5)
         self.assertEqual(Experiment.load(self.controller.experiment.path).pending["window"], trial["window"])
+        # The LabVIEW-started test has its own folder, from the log datagram to the end of the NO tail.
+        folder = case_folder(self.controller.experiment.path, trial["number"])
+        with (folder / "flow_log.csv").open(encoding="utf-8-sig", newline="") as handle:
+            flows = list(csv.DictReader(handle))
+        self.assertEqual(len(flows), 12)
+        self.assertEqual({row["phase"] for row in flows}, {"window"})
+        with (folder / "raw.csv").open(encoding="utf-8-sig", newline="") as handle:
+            raw = list(csv.DictReader(handle))
+        self.assertEqual([int(row["seq"]) for row in raw], list(range(2, 13)))
+        # Records before the delayed NO window opens are the analyser's transport delay.
+        self.assertEqual([row["phase"] for row in raw], ["response delay"] * 5 + ["window"] * 6)
 
     def test_plain_tail_invalid_mexa_cancels_and_rotates_identity(self):
         request = self.begin_plain_live()

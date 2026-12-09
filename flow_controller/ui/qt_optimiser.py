@@ -6,8 +6,8 @@ from datetime import datetime
 
 import numpy as np
 
-from PySide6.QtCore import Qt, QPoint, QPointF, QThread, QTimer, Signal, QRectF
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtCore import Qt, QPoint, QPointF, QThread, QTimer, Signal, QRectF, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
     QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 import pyqtgraph as pg
 
+from ..core.campaign_export import new_campaign_path
 from ..core.combustion_prefs import SCOPE_STAGE1
 from ..core.optimisation import MAX_TRIALS, validate_plan
 from ..core.session import DEFAULT_LOG_DIR
@@ -1023,6 +1024,15 @@ class OptimiserPane(QWidget):
             "Copy the completed tests of earlier campaign files into this campaign as training "
             "data. Tests outside this campaign's limits or recorded with different fixed "
             "settings are skipped. Sends no commands.")
+        self.initial_tests_button = self._button(
+            "Import initial tests", self._import_initial_tests, row, compact=True)
+        self.initial_tests_button.setToolTip(
+            "Import every test folder copied into this campaign's 'initial tests' folder, with the "
+            "same checks as Import earlier tests. Sends no commands.")
+        self.folder_button = self._button("Open folder", self._open_folder, row, compact=True)
+        self.folder_button.setToolTip(
+            "Open the campaign folder: one folder per test with raw.csv, processed.csv, "
+            "flow_log.csv and test.json, and the 'initial tests' folder.")
         return header
 
     # -- the lane: what the campaign is, then every test in order -------- #
@@ -1970,8 +1980,8 @@ class OptimiserPane(QWidget):
             self, "Create experiment", str(DEFAULT_LOG_DIR / "experiments" / ("ammonia-no" + SUFFIX)),
             "Bayesian experiment (*.fcbo.json)")
         if path:
-            if not path.lower().endswith(SUFFIX):
-                path += SUFFIX
+            # The campaign is a folder of its own: the file, then one folder per test.
+            path = new_campaign_path(path)
             self.controller.create(path, dialog.config, planned_tests=dialog.planned_tests,
                                    min_tests=dialog.min_tests,
                                    min_improvement_ppm=dialog.min_improvement_ppm,
@@ -1992,6 +2002,16 @@ class OptimiserPane(QWidget):
             str(DEFAULT_LOG_DIR / "experiments"), "Bayesian experiment (*.fcbo.json)")
         if paths:
             self.controller.import_trials(paths)
+
+    def _import_initial_tests(self):
+        self.controller.import_initial_tests()
+
+    def _open_folder(self):
+        experiment = self.controller.experiment
+        if experiment is not None:
+            folder = experiment.folder
+            folder.mkdir(parents=True, exist_ok=True)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def _start(self):
         self.controller.start_window(self.settled.isChecked(), live=self.live.isChecked())
@@ -2086,6 +2106,8 @@ class OptimiserPane(QWidget):
         self.open_button.setEnabled(not busy and not capturing)
         self.import_trials_button.setEnabled(bool(
             experiment and not pending and not busy and not capturing and not armed))
+        self.initial_tests_button.setEnabled(self.import_trials_button.isEnabled())
+        self.folder_button.setEnabled(bool(experiment))
         plan_reached = bool(experiment and experiment.plan_reached)
         self.ask_button.setEnabled(bool(experiment and not pending and not busy and not plan_reached))
         self.ask_button.setToolTip(

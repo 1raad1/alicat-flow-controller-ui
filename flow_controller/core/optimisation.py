@@ -26,6 +26,8 @@ from ..domain.gas_properties import O2_CORRECTION_AIR_PERCENT
 from ..domain.roles import ROLES
 from mexa_bridge.records import CHANNEL_FIELDS, PROTOCOL, epoch, number
 
+from . import campaign_export
+
 
 SCHEMA = 6  # 6: one objective (minimise NO); the mapping settings left the config and the plan
 SUPPORTED_SCHEMAS = (1, 2, 3, 4, 5, SCHEMA)
@@ -128,6 +130,8 @@ class Experiment:
     def __init__(self, path, data):
         self.path = Path(path)
         self.data = data
+        self.export_problem = None
+        self._export_cache = {}
         self.config = SearchConfig(**{key: value for key, value in data["config"].items()
                                       if key not in LEGACY_CONFIG_KEYS})
 
@@ -151,7 +155,9 @@ class Experiment:
                 "pilot": "off during measurements",
                 "plan": plan}
         atomic_save(path, data)
-        return cls(path, data)
+        experiment = cls(path, data)
+        experiment.refresh_exports()
+        return experiment
 
     @classmethod
     def load(cls, path):
@@ -308,6 +314,17 @@ class Experiment:
                             if key not in LEGACY_PLAN_KEYS}
         atomic_save(self.path, data)
         self.data = data
+        self.refresh_exports()
+
+    def refresh_exports(self):
+        """Rebuild the CSV files of the data folder; a failure never undoes a save."""
+        self.export_problem = campaign_export.refresh(self, self._export_cache)
+        return self.export_problem
+
+    @property
+    def folder(self):
+        """The campaign folder holding one folder per test."""
+        return campaign_export.campaign_folder(self.path)
 
     def _response_copy(self):
         data = deepcopy(self.data)
@@ -571,17 +588,56 @@ class Experiment:
             raise ValueError("A campaign cannot import its own tests.")
         source = Experiment.load(path)
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        return self._import_entries([
+            {"experiment_id": source.data["id"], "config": source.config, "file": path.name,
+             "sha256": digest, "original": original,
+             "folder": campaign_export.case_folder(path, original["number"])}
+            for original in source.trials])
+
+    def import_test_folders(self, folders):
+        """Import tests from test folders copied out of earlier campaigns.
+
+        Each folder's ``test.json`` carries the test and its campaign's
+        identity and settings, so the folder needs nothing else. The checks
+        and the result are those of :meth:`import_trials`. Returns
+        ``(imported, skipped, failures)``; a failure is a folder that could
+        not be read, as a ``(folder name, reason)`` pair.
+        """
+        if self.pending:
+            raise ValueError("Complete or mark the pending test invalid before importing earlier tests.")
+        entries, failures = [], []
+        for folder in folders:
+            folder = Path(folder)
+            try:
+                record, digest = campaign_export.read_test_record(folder)
+                campaign = record["campaign"]
+                config = SearchConfig(**{key: value for key, value in campaign["config"].items()
+                                         if key not in LEGACY_CONFIG_KEYS})
+                original = record["trial"]
+                if type(original.get("number")) is not int or not isinstance(original.get("id"), str):
+                    raise ValueError("The test record has no test number or ID.")
+            except (ValueError, TypeError, KeyError, OSError) as exc:
+                failures.append((folder.name, str(exc)))
+                continue
+            entries.append({"experiment_id": campaign["id"], "config": config,
+                            "file": campaign["file"], "sha256": digest, "original": original,
+                            "folder": folder})
+        imported, skipped = self._import_entries(entries) if entries else ([], [])
+        return imported, skipped, failures
+
+    def _import_entries(self, entries):
         data = deepcopy(self.data)
         known = {(data["id"], trial["id"]) for trial in data["trials"]}
         known.update((trial["imported_from"]["experiment_id"], trial["imported_from"]["trial_id"])
                      for trial in data["trials"] if trial.get("imported_from"))
         stamp = now_iso()
         imported, skipped, new_ids = [], [], {}
-        for original in source.trials:
-            if original["status"] != "completed":
+        for entry in entries:
+            original = entry["original"]
+            if original.get("status") != "completed":
                 continue
             origin = original.get("imported_from") or {}
-            identity = (origin.get("experiment_id", source.data["id"]),
+            identity = (origin.get("experiment_id", entry["experiment_id"]),
                         origin.get("trial_id", original["id"]))
             try:
                 if identity in known:
@@ -609,11 +665,11 @@ class Experiment:
                     "capture_id": original.get("capture_id") or str(uuid.uuid4()),
                     "imported_from": {
                         "experiment_id": identity[0], "trial_id": identity[1],
-                        "trial_number": original["number"], "file": path.name,
-                        "file_sha256": digest, "imported_at": stamp,
+                        "trial_number": original["number"], "file": entry["file"],
+                        "file_sha256": entry["sha256"], "imported_at": stamp,
                         "source_point": list(original["point"]),
-                        "source_variable_names": list(source.config.variable_names),
-                        "source_reference_o2": source.config.reference_o2,
+                        "source_variable_names": list(entry["config"].variable_names),
+                        "source_reference_o2": entry["config"].reference_o2,
                         "source_method": original["method"]},
                 }
                 validate_import_record(trial["imported_from"])
@@ -633,8 +689,8 @@ class Experiment:
                 if trial.get("pressure"):
                     signature = signature or pressure_signature(trial["pressure"])
                 trial["condition_log"] = build_condition_log(trial, data, self.config)
-            except (ValueError, KeyError, TypeError) as exc:
-                skipped.append((original["number"], str(exc)))
+            except (ValueError, KeyError, TypeError, IndexError) as exc:
+                skipped.append((original.get("number"), str(exc)))
                 continue
             if signature is not None:
                 data["pressure_signature"] = signature
@@ -642,6 +698,8 @@ class Experiment:
             known.add(identity)
             new_ids[original["id"]] = trial["id"]
             imported.append(trial)
+            # Before the save below, which writes the rest of the test's folder.
+            campaign_export.copy_samples(entry["folder"], self.path, trial)
         if imported:
             self._commit(data)
         return imported, skipped
@@ -654,9 +712,11 @@ class Experiment:
         trial["condition_log"] = build_condition_log(trial, data, self.config)
         self._commit(data)
 
-    def export_csv(self, path):
+    def export_csv(self, path, trials=None):
+        """One row per test, or per test of ``trials``."""
         if Path(path).resolve() == self.path.resolve():
             raise ValueError("CSV export cannot overwrite the experiment file.")
+        trials = self.trials if trials is None else trials
         with Path(path).open("w", newline="", encoding="utf-8-sig") as handle:
             fields = ["test", "status", "h2_fraction", "phi_stage1", "phi_overall",
                       "power_kw", "split_rich", "reference_o2", "no_ppm_dry",
@@ -700,7 +760,7 @@ class Experiment:
             velocity_mode = self.config.throughput == "bulk_velocity"
             writer = csv.DictWriter(handle, fieldnames=fields)
             writer.writeheader()
-            for t in self.trials:
+            for t in trials:
                 result, window = t.get("result") or {}, t.get("window") or {}
                 mexa = window.get("mexa") or {}
                 condition = t.get("condition_log") or {}

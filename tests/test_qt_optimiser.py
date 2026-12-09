@@ -344,6 +344,7 @@ class QtOptimiserTests(unittest.TestCase):
             self.mexa(1, o2_percent=7.654321)
             pane._new()
         self.assertEqual(self.controller.experiment.config.reference_o2, 7.654321)
+        path = path.parent / "copied-reference" / path.name
         self.assertEqual(Experiment.load(path).config.reference_o2, 7.654321)
         self.assertTrue(self.session.setpoint_queue.empty())
 
