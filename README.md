@@ -130,9 +130,9 @@ For a package installation, use `python -m pip install -e ".[pressure]"`.
 2. Select the COM port and baud rate.
 3. Click **Scan A-Z**.
 4. Assign a gas and a zone to each controller you intend to use.
-5. Select those controllers and click **Connect Selected**.
-6. Click **Start Live Monitor** and confirm that the readings are plausible.
-7. Open **Operation** to enter set points, start logging or run a saved sequence.
+5. Select those controllers and click **Connect Selected**. Connecting starts the live readings;
+   confirm that they are plausible. **Disconnect** stops them.
+6. Open **Operation** to enter set points, start logging or run a saved sequence.
 
 | Rule | Value | Code |
 | --- | --- | --- |
