@@ -110,6 +110,22 @@ def write_csv(path, header, rows):
             os.unlink(temporary)
 
 
+def write_csv_rows(path, header, rows):
+    """Write a complete CSV from sequence rows, or leave the previous file as it was."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", newline="", encoding="utf-8-sig") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(list(header))
+            writer.writerows(rows)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
 def write_text(path, text):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -153,14 +169,12 @@ class WindowRecorder:
         if stamp == self._last_pass:
             # The pass that ends a response delay is the first one averaged.
             if phase == PHASE_WINDOW and self.flow_rows:
-                self.flow_rows[-1]["phase"] = PHASE_WINDOW
+                self.flow_rows[-1][0] = PHASE_WINDOW
             return
         self._last_pass = stamp
         samples = self.session.latest_samples()
         cells = format_row(self.units, samples, self.session.phi_values(samples), stamp)
-        row = dict(zip(self.flow_header[4:], cells))
-        row.update(phase=phase, timestamp_utc=stamp.astimezone(timezone.utc).isoformat())
-        self.flow_rows.append(row)
+        self.flow_rows.append([phase, stamp.astimezone(timezone.utc).isoformat(), *cells])
 
     def add_analyser(self, sample, phase):
         row = csv_row(dict(sample.packet, received_at=sample.received_at))
@@ -170,9 +184,12 @@ class WindowRecorder:
     def write(self, campaign_path, trial):
         """Write the test's ``raw.csv`` and ``flow_log.csv``; return its folder."""
         folder = case_folder(campaign_path, trial["number"])
-        key = {"test": trial["number"], "trial_id": trial["id"]}
-        write_csv(folder / RAW, RAW_COLUMNS, [dict(row, **key) for row in self.raw_rows])
-        write_csv(folder / FLOW_LOG, self.flow_header, [dict(row, **key) for row in self.flow_rows])
+        test_num = trial["number"]
+        trial_id = trial["id"]
+        key = {"test": test_num, "trial_id": trial_id}
+        write_csv(folder / RAW, RAW_COLUMNS, (dict(row, **key) for row in self.raw_rows))
+        write_csv_rows(folder / FLOW_LOG, self.flow_header,
+                       ([test_num, trial_id, *row] for row in self.flow_rows))
         return folder
 
 
@@ -186,15 +203,33 @@ def copy_samples(source_folder, campaign_path, trial):
     if source_folder is None:
         return
     folder = case_folder(campaign_path, trial["number"])
+    test_str = str(trial["number"])
+    trial_id = str(trial["id"])
     for name in (RAW, FLOW_LOG):
         source = Path(source_folder) / name
         try:
             if not source.is_file():
                 continue
-            header, rows = read_csv(source)
-            for row in rows:
-                row.update(test=trial["number"], trial_id=trial["id"])
-            write_csv(folder / name, header, rows)
+            with source.open(encoding="utf-8-sig", newline="") as handle:
+                reader = csv.reader(handle)
+                header = next(reader, None) or []
+                width = len(header)
+                test_idx = header.index("test") if "test" in header else None
+                id_idx = header.index("trial_id") if "trial_id" in header else None
+
+                def _stream_rows():
+                    for row in reader:
+                        if len(row) < width:
+                            row = row + [""] * (width - len(row))
+                        elif len(row) > width:
+                            row = row[:width]
+                        if test_idx is not None:
+                            row[test_idx] = test_str
+                        if id_idx is not None:
+                            row[id_idx] = trial_id
+                        yield row
+
+                write_csv_rows(folder / name, header, _stream_rows())
         except (OSError, csv.Error, UnicodeDecodeError):
             continue
 
@@ -251,13 +286,20 @@ def _trial_signature(trial):
 def _refresh_raw(folder, trial):
     """Keep the typed-in average of a manual result as the last ``raw.csv`` row."""
     path = folder / RAW
+    result = trial.get("result") or {}
+    needs_manual_row = bool(result and result.get("source", "manual") == "manual")
+    if path.is_file() and not needs_manual_row:
+        text = path.read_text(encoding="utf-8-sig")
+        first_line = text.splitlines()[0] if text else ""
+        existing_header = next(csv.reader([first_line]), []) if first_line else []
+        if all(col in existing_header for col in RAW_COLUMNS) and PHASE_ENTERED not in text:
+            return
     header, rows = list(RAW_COLUMNS), []
     if path.is_file():
         header, rows = read_csv(path)
         header += [column for column in RAW_COLUMNS if column not in header]
     rows = [row for row in rows if row.get("phase") != PHASE_ENTERED]
-    result = trial.get("result") or {}
-    if result and result.get("source", "manual") == "manual":
+    if needs_manual_row:
         rows.append({"test": trial["number"], "trial_id": trial["id"], "phase": PHASE_ENTERED,
                      "source": "manual", "no_ppm": result.get("no_ppm"),
                      "o2_percent": result.get("o2_percent"),
@@ -304,9 +346,10 @@ def refresh(experiment, cache):
         initial_tests_folder(experiment.path).mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         problems.append(f"{INITIAL_TESTS}: {exc.strerror or exc}")
-    # One row per test, the Export CSV table, for comparing tests.
+    # Compute per-trial signatures once and derive the campaign-wide signature from them.
+    trial_sigs = [(_trial_signature(trial), trial) for trial in experiment.trials]
     table = campaign_folder(experiment.path) / PROCESSED
-    signature = _trial_signature(experiment.trials)
+    signature = hashlib.sha256("|".join(sig for sig, _ in trial_sigs).encode()).hexdigest()
     if cache.get(PROCESSED) != signature or not table.is_file():
         try:
             _write_processed(experiment, table, experiment.trials)
@@ -314,16 +357,15 @@ def refresh(experiment, cache):
         except Exception as exc:  # noqa: BLE001 - the folder must never stop a save
             cache.pop(PROCESSED, None)
             problems.append(f"{PROCESSED}: {_reason(exc)}")
-    for trial in experiment.trials:
+    for trial_sig, trial in trial_sigs:
         if not trial.get("window"):
             continue
-        signature = _trial_signature(trial)
         folder = case_folder(experiment.path, trial["number"])
-        if cache.get(trial["id"]) == signature and (folder / RECORD).is_file():
+        if cache.get(trial["id"]) == trial_sig and (folder / RECORD).is_file():
             continue
         try:
             _refresh_test(experiment, trial)
-            cache[trial["id"]] = signature
+            cache[trial["id"]] = trial_sig
         except Exception as exc:  # noqa: BLE001 - the folder must never stop a save
             cache.pop(trial["id"], None)
             problems.append(f"{folder.name}: {_reason(exc)}")

@@ -66,12 +66,17 @@ class MexaTab(QWidget):
             "The receiver connects locally; only the measurement relay is published. "
             "Wormhole can see forwarded data. Temporary tunnels have no guaranteed uptime. "
             "Keep this PC awake. A new start creates a new URL and access keys."))
-        self.host_consent = QCheckBox()
+        self.host_consent = QCheckBox("Allow temporary publishing through Wormhole")
         host_layout.addWidget(self.host_consent)
-        self.helper_help = note("")
+        self.helper_help = note(
+            "Use only where UCL permits this service and data transfer. Starting downloads the official Windows x64 helper "
+            "(3.6 MB ZIP; ZIP and executable SHA-256 checked) "
+            "if needed. Manually selected helpers must be trusted and are not hash-checked. "
+            "No admin rights or inbound firewall rule is required.")
         host_layout.addWidget(self.helper_help)
         host_form = QFormLayout()
         self.helper_path = QLineEdit()
+        self.helper_path.setPlaceholderText("Automatic verified download, or select official wormhole.exe")
         self.helper_browse = QPushButton("Select helper…")
         helper_row = QHBoxLayout()
         helper_row.addWidget(self.helper_path)
@@ -155,10 +160,17 @@ class MexaTab(QWidget):
                       "sampling system for NH3/H2 exhaust before using results. "
                       "Direct LAN is unencrypted. Wormhole uses WSS; the tunnel provider can see forwarded data."))
         layout.addStretch()
+        self._dirty = False
         controller.changed.connect(self.refresh)
         self.save_logs.toggled.connect(self._logging_choice)
         self.transport.currentIndexChanged.connect(self.refresh)
         self.refresh()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._dirty:
+            self._dirty = False
+            self.refresh()
 
     def _connect(self):
         try:
@@ -206,6 +218,11 @@ class MexaTab(QWidget):
         self.refresh()
 
     def refresh(self):
+        win = self.window()
+        if win is not self and win.isVisible() and not self.isVisible():
+            self._dirty = True
+            return
+        self._dirty = False
         c = self.controller
         connected = c.client is not None
         hosting = c.temporary_host is not None
@@ -226,37 +243,44 @@ class MexaTab(QWidget):
             (host_mode and not connected and self.host_consent.isChecked()))
         for widget in (self.host_consent, self.helper_path, self.helper_browse):
             widget.setEnabled(not hosting and not connected)
-        self.host_consent.setText("Allow temporary publishing through Wormhole")
-        self.helper_path.setPlaceholderText("Automatic verified download, or select official wormhole.exe")
-        self.helper_help.setText("Use only where UCL permits this service and data transfer. Starting downloads the official Windows x64 helper "
-                                 "(3.6 MB ZIP; ZIP and executable SHA-256 checked) "
-                                 "if needed. Manually selected helpers must be trusted and are not hash-checked. "
-                                 "No admin rights or inbound firewall rule is required.")
         self.public_url.setText(c.host_status.public_url)
         self.publisher_key.setText(c.host_status.publisher_key)
         self.copy_url.setEnabled(bool(c.host_status.public_url))
         self.copy_publisher.setEnabled(bool(c.host_status.publisher_key))
         self.host_status.setText(c.host_status.message)
-        self.connection_help.setText(
+        help_text = (
             ("Wormhole: the flow receiver connects to its own private relay. The analyser uses the public WSS URL. "
              "Both PCs need approved outbound HTTPS/WSS 443 to Wormhole. "
              "Stopping the host disconnects MEXA and invalidates live capture, but does not change burner settings.")
             if host_mode else self.lan_help)
+        if self.connection_help.text() != help_text:
+            self.connection_help.setText(help_text)
         for widget in (self.directory, self.browse):
             widget.setEnabled(not connected and not pending and self.save_logs.isChecked())
-        self.status.setText(c.status)
-        self.network.setText(c.link_status)
-        self.log_label.setText(f"Receiving audit log: {c.log.path}" if c.log else
-                               ("Live display only: receiver CSV/JSONL logging is off. The normal flow logger is independent."
-                                if connected else "No receiver log open"))
+        if self.status.text() != c.status:
+            self.status.setText(c.status)
+        if self.network.text() != c.link_status:
+            self.network.setText(c.link_status)
+        log_text = (f"Receiving audit log: {c.log.path}" if c.log else
+                    ("Live display only: receiver CSV/JSONL logging is off. The normal flow logger is independent."
+                     if connected else "No receiver log open"))
+        if self.log_label.text() != log_text:
+            self.log_label.setText(log_text)
         sample = c.latest
-        self.readings.setText(reading_text(sample))
-        self.additional_readings.setText(additional_reading_text(sample))
+        readings = reading_text(sample)
+        if self.readings.text() != readings:
+            self.readings.setText(readings)
+        additional = additional_reading_text(sample)
+        if self.additional_readings.text() != additional:
+            self.additional_readings.setText(additional)
         if sample is None:
-            self.quality.setText("No fresh analyser reading")
+            if self.quality.text() != "No fresh analyser reading":
+                self.quality.setText("No fresh analyser reading")
             return
         p = sample.packet
-        self.quality.setText(f"Sample {p['seq']} · {p['acquired_at']}\n"
-                             + (sample.problem(experimental=True) or
-                                ("Eligible for operator-confirmed live capture" if sample.log_path else RECEIVER_LOG_REQUIRED))
-                             + ("\n" + ", ".join(p["warnings"]) if p["warnings"] else ""))
+        quality_text = (f"Sample {p['seq']} · {p['acquired_at']}\n"
+                        + (sample.problem(experimental=True) or
+                           ("Eligible for operator-confirmed live capture" if sample.log_path else RECEIVER_LOG_REQUIRED))
+                        + ("\n" + ", ".join(p["warnings"]) if p["warnings"] else ""))
+        if self.quality.text() != quality_text:
+            self.quality.setText(quality_text)

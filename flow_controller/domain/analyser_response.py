@@ -359,8 +359,11 @@ class AnalyserResponseDetector:
     def _try_complete(self) -> AnalyserResponseResult | None:
         assert self._baseline is not None and self._command_at is not None
         end = self._post_step[-1].timestamp_s
-        window = [sample for sample in self._post_step
-                  if sample.timestamp_s >= end - self.criteria.stable_window_s]
+        cutoff = end - self.criteria.stable_window_s
+        start = len(self._post_step)
+        while start > 0 and self._post_step[start - 1].timestamp_s >= cutoff:
+            start -= 1
+        window = self._post_step[start:]
         if len(window) < self.criteria.stable_min_samples:
             return None
         final = _metrics(window)

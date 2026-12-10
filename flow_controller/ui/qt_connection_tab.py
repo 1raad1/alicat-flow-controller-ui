@@ -457,15 +457,20 @@ class LiveRow(QFrame):
         flow = sample.get('flow')
         setpoint = sample.get('sp')
         if flow is None:
-            self._flow.setText('   --  ')
-            self._dot.set_color(theme.WARN)
+            flow_text = '   --  '
+            dot_color = theme.WARN
         else:
-            self._flow.setText(f"{flow:7.3f}")
-            self._dot.set_color(theme.OK)
+            flow_text = f"{flow:7.3f}"
+            dot_color = theme.OK
+        if self._flow.text() != flow_text:
+            self._flow.setText(flow_text)
+        self._dot.set_color(dot_color)
         for key in ('sp', 'press', 'temp'):
             value = sample.get(key)
-            self._readings[key].setText('--' if value is None
-                                        else f"{value:.3f}")
+            text = '--' if value is None else f"{value:.3f}"
+            lbl = self._readings[key]
+            if lbl.text() != text:
+                lbl.setText(text)
         # The full scale of each controller is not known here, so the track
         # grows to the largest value this unit has actually shown.
         self._span = max(self._span, float(flow or 0.0),
@@ -954,7 +959,7 @@ class ConnectionTab(QWidget):
         session.monitoring_changed.connect(self._on_monitoring)
         session.monitor_stopped.connect(self._on_monitor_stopped)
         session.restart_status.connect(self._on_restart_status)
-        session.estop_armed_changed.connect(lambda _armed: self._sync_buttons())
+        session.estop_armed_changed.connect(self._sync_buttons)
         session.poll_rate.connect(self._on_poll_rate)
         session.samples_updated.connect(self._on_samples)
 
@@ -1141,8 +1146,17 @@ class ConnectionTab(QWidget):
         return list(roles.BASE_GAS_TYPES) + list(self._custom_gases)
 
     def _set_all_included(self, included):
+        changed = False
         for row in self._rows.values():
-            row.set_included(included)
+            if row.included == bool(included):
+                continue
+            row.include.blockSignals(True)
+            row.include.setChecked(bool(included))
+            row.include.blockSignals(False)
+            row._paint_state()
+            changed = True
+        if changed:
+            self._push_selection()
 
     def _push_selection(self):
         """Hand the current assignment to the session and re-check auto-calc."""
@@ -1337,9 +1351,14 @@ class ConnectionTab(QWidget):
         self._restart_timer.start()
 
     def _on_poll_rate(self, hz, ms):
-        self.rate_label.setText(f'{hz:5.2f} Hz   {ms:6.1f} ms/pass')
+        win = self.window()
+        if win is not self and win.isVisible() and not self.isVisible():
+            return
+        text = f'{hz:5.2f} Hz   {ms:6.1f} ms/pass'
+        if self.rate_label.text() != text:
+            self.rate_label.setText(text)
 
-    def _sync_buttons(self):
+    def _sync_buttons(self, *_args):
         session = self.session
         busy = session.is_connecting or self._scan_active
         self.scan_btn.setEnabled(

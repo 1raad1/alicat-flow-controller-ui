@@ -85,6 +85,8 @@ class DccEngine:
         self._manager_factory = manager_factory
         self._manager: object | None = None
         self._capability_enum: object | None = None
+        self._capability_enum_values: list[object] | None = None
+        self._capability_enum_by_name: dict[str, object] | None = None
         self._dispatcher: object | None = None
         self._dispatcher_type: object | None = None
         self._dispatcher_frame_type: object | None = None
@@ -129,6 +131,12 @@ class DccEngine:
 
     def snapshot(self) -> dict[str, Any]:
         return self._call(self._snapshot)
+
+    def is_busy(self) -> bool:
+        return self._call(self._is_busy)
+
+    def capture_preserves_live_view(self) -> bool:
+        return self._call(lambda: self._capture_preserves_live_view(self._selected()))
 
     def execute(self, action: str, params: dict[str, Any] | None = None) -> Any:
         safe_params = dict(params or {})
@@ -312,8 +320,12 @@ class DccEngine:
                 sdk_directory = bundled_canon
                 validate_sdk(sdk_directory, verify_manifest=True)
             else:
-                sdk_directory = installed_sdk_directory() or runtime
-                validate_sdk(sdk_directory)
+                installed = installed_sdk_directory()
+                if installed is not None:
+                    sdk_directory = installed
+                else:
+                    sdk_directory = runtime
+                    validate_sdk(sdk_directory)
             if sdk_directory.resolve() != runtime.resolve():
                 self._canon_directory_handle = os.add_dll_directory(str(sdk_directory))
             for name in ("EdsImage.dll", "EDSDK.dll"):
@@ -405,23 +417,42 @@ class DccEngine:
             self._recording_camera_id = None
         return self._snapshot()
 
+    def _is_busy(self) -> bool:
+        selected = self._selected()
+        if selected is None or self._camera_id(selected) is None:
+            return False
+        return bool(_value(selected, "IsBusy", default=False))
+
+    def _get_capability_enum_values(self) -> list[object]:
+        enum_type = self._capability_enum
+        if enum_type is None:
+            return []
+        values = self._capability_enum_values
+        if values is None:
+            try:
+                from System import Enum
+
+                values = list(Enum.GetValues(enum_type))
+            except Exception:
+                try:
+                    values = list(enum_type)
+                except Exception:
+                    values = []
+            self._capability_enum_values = values
+            self._capability_enum_by_name = {
+                str(_value(member, "name", default=member)).casefold(): member
+                for member in values
+            }
+        return values
+
     def _capability_names(self, device: object) -> list[str]:
         explicit = _value(device, "capabilities", "Capabilities")
         if explicit is not None:
             return sorted({str(item) for item in _items(explicit)})
-        enum_type = self._capability_enum
         checker = _value(device, "GetCapability")
-        if enum_type is None or not callable(checker):
+        if self._capability_enum is None or not callable(checker):
             return []
-        try:
-            from System import Enum
-
-            values = list(Enum.GetValues(enum_type))
-        except Exception:
-            try:
-                values = list(enum_type)
-            except Exception:
-                values = []
+        values = self._get_capability_enum_values()
         supported: list[str] = []
         for member in values:
             try:
@@ -596,6 +627,21 @@ class DccEngine:
                 )
 
     def _require_capability(self, device: object, action: str, aliases: tuple[str, ...]) -> None:
+        explicit = _value(device, "capabilities", "Capabilities")
+        if explicit is None:
+            checker = _value(device, "GetCapability")
+            if self._capability_enum is not None and callable(checker):
+                self._get_capability_enum_values()
+                by_name = self._capability_enum_by_name or {}
+                for alias in aliases:
+                    member = by_name.get(alias.casefold())
+                    if member is not None:
+                        try:
+                            if checker(member):
+                                return
+                        except Exception:
+                            continue
+                raise RuntimeError(f"The selected camera does not support {action}")
         available = {name.casefold() for name in self._capability_names(device)}
         if not any(alias.casefold() in available for alias in aliases):
             raise RuntimeError(f"The selected camera does not support {action}")
@@ -798,14 +844,37 @@ class DccEngine:
         image = _value(data, "ImageData", "Data", default=data)
         if image is None:
             return None
-        payload = bytes(image)
         try:
             position = int(_value(data, "ImageDataPosition", default=0) or 0)
         except (TypeError, ValueError):
             position = 0
+        payload = self._copy_frame_bytes(image, position)
+        return payload if payload.startswith(b"\xff\xd8") else None
+
+    @staticmethod
+    def _copy_frame_bytes(image: object, position: int) -> bytes:
+        # Avoid Python.NET per-byte iteration over System.Byte[] at 30 FPS by
+        # pinning the managed array once and copying in C when available.
+        if not isinstance(image, (bytes, bytearray, memoryview)) and hasattr(image, "Length"):
+            try:
+                length = int(image.Length)
+                start = position if 0 < position < length else 0
+                if length <= 0:
+                    return b""
+                from System.Runtime.InteropServices import GCHandle, GCHandleType
+
+                handle = GCHandle.Alloc(image, GCHandleType.Pinned)
+                try:
+                    ptr = handle.AddrOfPinnedObject().ToInt64()
+                    return ctypes.string_at(ptr + start, length - start)
+                finally:
+                    handle.Free()
+            except Exception:
+                pass
+        payload = bytes(image)
         if 0 < position < len(payload):
             payload = payload[position:]
-        return payload if payload.startswith(b"\xff\xd8") else None
+        return payload
 
     def _subscribe_events(self) -> None:
         manager = self._require_manager()
@@ -1094,6 +1163,8 @@ class DccEngine:
         finally:
             self._manager = None
             self._capability_enum = None
+            self._capability_enum_values = None
+            self._capability_enum_by_name = None
             self._dispatcher = None
             self._dispatcher_type = None
             self._dispatcher_frame_type = None

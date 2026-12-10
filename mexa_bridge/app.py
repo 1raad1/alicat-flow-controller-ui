@@ -303,30 +303,43 @@ class BridgeWindow(QWidget):
         host = self.host.text().strip()
         endpoint = f"{host}:{self.port.value()}"
         local_only = host.startswith("127.")
-        self.listener_label.setText(
-            (f"Listening on {endpoint}. " if running else f"Not listening. Selected endpoint: {endpoint}. ")
-            + ("LOCAL PC ONLY: use Local IPv4 to select Wi-Fi for another PC." if local_only else
-               "Enter this analyser PC address and port on the receiver; a listener alone does not prove network reachability."))
         if relay:
-            self.listener_label.setText("Wormhole mode: outbound connection only; no local TCP listener. "
-                                        "Start the built-in Wormhole relay in the flow app, then copy its URL and publisher key here. "
-                                        "Older readers call this Internet relay mode; the connection is compatible. "
-                                        "ws:// numeric loopback URLs are for local testing only.")
+            listener_text = (
+                "Wormhole mode: outbound connection only; no local TCP listener. "
+                "Start the built-in Wormhole relay in the flow app, then copy its URL and publisher key here. "
+                "Older readers call this Internet relay mode; the connection is compatible. "
+                "ws:// numeric loopback URLs are for local testing only."
+            )
+        else:
+            listener_text = (
+                (f"Listening on {endpoint}. " if running else f"Not listening. Selected endpoint: {endpoint}. ")
+                + ("LOCAL PC ONLY: use Local IPv4 to select Wi-Fi for another PC." if local_only else
+                   "Enter this analyser PC address and port on the receiver; a listener alone does not prove network reachability.")
+            )
+        if self.listener_label.text() != listener_text:
+            self.listener_label.setText(listener_text)
         for mode, button in (("meas", self.meas_button), ("standby", self.standby_button)):
             button.setEnabled(bool(running and self.enable_controls.isChecked()
                                    and self.bridge.can_request_mode(mode)))
         if not running:
             self.validated.setEnabled(not self.simulated.isChecked())
         sample = self.last_sample
-        self.readings.setText(reading_text(sample if running else None))
-        self.additional_readings.setText(additional_reading_text(sample if running else None))
+        readings = reading_text(sample if running else None)
+        if self.readings.text() != readings:
+            self.readings.setText(readings)
+        additional = additional_reading_text(sample if running else None)
+        if self.additional_readings.text() != additional:
+            self.additional_readings.setText(additional)
         if not sample or not running:
-            self.quality.setText("No live acquisition")
+            if self.quality.text() != "No live acquisition":
+                self.quality.setText("No live acquisition")
             return
         p = sample.packet
-        self.quality.setText(f"Sample {p['seq']} · {p['acquired_at']}\n"
-                             + (sample.problem(experimental=True) or "Validated dry readings; operator checks still required")
-                             + ("\n" + ", ".join(p["warnings"]) if p["warnings"] else ""))
+        quality_text = (f"Sample {p['seq']} · {p['acquired_at']}\n"
+                        + (sample.problem(experimental=True) or "Validated dry readings; operator checks still required")
+                        + ("\n" + ", ".join(p["warnings"]) if p["warnings"] else ""))
+        if self.quality.text() != quality_text:
+            self.quality.setText(quality_text)
 
     def closeEvent(self, event):
         if self.bridge and not self.bridge.stop():

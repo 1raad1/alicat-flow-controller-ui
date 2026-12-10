@@ -206,6 +206,7 @@ class RelayPublisher(_RelayClient):
         self.sample_lock = threading.Lock()
         self.latest = None
         self.revision = 0
+        self._sample_event = None
         self.start()
 
     def publish(self, packet):
@@ -213,6 +214,13 @@ class RelayPublisher(_RelayClient):
         with self.sample_lock:
             self.latest = packet
             self.revision += 1
+        with self.lifecycle_lock:
+            loop, event = self.loop, self._sample_event
+        if loop is not None and event is not None:
+            try:
+                loop.call_soon_threadsafe(event.set)
+            except RuntimeError:
+                pass
 
     async def session(self, ws):
         challenge = await receive(ws)
@@ -228,15 +236,25 @@ class RelayPublisher(_RelayClient):
 
         async def transmit():
             nonlocal revision
-            while True:
-                with self.sample_lock:
-                    packet, current = self.latest, self.revision
-                if packet is not None and current != revision:
-                    revision = current
-                    payload = encode(packet)
-                    await send(ws, {"type": "sample", "payload": payload,
-                                    "signature": signature(self.token, "relay-sample:" + nonce + ":" + payload)})
-                await asyncio.sleep(.05)
+            event = asyncio.Event()
+            with self.lifecycle_lock:
+                self._sample_event = event
+            try:
+                while True:
+                    event.clear()
+                    with self.sample_lock:
+                        packet, current = self.latest, self.revision
+                    if packet is not None and current != revision:
+                        revision = current
+                        payload = encode(packet)
+                        await send(ws, {"type": "sample", "payload": payload,
+                                        "signature": signature(self.token, "relay-sample:" + nonce + ":" + payload)})
+                        continue
+                    await event.wait()
+            finally:
+                with self.lifecycle_lock:
+                    if self._sample_event is event:
+                        self._sample_event = None
 
         async def reject_incoming():
             await ws.recv()

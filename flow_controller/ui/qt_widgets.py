@@ -20,7 +20,7 @@ stale copy of the old palette.
 from __future__ import annotations
 
 from PySide6.QtCore import (
-    QEasingCurve, QPropertyAnimation, QRectF, Qt, Signal,
+    QEasingCurve, QPointF, QPropertyAnimation, QRectF, Qt, Signal,
 )
 from PySide6.QtGui import (
     QBrush, QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen,
@@ -158,12 +158,21 @@ def paint_glass(widget, *, radius=None, tint=None, rim=None, rim_high=None,
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
     rect = QRectF(widget.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+    has_sheen = bool(sheen and theme.GLASS_SHEEN[3] > 0)
+    if not has_sheen and rim_high == rim == theme.GLASS_RIM_LO:
+        painter.setBrush(QColor(*tint))
+        painter.setPen(QPen(QColor(*rim), 1))
+        painter.drawRoundedRect(rect, radius, radius)
+        if owned:
+            painter.end()
+        return None
+
     path = QPainterPath()
     path.addRoundedRect(rect, radius, radius)
 
     painter.fillPath(path, QColor(*tint))
 
-    if sheen and theme.GLASS_SHEEN[3] > 0:
+    if has_sheen:
         gradient = QLinearGradient(rect.topLeft(), rect.bottomLeft())
         gradient.setColorAt(0.0, QColor(*theme.GLASS_SHEEN))
         gradient.setColorAt(0.35, QColor(*theme.veil(5)))
@@ -253,7 +262,10 @@ class StatusDot(QWidget):
         self.setFixedSize(diameter + 8, diameter + 8)
 
     def set_color(self, color):
-        self._color = QColor(color)
+        new_color = QColor(color)
+        if new_color == self._color:
+            return
+        self._color = new_color
         self.update()
 
     def paintEvent(self, _event):
@@ -449,7 +461,8 @@ class StageHeader(QWidget):
         layout.addWidget(self._summary)
 
     def set_summary(self, text):
-        self._summary.setText(text)
+        if self._summary.text() != text:
+            self._summary.setText(text)
 
 
 # ---------------------------------------------------------------------- #
@@ -474,9 +487,14 @@ class FlowBar(QWidget):
                            QSizePolicy.Policy.Fixed)
 
     def set_state(self, value, setpoint, maximum):
-        self._value = max(0.0, float(value))
-        self._setpoint = max(0.0, float(setpoint))
-        self._maximum = max(float(maximum), self._setpoint, self._value, 1e-6)
+        val = max(0.0, float(value))
+        sp = max(0.0, float(setpoint))
+        high = max(float(maximum), sp, val, 1e-6)
+        if (val, sp, high) == (self._value, self._setpoint, self._maximum):
+            return
+        self._value = val
+        self._setpoint = sp
+        self._maximum = high
         self.update()
 
     def _tracking_color(self):
@@ -521,8 +539,7 @@ class FlowBar(QWidget):
         if self._setpoint > 0:
             x = min(width - 1.5, width * self._setpoint / self._maximum)
             painter.setPen(QPen(QColor(theme.TEXT_BRIGHT), 1.5))
-            painter.drawLine(QRectF(x, 0, 0, rect.height()).topLeft(),
-                             QRectF(x, 0, 0, rect.height()).bottomLeft())
+            painter.drawLine(QPointF(x, 0.0), QPointF(x, rect.height()))
 
 
 # ---------------------------------------------------------------------- #
@@ -971,6 +988,10 @@ class UnitCard(QFrame):
         self._stacked = stacked
         self._reading_holders['temp'].setVisible(not stacked)
         self._pressure_caption.setVisible(not stacked)
+        if stacked:
+            temp_text = self._readings['temp'].text()
+            if self._temp_twin.text() != temp_text:
+                self._temp_twin.setText(temp_text)
         self._temp_under.setVisible(stacked)
 
     # -- typed is not sent ----------------------------------------------
@@ -1008,12 +1029,19 @@ class UnitCard(QFrame):
         self._paint_unsent()
 
     def _paint_unsent(self):
-        unsent = self.has_unsent()
-        if self.typed_setpoint() is not None:
+        typed = self.typed_setpoint()
+        if not self._touched:
+            unsent = False
+        elif typed is None or self._held is None:
+            unsent = True
+        else:
+            unsent = abs(typed - self._held) > 5e-4
+        if typed is not None:
             # An amber edge while unsent; a bad number keeps the red one
             # ``_emit_setpoint`` gave it until it is corrected.
-            self.entry.setStyleSheet(
-                f'border-color: {theme.WARN};' if unsent else '')
+            sheet = f'border-color: {theme.WARN};' if unsent else ''
+            if self.entry.styleSheet() != sheet:
+                self.entry.setStyleSheet(sheet)
         if unsent == self._unsent:
             return
         self._unsent = unsent
@@ -1134,16 +1162,26 @@ class UnitCard(QFrame):
         exactly that -- so printing it for a line that said nothing would put a
         plausible number in front of the operator with nothing behind it.
         """
-        self._flow.setText(_reading(flow, 3, 7))
+        flow_text = _reading(flow, 3, 7)
+        if self._flow.text() != flow_text:
+            self._flow.setText(flow_text)
         if setpoint is not None:
-            self._held = float(setpoint)
-            if self._touched:
-                self._paint_unsent()
-        self._readings['setpoint'].setText(_reading(setpoint, 3, 7))
-        self._readings['pressure'].setText(_reading(pressure, 3, 7))
-        self._readings['temp'].setText(_reading(temp, 2, 6))
-        if not self._compact:
-            self._temp_twin.setText(self._readings['temp'].text())
+            sp_val = float(setpoint)
+            if self._held != sp_val:
+                self._held = sp_val
+                if self._touched:
+                    self._paint_unsent()
+        sp_text = _reading(setpoint, 3, 7)
+        if self._readings['setpoint'].text() != sp_text:
+            self._readings['setpoint'].setText(sp_text)
+        press_text = _reading(pressure, 3, 7)
+        if self._readings['pressure'].text() != press_text:
+            self._readings['pressure'].setText(press_text)
+        temp_text = _reading(temp, 2, 6)
+        if self._readings['temp'].text() != temp_text:
+            self._readings['temp'].setText(temp_text)
+        if not self._compact and self._stacked and self._temp_twin.text() != temp_text:
+            self._temp_twin.setText(temp_text)
         self._bar.set_state(float(flow or 0.0), float(setpoint or 0.0),
                             self.bar_scale())
         setpoint = float(setpoint or 0.0)
@@ -1187,7 +1225,8 @@ class MetricTile(QFrame):
                     rim=theme.veil(18), rim_high=theme.veil(38))
 
     def set_value(self, text):
-        self.value.setText(text)
+        if self.value.text() != text:
+            self.value.setText(text)
 
 
 class StateBanner(QFrame):

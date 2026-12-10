@@ -130,6 +130,7 @@ class Experiment:
     def __init__(self, path, data):
         self.path = Path(path)
         self.data = data
+        self.revision = 0
         self.export_problem = None
         self._export_cache = {}
         self.config = SearchConfig(**{key: value for key, value in data["config"].items()
@@ -208,15 +209,18 @@ class Experiment:
                 # An imported window keeps its own campaign's targets and
                 # response calibration, so neither is checked against this one.
                 requested = None if origin is not None else trial["point"]
+                window_validated = False
                 if trial.get("window") is not None:
                     validate_window(trial["window"], experiment.config, requested)
+                    window_validated = True
                     run_id = trial["window"].get("response_run_id")
                     response = data.get("analyser_response") or {}
                     if origin is None and run_id is not None and not any(
                             run.get("id") == run_id for run in response.get("runs", [])):
                         raise ValueError("Measurement window refers to an unknown analyser-response run.")
                 if trial["status"] == "completed":
-                    validate_window(trial["window"], experiment.config, requested)
+                    if not window_validated:
+                        validate_window(trial["window"], experiment.config, requested)
                     result = trial["result"]
                     if not isinstance(result.get("notes", ""), str):
                         raise ValueError("Invalid result notes.")
@@ -250,6 +254,15 @@ class Experiment:
     def pending(self):
         return next((t for t in self.trials if t["status"] == "pending"), None)
 
+    def _plan_view(self):
+        """Read-only campaign plan without deepcopy overhead."""
+        plan = self.data.get("plan")
+        if plan is None:
+            return default_plan(self.config)
+        if not isinstance(plan, dict):
+            raise ValueError("Invalid campaign plan.")
+        return plan
+
     @property
     def plan(self):
         """The campaign plan; files without one are open-ended with default settings."""
@@ -262,7 +275,7 @@ class Experiment:
 
     @property
     def planned_tests(self):
-        return self.plan["planned_tests"]
+        return self._plan_view()["planned_tests"]
 
     @property
     def completed_count(self):
@@ -280,7 +293,7 @@ class Experiment:
         return planned is not None and self.completed_count >= planned
 
     def convergence(self):
-        plan = self.plan
+        plan = self._plan_view()
         return assess_convergence(
             self.config, self.trials, min_improvement_ppm=plan["min_improvement_ppm"],
             consecutive=plan["consecutive"], min_tests=plan["min_tests"])
@@ -302,12 +315,12 @@ class Experiment:
                                    "detail": assessment["detail"][:MAX_EXTENSION_DETAIL]})
         plan["planned_tests"] = new
         validate_plan(plan, self.config)
-        data = deepcopy(self.data)
+        data = dict(self.data)
         data["plan"] = plan
         self._commit(data)
         return new
 
-    def _commit(self, data):
+    def _commit(self, data, *, defer_exports=False):
         data["schema"] = SCHEMA
         data["config"] = {key: value for key, value in data["config"].items()
                           if key not in LEGACY_CONFIG_KEYS}
@@ -316,7 +329,9 @@ class Experiment:
                             if key not in LEGACY_PLAN_KEYS}
         atomic_save(self.path, data)
         self.data = data
-        self.refresh_exports()
+        self.revision += 1
+        if not defer_exports:
+            self.refresh_exports()
 
     def refresh_exports(self):
         """Rebuild the CSV files of the data folder; a failure never undoes a save."""
@@ -387,21 +402,36 @@ class Experiment:
         self._commit(data)
         return deepcopy(run)
 
-    @property
-    def selected_response_run(self):
+    def _selected_response_run(self):
         response = self.data.get("analyser_response") or {}
         selected = response.get("selected_run_id")
-        return deepcopy(next((run for run in response.get("runs", [])
-                              if run.get("id") == selected), None))
+        return next((run for run in response.get("runs", [])
+                     if run.get("id") == selected), None)
+
+    @property
+    def selected_response_run(self):
+        return deepcopy(self._selected_response_run())
 
     @property
     def response_delay_seconds(self):
-        run = self.selected_response_run
+        run = self._selected_response_run()
         return 0.0 if run is None else float(run["recommended_delay_s"])
 
     @property
     def total_live_logging_seconds(self):
         return self.response_delay_seconds + self.config.window_seconds
+
+    def _clone_for_trial(self, trial_id):
+        """Structural copy of ``self.data``, deep-copying only the modified trial."""
+        data = dict(self.data)
+        trials = list(self.data["trials"])
+        data["trials"] = trials
+        for index, trial in enumerate(trials):
+            if trial["id"] == trial_id:
+                copied = deepcopy(trial)
+                trials[index] = copied
+                return data, copied
+        raise KeyError(trial_id)
 
     def add_trial(self, suggestion):
         if self.pending:
@@ -409,7 +439,8 @@ class Experiment:
         if len(self.trials) >= MAX_TRIALS:
             raise ValueError("This experiment has reached its 500-test limit. Start a new campaign.")
         self.config.request(suggestion["point"])
-        data = deepcopy(self.data)
+        data = dict(self.data)
+        data["trials"] = list(self.data["trials"])
         trial = dict(suggestion, id=str(uuid.uuid4()), number=len(self.trials) + 1,
                      status="pending", created_at=now_iso(), window=None, result=None,
                      capture_id=str(uuid.uuid4()))
@@ -418,10 +449,10 @@ class Experiment:
         return trial
 
     def _pending_copy(self):
-        if not self.pending:
+        pending = self.pending
+        if not pending:
             raise ValueError("Suggest a test first.")
-        data = deepcopy(self.data)
-        return data, next(t for t in data["trials"] if t["id"] == self.pending["id"])
+        return self._clone_for_trial(pending["id"])
 
     def record_window(self, window):
         validate_window(window, self.config, self.pending["point"])
@@ -436,14 +467,18 @@ class Experiment:
 
     def set_tdms_source(self, source):
         profile = validate_tdms_source(source)
-        data = deepcopy(self.data)
+        data = dict(self.data)
+        trials = list(self.data["trials"])
+        data["trials"] = trials
         data["tdms_source"] = profile
-        for trial in data["trials"]:
+        for index, trial in enumerate(trials):
             if trial["status"] == "pending" and not trial.get("pressure"):
                 acquisition = (trial.get("window") or {}).get("labview_capture")
                 if acquisition is not None:
-                    acquisition["tdms_source"] = deepcopy(profile)
-                    acquisition["pressure_min_seconds"] = profile["min_recording_s"]
+                    copied = deepcopy(trial)
+                    copied["window"]["labview_capture"]["tdms_source"] = deepcopy(profile)
+                    copied["window"]["labview_capture"]["pressure_min_seconds"] = profile["min_recording_s"]
+                    trials[index] = copied
         self._commit(data)
 
     def ensure_capture_id(self):
@@ -542,7 +577,7 @@ class Experiment:
                              "Use the established settings or create a new campaign.")
         return summary
 
-    def attach_pressure(self, payload):
+    def attach_pressure(self, payload, *, defer_exports=False):
         """Attach once, or acknowledge an identical retry, without finalising NO.
 
         A completed test that has no pressure result can still receive one, since
@@ -559,15 +594,14 @@ class Experiment:
             if validate_pressure_summary(previous) != summary:
                 raise ValueError("This capture already has a different pressure result; it cannot be overwritten.")
             return False
-        data = deepcopy(self.data)
-        updated = next(t for t in data["trials"] if t["id"] == trial["id"])
+        data, updated = self._clone_for_trial(trial["id"])
         updated["pressure"] = summary
         data.setdefault("pressure_signature", pressure_signature(summary))
         if updated.get("condition_log") is not None:
             # The condition log of a test saved earlier gains the result read since.
             updated["condition_log"]["pressure"] = deepcopy(summary)
             validate_condition_log(updated, data, self.config)
-        self._commit(data)
+        self._commit(data, defer_exports=defer_exports)
         return True
 
     def complete(self, no_ppm, o2_percent, no_sem=None, notes="", *, from_mexa=False):
@@ -1036,7 +1070,7 @@ def validate_recording(record):
     return dict(record)
 
 
-def build_condition_log(trial, data, config):
+def build_condition_log(trial, data, config, *, _skip_response_summary=False):
     """Build one self-contained, bounded scientific record for a finalised condition."""
     if trial.get("status") not in ("completed", "invalid"):
         raise ValueError("Only completed or invalid conditions can be finalised in the condition log.")
@@ -1074,14 +1108,16 @@ def build_condition_log(trial, data, config):
         "measurement_window": deepcopy(window),
         "result": deepcopy(result),
         "invalid_reason": trial.get("reason") if trial["status"] == "invalid" else None,
-        "response_calibration": _response_calibration_summary(data, response_run_id),
+        "response_calibration": (None if _skip_response_summary
+                                 else _response_calibration_summary(data, response_run_id)),
     }
     if trial.get("pressure") is not None:
         record["pressure"] = deepcopy(trial["pressure"])
     if trial.get("photo") is not None:
         record["photo"] = deepcopy(trial["photo"])
-    _bounded_json(record, "Condition log", max_depth=12, max_items=5000,
-                  max_bytes=100_000)
+    if not _skip_response_summary:
+        _bounded_json(record, "Condition log", max_depth=12, max_items=5000,
+                      max_bytes=100_000)
     return record
 
 
@@ -1123,15 +1159,19 @@ def validate_condition_log(trial, data, config):
     if record["schema"] != CONDITION_LOG_SCHEMA or trial["status"] not in ("completed", "invalid"):
         raise ValueError("Unsupported condition-log version or outcome.")
     _iso_timestamp(record["logged_at"], "Condition logged-at")
-    expected = build_condition_log(trial, data, config)
-    # The response calibration is deliberately frozen. Check its identity, but
-    # do not replace it from mutable campaign-level history during validation.
     frozen = record.get("response_calibration")
-    rebuilt = expected.get("response_calibration")
     if frozen is not None:
-        if rebuilt is None or frozen.get("id") != rebuilt.get("id"):
+        response_run_id = (None if trial.get("imported_from") is not None
+                           else (trial.get("window") or {}).get("response_run_id"))
+        runs = (data.get("analyser_response") or {}).get("runs") or []
+        has_run = (response_run_id is not None
+                   and any(run.get("id") == response_run_id for run in runs))
+        if not has_run or not isinstance(frozen, dict) or frozen.get("id") != response_run_id:
             raise ValueError("Condition log has the wrong response calibration.")
+        expected = build_condition_log(trial, data, config, _skip_response_summary=True)
         expected["response_calibration"] = frozen
+    else:
+        expected = build_condition_log(trial, data, config)
     if record != expected:
         raise ValueError("Condition log does not match the saved trial, window or result.")
 

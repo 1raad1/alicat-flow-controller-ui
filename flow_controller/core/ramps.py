@@ -35,6 +35,7 @@ class RampRunner:
     def __init__(self, emit, log=None, sleep=None):
         self._emit = emit
         self._log = log if log is not None else (lambda _message: None)
+        self._custom_sleep = sleep is not None
         self._sleep = sleep if sleep is not None else time.sleep
         self._lock = threading.Lock()
         self._generation: dict[str, int] = {}
@@ -43,6 +44,7 @@ class RampRunner:
         #: until its sleep ends, and the thread taking over has to be able to
         #: tell "I am the current one" from "I was superseded".
         self._running: dict[str, int] = {}
+        self._events: dict[str, threading.Event] = {}
 
     # -- state ------------------------------------------------------------ #
 
@@ -65,6 +67,9 @@ class RampRunner:
         with self._lock:
             self._generation[name] = self._generation.get(name, 0) + 1
             self._running.pop(name, None)
+            event = self._events.pop(name, None)
+        if event is not None:
+            event.set()
 
     def cancel_all(self):
         with self._lock:
@@ -75,6 +80,10 @@ class RampRunner:
             # a fresh setpoint on the same line would be refused for up to one
             # step interval, which is exactly when it must not be.
             self._running.clear()
+            events = list(self._events.values())
+            self._events.clear()
+        for event in events:
+            event.set()
 
     # -- running ---------------------------------------------------------- #
 
@@ -96,17 +105,23 @@ class RampRunner:
         legs = [leg for leg in legs if leg.unit]
         if not legs:
             return False
+        old_event = None
+        cancel_event = threading.Event()
         with self._lock:
             if name in self._running:
                 if not replace:
                     return False
                 self._generation[name] = self._generation.get(name, 0) + 1
+                old_event = self._events.pop(name, None)
             token = self._generation.get(name, 0)
             self._running[name] = token
+            self._events[name] = cancel_event
+        if old_event is not None:
+            old_event.set()
         thread = threading.Thread(
             target=self._run,
             args=(name, token, legs, steps, interval, guard, on_progress,
-                  on_done, label or name),
+                  on_done, label or name, cancel_event),
             daemon=True, name=f"ramp-{name}")
         thread.start()
         return True
@@ -118,7 +133,7 @@ class RampRunner:
         return guard is None or bool(guard())
 
     def _run(self, name, token, legs, steps, interval, guard, on_progress,
-             on_done, label):
+             on_done, label, cancel_event):
         completed = False
         try:
             for step in range(1, steps + 1):
@@ -129,7 +144,10 @@ class RampRunner:
                     self._emit(leg.unit, leg.at(fraction))
                 if on_progress is not None:
                     on_progress(int(fraction * 100))
-                self._sleep(interval)
+                if self._custom_sleep:
+                    self._sleep(interval)
+                elif cancel_event.wait(interval):
+                    break
             if self._still_wanted(name, token, guard):
                 # Snap to the exact targets.  Accumulated floating-point error
                 # over the interpolation is small, but a flow left 0.4% shy of
@@ -153,6 +171,8 @@ class RampRunner:
                 # that replaced it invisible to :meth:`is_active`.
                 if self._running.get(name) == token:
                     del self._running[name]
+                    if self._events.get(name) is cancel_event:
+                        del self._events[name]
             if on_done is not None:
                 try:
                     on_done(completed)

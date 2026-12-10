@@ -24,6 +24,14 @@ from .pressure import (
     pressure_metrics, validate_pressure_summary,
 )
 
+_DEFAULT_PRESSURE_METRICS = pressure_metrics
+
+
+def _compute_pressure_metrics(samples, rate, analysis, scale, offset):
+    if pressure_metrics is _DEFAULT_PRESSURE_METRICS:
+        return pressure_metrics(samples, rate, analysis, scale, offset, in_place=True)
+    return pressure_metrics(samples, rate, analysis, scale, offset)
+
 MAX_FOLDER_FILES = 5000
 
 
@@ -298,7 +306,7 @@ def process_tdms_capture(path, source, capture):
     if not np.all(np.isfinite(samples)):
         raise ValueError("TDMS pressure contains nonfinite samples.")
     clipping_checked = source["clip_min"] is not None
-    if clipping_checked and np.any((samples <= source["clip_min"]) | (samples >= source["clip_max"])):
+    if clipping_checked and (float(samples.min()) <= source["clip_min"] or float(samples.max()) >= source["clip_max"]):
         raise ValueError("TDMS pressure touches or exceeds configured clipping limits.")
     analysis = {"id": PROCESSOR_ID, "band_hz": [source["band_low_hz"],
                 rate / 2 if source["band_high_hz"] is None else source["band_high_hz"]],
@@ -306,7 +314,9 @@ def process_tdms_capture(path, source, capture):
                 "overlap_samples": source["overlap_samples"], "detrend": "constant",
                 "amplitude_convention": "rms_spectrum", "scale_pa_per_unit": source["scale_pa_per_unit"],
                 "offset_pa": source["offset_pa"]}
-    metrics = pressure_metrics(samples, rate, analysis, source["scale_pa_per_unit"], source["offset_pa"])
+    sample_count = len(samples)
+    metrics = _compute_pressure_metrics(samples, rate, analysis, source["scale_pa_per_unit"],
+                                        source["offset_pa"])
     digest = hashlib.sha256()
     size = 0
     with path.open("rb") as raw:
@@ -323,7 +333,7 @@ def process_tdms_capture(path, source, capture):
         "protocol": PROTOCOL, "type": "pressure_summary", "units": "Pa",
         **{key: capture[key] for key in ("experiment_id", "trial_id", "capture_id")},
         "start": start.isoformat(), "end": end.isoformat(), "sample_rate_hz": rate,
-        "sample_count": len(samples), "channel": source["group"] + "/" + source["channel"],
+        "sample_count": sample_count, "channel": source["group"] + "/" + source["channel"],
         "calibration_id": source["calibration_id"], "analysis": analysis,
         "quality": {"clipped": False, "nonfinite": False, "clipping_checked": clipping_checked},
         **metrics, "raw_file": str(path), "raw_sha256": digest.hexdigest(),
@@ -337,9 +347,10 @@ def process_tdms_capture(path, source, capture):
 def _process_dual_tdms_capture(path, source, capture):
     path = Path(path).expanduser().resolve()
     initial = _stat_token(path)
-    selected = []
+    transducers = []
     with _tdms_class().open(path) as tdms:
         _complete_file(tdms)
+        channel_meta = []
         for item in source["transducers"]:
             try:
                 channel = tdms[item["group"]][item["channel"]]
@@ -348,35 +359,35 @@ def _process_dual_tdms_capture(path, source, capture):
             channel_source = dict(source, **item)
             channel_source.pop("transducers", None)
             rate, source_start, offset, stop, timing_source = _selection(channel, channel_source, capture)
+            channel_meta.append((item, channel, (rate, source_start, offset, stop, timing_source, len(channel))))
+        if channel_meta[0][2] != channel_meta[1][2]:
+            raise ValueError("Selected TDMS pressure slices must have identical timing, rate and sample count.")
+        rate, source_start, offset, stop, timing_source, source_count = channel_meta[0][2]
+        # Read and process one channel at a time so peak memory stays at one waveform instead of two.
+        for item, channel, _meta in channel_meta:
             samples = np.asarray(channel[offset:stop])
             if samples.dtype.kind not in "fiu" or samples.ndim != 1:
                 raise ValueError("Selected TDMS channels must contain real numeric scalar samples.")
             samples = samples.astype(np.float64, copy=False)
-            selected.append((item, channel, rate, source_start, offset, stop, timing_source, samples))
-        identity = [(rate, source_start, offset, stop, timing, len(channel))
-                    for _item, channel, rate, source_start, offset, stop, timing, _samples in selected]
-        if identity[0] != identity[1]:
-            raise ValueError("Selected TDMS pressure slices must have identical timing, rate and sample count.")
-    rate, source_start, offset, stop, timing_source, source_count = identity[0]
-    transducers = []
-    for item, _channel, _rate, _start, _offset, _stop, _timing, samples in selected:
-        if not np.all(np.isfinite(samples)):
-            raise ValueError(f"TDMS pressure for {item['label']} contains nonfinite samples.")
-        clipping_checked = item["clip_min"] is not None
-        if clipping_checked and np.any((samples <= item["clip_min"]) | (samples >= item["clip_max"])):
-            raise ValueError(f"TDMS pressure for {item['label']} touches or exceeds configured clipping limits.")
-        analysis = {"id": PROCESSOR_ID,
-                    "band_hz": [source["band_low_hz"], rate / 2 if source["band_high_hz"] is None else source["band_high_hz"]],
-                    "window": "flattop", "segment_samples": source["segment_samples"],
-                    "overlap_samples": source["overlap_samples"], "detrend": "constant",
-                    "amplitude_convention": "rms_spectrum",
-                    "scale_pa_per_unit": item["scale_pa_per_unit"], "offset_pa": item["offset_pa"]}
-        metrics = pressure_metrics(samples, rate, analysis, item["scale_pa_per_unit"], item["offset_pa"])
-        transducers.append({"id": item["id"], "label": item["label"],
-                            "channel": item["group"] + "/" + item["channel"],
-                            "calibration_id": item["calibration_id"], "analysis": analysis,
-                            "quality": {"clipped": False, "nonfinite": False,
-                                        "clipping_checked": clipping_checked}, "metrics": metrics})
+            if not np.all(np.isfinite(samples)):
+                raise ValueError(f"TDMS pressure for {item['label']} contains nonfinite samples.")
+            clipping_checked = item["clip_min"] is not None
+            if clipping_checked and (float(samples.min()) <= item["clip_min"] or float(samples.max()) >= item["clip_max"]):
+                raise ValueError(f"TDMS pressure for {item['label']} touches or exceeds configured clipping limits.")
+            analysis = {"id": PROCESSOR_ID,
+                        "band_hz": [source["band_low_hz"], rate / 2 if source["band_high_hz"] is None else source["band_high_hz"]],
+                        "window": "flattop", "segment_samples": source["segment_samples"],
+                        "overlap_samples": source["overlap_samples"], "detrend": "constant",
+                        "amplitude_convention": "rms_spectrum",
+                        "scale_pa_per_unit": item["scale_pa_per_unit"], "offset_pa": item["offset_pa"]}
+            metrics = _compute_pressure_metrics(samples, rate, analysis, item["scale_pa_per_unit"],
+                                                item["offset_pa"])
+            del samples
+            transducers.append({"id": item["id"], "label": item["label"],
+                                "channel": item["group"] + "/" + item["channel"],
+                                "calibration_id": item["calibration_id"], "analysis": analysis,
+                                "quality": {"clipped": False, "nonfinite": False,
+                                            "clipping_checked": clipping_checked}, "metrics": metrics})
     digest = hashlib.sha256()
     size = 0
     with path.open("rb") as raw:
@@ -419,7 +430,7 @@ def find_tdms_capture(source, capture, baseline, *, cancel=None, timeout_s=60, s
         if not isinstance(path, str) or not isinstance(token, (tuple, list)) or len(token) != 2:
             raise ValueError("Invalid TDMS folder baseline entry.")
     deadline = time.monotonic() + timeout_s
-    observed, cached = {}, {}
+    observed, cached, rejected = {}, {}, {}
     last_error = "No new or changed TDMS recording matches this trigger."
     previous_message = None
     while True:
@@ -437,8 +448,13 @@ def find_tdms_capture(source, capture, baseline, *, cancel=None, timeout_s=60, s
             if previous is None or previous[0] != token:
                 observed[path] = (token, now)
                 cached.pop(path, None)
+                rejected.pop(path, None)
             if now - observed[path][1] < stable_s:
                 unsettled = True
+                continue
+            cached_failure = rejected.get(path)
+            if cached_failure is not None:
+                last_error = cached_failure
                 continue
             try:
                 if path not in cached:
@@ -448,6 +464,8 @@ def find_tdms_capture(source, capture, baseline, *, cancel=None, timeout_s=60, s
                 last_error = f"{Path(path).name}: {exc}"
                 if isinstance(exc, (OSError, EOFError)) or "incomplete" in str(exc).lower() or "changed" in str(exc).lower():
                     unsettled = True
+                else:
+                    rejected[path] = last_error
         if len(matches) > 1:
             raise ValueError("Multiple TDMS recordings match this trigger. Choose the intended file explicitly.")
         if len(matches) == 1 and not unsettled:
@@ -493,6 +511,86 @@ def locate_tdms_capture(path, source, capture):
     return {"capture_id": capture["capture_id"], "path": str(path), "timing_source": timing_source,
             "start": (source_start + timedelta(seconds=offset / rate)).isoformat(),
             "duration_s": (stop - offset) / rate}
+
+
+def _selection_from_meta(rate, source_start, count, source, capture):
+    start, end = capture["start"], capture["end"]
+    duration = (end - start).total_seconds()
+    source_end = source_start + timedelta(seconds=(count - 1) / rate)
+    whole = (abs((source_start - start).total_seconds()) <= 2
+             and abs((source_end - end).total_seconds()) <= 2
+             and abs(count / rate - duration) <= 2
+             and source_start < end and source_end > start)
+    if whole:
+        offset, stop = 0, count
+    else:
+        if source_start > start or source_end < end - timedelta(seconds=1 / rate):
+            raise ValueError("TDMS waveform does not cover the requested trigger interval.")
+        offset = max(0, int(math.ceil((start - source_start).total_seconds() * rate - 1e-7)))
+        stop = min(count, int(math.ceil((end - source_start).total_seconds() * rate - 1e-7)))
+    if not 16 <= stop - offset <= MAX_SAMPLES:
+        raise ValueError(f"Selected TDMS interval must contain 16 to {MAX_SAMPLES} samples.")
+    if (stop - offset) / rate < source["min_recording_s"] - 1e-6:
+        raise ValueError("Selected TDMS recording is shorter than min_recording_s.")
+    return rate, source_start, offset, stop, "waveform"
+
+
+def index_tdms_folder(source):
+    """Read metadata headers for all TDMS files in ``source['folder']`` once."""
+    source = dict(validate_tdms_source(source), use_trigger_time=False)
+    items = source.get("transducers") or [source]
+    indexed = []
+    for path_str in sorted(folder_snapshot(source["folder"])):
+        try:
+            path = Path(path_str).expanduser().resolve()
+            initial = _stat_token(path)
+            metas = []
+            with _tdms_class().open(path) as tdms:
+                _complete_file(tdms)
+                for item in items:
+                    if _is_spectrum(item["group"], item["channel"]):
+                        raise ValueError("Select a time-domain pressure waveform, not an FFT/spectrum channel.")
+                    channel = tdms[item["group"]][item["channel"]]
+                    rate, source_start, _unit = _waveform_metadata(channel)
+                    configured_rate = source["sample_rate_hz"]
+                    if rate is None:
+                        if configured_rate is None:
+                            raise ValueError("TDMS wf_increment is missing; configure a sample-rate fallback.")
+                        rate = configured_rate
+                    elif configured_rate is not None and not math.isclose(rate, configured_rate, rel_tol=1e-6):
+                        raise ValueError("Configured sample rate disagrees with TDMS wf_increment.")
+                    count = len(channel)
+                    if count < 16 or source_start is None:
+                        raise ValueError("TDMS waveform lacks valid count or start time.")
+                    metas.append((rate, source_start, count))
+            if _stat_token(path) != initial:
+                continue
+            if len(set(metas)) != 1:
+                continue
+            rate, source_start, count = metas[0]
+            indexed.append((str(path), rate, source_start, count))
+        except (ValueError, OSError, KeyError, EOFError, OverflowError):
+            continue
+    return source, indexed
+
+
+def match_tdms_capture_indexed(folder_index, capture):
+    """Match a capture against a prebuilt ``index_tdms_folder()`` metadata index."""
+    source, indexed = folder_index
+    capture = _capture(capture)
+    matches = []
+    for path, rate, source_start, count in indexed:
+        try:
+            _selection_from_meta(rate, source_start, count, source, capture)
+            matches.append(path)
+        except ValueError:
+            continue
+    if len(matches) > 1:
+        raise ValueError("Several TDMS recordings cover this test's log to stop interval: "
+                         + ", ".join(Path(match).name for match in matches) + ".")
+    if not matches:
+        raise ValueError(f"No TDMS recording in {source['folder']} covers this test's log to stop interval.")
+    return matches[0]
 
 
 def match_tdms_capture(source, capture):

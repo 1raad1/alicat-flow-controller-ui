@@ -423,11 +423,38 @@ class TdmsSourceDialog(QDialog):
         super().closeEvent(event)
 
 
+def _project_trials_for_worker(trials, *, include_pressure=False):
+    """Copy only the fields needed by GP slice/map workers instead of deepcopy(trials)."""
+    projected = []
+    for trial in trials:
+        if trial.get("status") != "completed":
+            continue
+        window = trial.get("window")
+        result = trial.get("result")
+        entry = {
+            "status": "completed",
+            # Everything SearchConfig.observed_vector reads from a window.
+            "window": {
+                key: deepcopy(window[key])
+                for key in ("observed_point", "mean_flows", "power_kw", "split_rich")
+                if key in window
+            } if isinstance(window, dict) else deepcopy(window),
+            "result": {
+                "corrected_no": result["corrected_no"],
+                "corrected_sem": result.get("corrected_sem"),
+            } if isinstance(result, dict) and "corrected_no" in result else deepcopy(result),
+        }
+        if include_pressure and trial.get("pressure"):
+            entry["pressure"] = deepcopy(trial["pressure"])
+        projected.append(entry)
+    return projected
+
+
 class MappingWorker(_ApplicationWorker):
     _registry = _MAP_WORKERS
 
     def __init__(self, config, trials, points, context):
-        trials, points = deepcopy(trials), points.copy()
+        trials, points = _project_trials_for_worker(trials, include_pressure=True), points.copy()
         super().__init__()
         self.config, self.trials = config, trials
         self.points, self.context = points, context
@@ -458,7 +485,7 @@ class SliceWorker(_ApplicationWorker):
     _registry = _SLICE_WORKERS
 
     def __init__(self, config, trials, points, context):
-        trials, points = deepcopy(trials), points.copy()
+        trials, points = _project_trials_for_worker(trials, include_pressure=False), points.copy()
         super().__init__()
         self.config, self.trials = config, trials
         self.points, self.context = points, context
@@ -981,6 +1008,8 @@ class OptimiserPane(QWidget):
         self._model_drawn = None    # what the slice on screen was fitted from
         self._model_asked = None    # what the running or last fit was asked for
         self._stats_shown = None
+        self._dirty = False
+        self._history_key = None
         self._entries = {}          # trial id -> (what it was drawn from, its entry)
         self._lane_state = None     # what the lane last scrolled to the end for
         self._shown_pending = None
@@ -1704,6 +1733,8 @@ class OptimiserPane(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        if self._dirty:
+            self.refresh()
         QTimer.singleShot(0, self._refresh_model)
 
     def _build_maps(self):
@@ -1846,15 +1877,18 @@ class OptimiserPane(QWidget):
         points = np.tile(fixed, (400, 1))
         points[:, xi], points[:, yi] = xx.ravel(), yy.ravel()
         limits = self.controller.limits()
-        feasible = []
-        for point in points:
-            try:
-                targets = config.targets(point)
-                feasible.append(all(targets.get(role, 0) <= ceiling
-                                    for role, ceiling in limits.items()))
-            except ValueError:
-                feasible.append(False)
-        feasible = np.asarray(feasible, dtype=bool)
+        if hasattr(config, "targets_batch"):
+            feasible = config.targets_batch(points, limits=limits)
+        else:
+            feasible = []
+            for point in points:
+                try:
+                    targets = config.targets(point)
+                    feasible.append(all(targets.get(role, 0) <= ceiling
+                                        for role, ceiling in limits.items()))
+                except ValueError:
+                    feasible.append(False)
+            feasible = np.asarray(feasible, dtype=bool)
         if not feasible.any():
             raise ValueError("This fixed slice has no points inside the bounds and current flow ceilings.")
         completed = [t for t in experiment.trials if t["status"] == "completed"]
@@ -1881,13 +1915,41 @@ class OptimiserPane(QWidget):
         self.map_status.setText("Calculating 20 × 20 response maps in the background…")
         self.map_worker.start()
 
+    @staticmethod
+    def _trials_fingerprint(experiment):
+        if experiment is None:
+            return None
+        return (
+            id(experiment),
+            getattr(experiment, "revision", None),
+            tuple(
+                (
+                    t.get("id"),
+                    t.get("number"),
+                    t.get("status"),
+                    tuple(t.get("point", ())),
+                    (t.get("result") or {}).get("corrected_no"),
+                    (t.get("result") or {}).get("corrected_sem"),
+                    (t.get("pressure") or {}).get(HISTORY_PRESSURE_METRIC),
+                    tuple(
+                        (item.get("label"), _transducer_metric(item, HISTORY_PRESSURE_METRIC))
+                        for item in (_dual_transducers(t.get("pressure")) or ())
+                    ),
+                    bool(t.get("pressure_recording")),
+                    bool(t.get("imported_from")),
+                )
+                for t in experiment.trials
+            ),
+        )
+
     def _current_map_signature(self):
         experiment = self.controller.experiment
         if experiment is None:
             return None
         fixed, _origin = self._slice()
-        return (str(experiment.path), repr(experiment.trials), self.map_x.currentData(),
-                self.map_y.currentData(), tuple(fixed), tuple(sorted(self.controller.limits().items())),
+        return (str(experiment.path), self._trials_fingerprint(experiment),
+                self.map_x.currentData(), self.map_y.currentData(),
+                tuple(fixed), tuple(sorted(self.controller.limits().items())),
                 self.map_metric.currentData())
 
     def _maps_ready(self, payload):
@@ -2172,6 +2234,11 @@ class OptimiserPane(QWidget):
             self._invalidate_maps()
 
     def refresh(self):
+        win = self.window()
+        if win is not self and win.isVisible() and not self.isVisible():
+            self._dirty = True
+            return
+        self._dirty = False
         c = self.controller
         experiment = c.experiment
         pending = experiment.pending if experiment else None
@@ -2394,87 +2461,94 @@ class OptimiserPane(QWidget):
             f"Pre-averaging delay {run['recommended_delay_s']:g} s · averaging "
             f"{experiment.config.window_seconds:g} s · total live observation "
             f"{experiment.total_live_logging_seconds:g} s")
-        selected = self.history.currentItem()
-        selected_id = selected.data(Qt.ItemDataRole.UserRole) if selected else None
-        self.history.blockSignals(True)
-        self.history.clear()
-        completed = []
-        for t in experiment.trials if experiment else []:
-            outcome = f"{t['result']['corrected_no']:.3f} ppm" if t["status"] == "completed" else t["status"]
-            metric = HISTORY_PRESSURE_METRIC
-            trial_transducers = _dual_transducers(t.get("pressure"))
-            if trial_transducers:
-                for transducer in trial_transducers:
-                    value = _transducer_metric(transducer, metric)
-                    if value is not None:
-                        outcome += f" · {transducer['label']} {value:.4g} {PRESSURE_UNITS[metric]}"
-            elif metric in (t.get("pressure") or {}):
-                outcome += f" · {PRESSURE_LABELS[metric]} {t['pressure'][metric]:.4g} {PRESSURE_UNITS[metric]}"
-            elif t.get("pressure_recording"):
-                outcome += " · pressure not read yet"
-            if t.get("imported_from"):
-                outcome += " · imported"
-            item = QListWidgetItem(f"#{t['number']}  {outcome}  ·  "
-                                   + point_text(experiment.config, t["point"]))
-            item.setData(Qt.ItemDataRole.UserRole, t["id"])
-            item.setToolTip(str(t))
-            self.history.addItem(item)
-            if t["id"] == selected_id:
-                self.history.setCurrentItem(item)
-            if t["status"] == "completed":
-                completed.append(t)
-        self.history.blockSignals(False)
-        self.plot.clear()
-        self.outcome_plot.clear()
-        self.outcome_plot.setVisible(any(t.get("pressure") for t in completed))
-        if experiment:
-            metric = dual_metric = HISTORY_PRESSURE_METRIC
-            dual_trials = [t for t in completed if _dual_transducers(t.get("pressure"))]
-            if dual_trials:
-                self.outcome_plot.setLabel("left", PRESSURE_LABELS[dual_metric],
-                                           units=PRESSURE_UNITS[dual_metric])
-                for index, sensor_id in enumerate(TdmsSourceDialog.TRANSDUCER_IDS):
-                    paired = []
-                    for trial in dual_trials:
-                        item = next((entry for entry in _dual_transducers(trial["pressure"])
-                                     if entry["id"] == sensor_id), None)
-                        value = _transducer_metric(item, dual_metric)
+        history_key = self._trials_fingerprint(experiment)
+        if history_key is None or history_key != self._history_key:
+            self._history_key = history_key
+            selected = self.history.currentItem()
+            selected_id = selected.data(Qt.ItemDataRole.UserRole) if selected else None
+            self.history.blockSignals(True)
+            self.history.clear()
+            completed = []
+            for t in experiment.trials if experiment else []:
+                outcome = f"{t['result']['corrected_no']:.3f} ppm" if t["status"] == "completed" else t["status"]
+                metric = HISTORY_PRESSURE_METRIC
+                trial_transducers = _dual_transducers(t.get("pressure"))
+                if trial_transducers:
+                    for transducer in trial_transducers:
+                        value = _transducer_metric(transducer, metric)
                         if value is not None:
-                            paired.append((trial, item, value))
-                    if paired:
-                        self.outcome_plot.plot(
-                            [trial["result"]["corrected_no"] for trial, _item, _value in paired],
-                            [value for _trial, _item, value in paired], pen=None,
-                            symbol="o" if index == 0 else "t", symbolSize=8,
-                            symbolBrush=theme.TEXT_BRIGHT, name=paired[0][1]["label"])
+                            outcome += f" · {transducer['label']} {value:.4g} {PRESSURE_UNITS[metric]}"
+                elif metric in (t.get("pressure") or {}):
+                    outcome += f" · {PRESSURE_LABELS[metric]} {t['pressure'][metric]:.4g} {PRESSURE_UNITS[metric]}"
+                elif t.get("pressure_recording"):
+                    outcome += " · pressure not read yet"
+                if t.get("imported_from"):
+                    outcome += " · imported"
+                item = QListWidgetItem(f"#{t['number']}  {outcome}  ·  "
+                                       + point_text(experiment.config, t["point"]))
+                item.setData(Qt.ItemDataRole.UserRole, t["id"])
+                item.setToolTip(str(t))
+                self.history.addItem(item)
+                if t["id"] == selected_id:
+                    self.history.setCurrentItem(item)
+                if t["status"] == "completed":
+                    completed.append(t)
+            self.history.blockSignals(False)
+            self.plot.clear()
+            self.outcome_plot.clear()
+            self.outcome_plot.setVisible(any(t.get("pressure") for t in completed))
+            if experiment:
+                metric = dual_metric = HISTORY_PRESSURE_METRIC
+                dual_trials = [t for t in completed if _dual_transducers(t.get("pressure"))]
+                if dual_trials:
+                    self.outcome_plot.setLabel("left", PRESSURE_LABELS[dual_metric],
+                                               units=PRESSURE_UNITS[dual_metric])
+                    for index, sensor_id in enumerate(TdmsSourceDialog.TRANSDUCER_IDS):
+                        paired = []
+                        for trial in dual_trials:
+                            item = next((entry for entry in _dual_transducers(trial["pressure"])
+                                         if entry["id"] == sensor_id), None)
+                            value = _transducer_metric(item, dual_metric)
+                            if value is not None:
+                                paired.append((trial, item, value))
+                        if paired:
+                            self.outcome_plot.plot(
+                                [trial["result"]["corrected_no"] for trial, _item, _value in paired],
+                                [value for _trial, _item, value in paired], pen=None,
+                                symbol="o" if index == 0 else "t", symbolSize=8,
+                                symbolBrush=theme.TEXT_BRIGHT, name=paired[0][1]["label"])
+                else:
+                    self.outcome_plot.setLabel("left", "Pressure " + PRESSURE_LABELS[metric], units=PRESSURE_UNITS[metric])
+                    paired = [t for t in completed if metric in (t.get("pressure") or {})]
+                    self.outcome_plot.plot([t["result"]["corrected_no"] for t in paired],
+                                           [t["pressure"][metric] for t in paired], pen=None,
+                                           symbol="o", symbolSize=8, symbolBrush=theme.TEXT_BRIGHT)
+            if completed:
+                best = min(completed, key=lambda t: t["result"]["corrected_no"])
+                self.best_label.setText(f"Lowest observed: {best['result']['corrected_no']:.3f} ppm "
+                                       f"at {experiment.config.reference_o2:g}% O2 · test {best['number']}")
+                ordered = sorted(completed, key=lambda t: t["number"])
+                numbers = [t["number"] for t in ordered]
+                values = [t["result"]["corrected_no"] for t in ordered]
+                running = np.minimum.accumulate(values)
+                # The lowest so far holds until the test that beats it, so the line
+                # is drawn as steps and carried one test past the last.
+                steps_x = np.repeat(numbers + [numbers[-1] + 1], 2)[1:-1]
+                self.plot.plot(steps_x, np.repeat(running, 2), pen=pg.mkPen(theme.OK, width=2))
+                self.plot.plot(numbers, values, pen=None, symbol="o", symbolSize=7,
+                               symbolPen=None, symbolBrush=theme.TEXT_BRIGHT)
             else:
-                self.outcome_plot.setLabel("left", "Pressure " + PRESSURE_LABELS[metric], units=PRESSURE_UNITS[metric])
-                paired = [t for t in completed if metric in (t.get("pressure") or {})]
-                self.outcome_plot.plot([t["result"]["corrected_no"] for t in paired],
-                                       [t["pressure"][metric] for t in paired], pen=None,
-                                       symbol="o", symbolSize=8, symbolBrush=theme.TEXT_BRIGHT)
-        if completed:
-            best = min(completed, key=lambda t: t["result"]["corrected_no"])
-            self.best_label.setText(f"Lowest observed: {best['result']['corrected_no']:.3f} ppm "
-                                   f"at {experiment.config.reference_o2:g}% O2 · test {best['number']}")
-            ordered = sorted(completed, key=lambda t: t["number"])
-            numbers = [t["number"] for t in ordered]
-            values = [t["result"]["corrected_no"] for t in ordered]
-            running = np.minimum.accumulate(values)
-            # The lowest so far holds until the test that beats it, so the line
-            # is drawn as steps and carried one test past the last.
-            steps_x = np.repeat(numbers + [numbers[-1] + 1], 2)[1:-1]
-            self.plot.plot(steps_x, np.repeat(running, 2), pen=pg.mkPen(theme.OK, width=2))
-            self.plot.plot(numbers, values, pen=None, symbol="o", symbolSize=7,
-                           symbolPen=None, symbolBrush=theme.TEXT_BRIGHT)
-        else:
-            self.best_label.setText("No completed tests.")
+                self.best_label.setText("No completed tests.")
+            self._cached_completed_count = len(completed)
+            self._cached_best = best if completed else None
+        completed_count = getattr(self, "_cached_completed_count", 0)
+        best = getattr(self, "_cached_best", None)
         stats = None
         if experiment:
             planned = experiment.planned_tests
-            stats = [("Lowest NO", f"{best['result']['corrected_no']:.1f} ppm" if completed else "—"),
-                     ("At test", f"{best['number']:02d}" if completed else "—"),
-                     ("Tests", f"{len(completed)}" + (f" of {planned}" if planned else ""))]
+            stats = [("Lowest NO", f"{best['result']['corrected_no']:.1f} ppm" if best is not None else "—"),
+                     ("At test", f"{best['number']:02d}" if best is not None else "—"),
+                     ("Tests", f"{completed_count}" + (f" of {planned}" if planned else ""))]
         if stats != self._stats_shown:
             self._stats_shown = stats
             while self.model_stats.count():

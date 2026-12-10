@@ -179,6 +179,10 @@ def frost_tint(glass, method, strength=None):
     return tint(glass['frost'], alpha) if alpha > 0 else None
 
 
+_CACHED_GLASS = None
+_CACHED_FROST_METHOD = None
+
+
 def set_blur(strength):
     """Change the tint strength in place.
 
@@ -186,8 +190,8 @@ def set_blur(strength):
     window is painted, so nothing has to be rebuilt: the caller repaints.
     """
     CONFIG['blur'] = strength
-    glass = qt_config.resolved(CONFIG)['glass']
-    method = qt_win_frame.frost_method()
+    glass = _CACHED_GLASS if _CACHED_GLASS is not None else qt_config.resolved(CONFIG)['glass']
+    method = _CACHED_FROST_METHOD if _CACHED_FROST_METHOD is not None else qt_win_frame.frost_method()
     globals().update(
         BLUR=blur_strength(glass, method, strength),
         FROST_TINT=frost_tint(glass, method, strength) if FROSTED else None)
@@ -284,6 +288,8 @@ def apply(config=None):
     #    a QApplication exists the answer is no -- the window calls
     #    ``apply()`` again once there is one.
     method = qt_win_frame.frost_method()
+    globals()['_CACHED_GLASS'] = glass
+    globals()['_CACHED_FROST_METHOD'] = method
     opaque = bool(palette.get('opaque'))
     frosted = method is not None and not opaque
     ink = hex_rgb(glass['ink'])
@@ -354,30 +360,33 @@ def _chevron(direction, colour):
     if key not in _CHEVRONS:
         value = 'none'
         try:
-            from PySide6.QtCore import QPointF, Qt
-            from PySide6.QtGui import QColor, QImage, QPainter, QPen
-            size = 27
-            image = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
-            image.fill(Qt.GlobalColor.transparent)
-            painter = QPainter(image)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            pen = QPen(QColor(colour), 4.2)
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-            painter.setPen(pen)
-            if direction == 'tick':     # the mark of a ticked menu entry
-                painter.drawPolyline([QPointF(5.5, 14.5), QPointF(11.0, 20.0),
-                                      QPointF(21.5, 7.5)])
-            else:
-                tip, base = (9.5, 17.5) if direction == 'up' else (17.5, 9.5)
-                painter.drawPolyline([QPointF(5.5, base), QPointF(13.5, tip),
-                                      QPointF(21.5, base)])
-            painter.end()
             folder = Path(tempfile.gettempdir()) / 'flow-controller-ui'
-            folder.mkdir(parents=True, exist_ok=True)
             path = folder / f"chevron-{direction}-{colour.lstrip('#')}.png"
-            if image.save(str(path)):
+            if path.is_file() and path.stat().st_size > 0:
                 value = f'url("{path.as_posix()}")'
+            else:
+                from PySide6.QtCore import QPointF, Qt
+                from PySide6.QtGui import QColor, QImage, QPainter, QPen
+                size = 27
+                image = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
+                image.fill(Qt.GlobalColor.transparent)
+                painter = QPainter(image)
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                pen = QPen(QColor(colour), 4.2)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+                painter.setPen(pen)
+                if direction == 'tick':     # the mark of a ticked menu entry
+                    painter.drawPolyline([QPointF(5.5, 14.5), QPointF(11.0, 20.0),
+                                          QPointF(21.5, 7.5)])
+                else:
+                    tip, base = (9.5, 17.5) if direction == 'up' else (17.5, 9.5)
+                    painter.drawPolyline([QPointF(5.5, base), QPointF(13.5, tip),
+                                          QPointF(21.5, base)])
+                painter.end()
+                folder.mkdir(parents=True, exist_ok=True)
+                if image.save(str(path)):
+                    value = f'url("{path.as_posix()}")'
         except Exception:       # no image is a cosmetic loss, never a failure
             value = 'none'
         if value == 'none':

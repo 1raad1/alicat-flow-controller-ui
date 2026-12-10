@@ -41,6 +41,9 @@ MEXA_COLUMNS = ('mexa_source_id', 'mexa_seq', 'mexa_acquired_at', 'mexa_received
                 'mexa_reported_rpm', 'mexa_reported_oil_temperature_c', 'mexa_reported_pef',
                 'mexa_options', 'mexa_cycle_s', 'mexa_alarms', 'mexa_warnings', 'mexa_pef_error',
                 'mexa_raw_status', 'mexa_raw_subsystem', 'mexa_raw_channels', 'mexa_raw_pef')
+_EMPTY_MEXA_ROW = tuple(
+    False if key == 'mexa_new_sample' else '' for key in MEXA_COLUMNS
+)
 
 
 def unit_label(unit, gas, zone):
@@ -156,13 +159,18 @@ class CsvLogger:
         try:
             row = format_row(self.units, samples, phi_values, timestamp or datetime.now())
             if self.mexa:
-                reading = dict(mexa or {})
-                identity = (reading.get('mexa_source_id'), reading.get('mexa_seq'))
-                fresh = bool(reading.get('mexa_valid'))
-                reading['mexa_new_sample'] = fresh and identity != self._last_mexa
-                if fresh:
-                    self._last_mexa = identity
-                row.extend(reading.get(key, '') for key in MEXA_COLUMNS)
+                if not mexa:
+                    row.extend(_EMPTY_MEXA_ROW)
+                else:
+                    identity = (mexa.get('mexa_source_id'), mexa.get('mexa_seq'))
+                    fresh = bool(mexa.get('mexa_valid'))
+                    new_sample = fresh and identity != self._last_mexa
+                    if fresh:
+                        self._last_mexa = identity
+                    row.extend(
+                        new_sample if key == 'mexa_new_sample' else mexa.get(key, '')
+                        for key in MEXA_COLUMNS
+                    )
             self._writer.writerow(row)
             self._file.flush()
             return True
@@ -170,14 +178,19 @@ class CsvLogger:
             self.last_error = f"{type(exc).__name__}: {exc}"
             return False
 
-    def stop(self):
-        """Flush, fsync and close.  Returns the path that was written."""
+    def detach(self):
+        """Detach the open handle immediately so callers can flush/fsync off-lock."""
         path = self.path
         handle = self._file
         self._file = None
         self._writer = None
         self.path = None
         self.source = None
+        return path, handle
+
+    @staticmethod
+    def close_handle(handle):
+        """Flush, fsync and close a previously detached file handle."""
         if handle is not None:
             # fsync as well as flush: line buffering gets rows out of Python,
             # but only fsync commits them past the OS cache.
@@ -190,6 +203,11 @@ class CsvLogger:
                 handle.close()
             except Exception:
                 pass
+
+    def stop(self):
+        """Flush, fsync and close.  Returns the path that was written."""
+        path, handle = self.detach()
+        self.close_handle(handle)
         return path
 
 
