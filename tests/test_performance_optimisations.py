@@ -209,5 +209,32 @@ class SequenceFastPathTests(unittest.TestCase):
         self.assertAlmostEqual(emitted[-1][1], track.value_at(5.5), places=12)
 
 
+class WorkerProjectionTests(unittest.TestCase):
+    def test_projected_trials_predict_the_same_slice_as_full_trials(self):
+        from flow_controller.domain.response_maps import predict_slice
+        from flow_controller.ui.qt_optimiser import _project_trials_for_worker
+
+        config = SearchConfig(
+            10, ((.15, .65), (1.05, 1.6), (.5, .85), (5, 15), (.3, 1.0)),
+            optimise_power=True, optimise_split=True)
+        trials = []
+        for index in range(config.initial_points + 2):
+            step = index / (config.initial_points + 2)
+            point = [.2 + .4 * step, 1.1 + .4 * step, .55 + .25 * step,
+                     6 + 8 * step, .4 + .5 * step]
+            trials.append({
+                "id": str(index), "number": index + 1, "status": "completed", "point": point,
+                "window": {"observed_point": point[:3], "mean_flows": config.targets(point),
+                           "power_kw": point[3], "split_rich": point[4],
+                           "labview_capture": {"unused": list(range(50))}},
+                "result": {"corrected_no": 40.0 + 3 * index, "corrected_sem": 1.0},
+            })
+        points = np.array([[.3, 1.2, .6, 8, .6], [.5, 1.4, .7, 12, .8]])
+        full = predict_slice(config, trials, points)
+        projected = _project_trials_for_worker(trials)
+        self.assertNotIn("labview_capture", projected[0]["window"])
+        self.assertEqual(predict_slice(config, projected, points), full)
+
+
 if __name__ == "__main__":
     unittest.main()

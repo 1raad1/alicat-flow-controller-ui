@@ -433,9 +433,12 @@ def _project_trials_for_worker(trials, *, include_pressure=False):
         result = trial.get("result")
         entry = {
             "status": "completed",
+            # Everything SearchConfig.observed_vector reads from a window.
             "window": {
-                "mean_flows": dict(window["mean_flows"]),
-            } if isinstance(window, dict) and "mean_flows" in window else deepcopy(window),
+                key: deepcopy(window[key])
+                for key in ("observed_point", "mean_flows", "power_kw", "split_rich")
+                if key in window
+            } if isinstance(window, dict) else deepcopy(window),
             "result": {
                 "corrected_no": result["corrected_no"],
                 "corrected_sem": result.get("corrected_sem"),

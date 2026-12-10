@@ -10,7 +10,6 @@ verified zero uses transient connections on the same serial worker.
 from __future__ import annotations
 
 import asyncio
-from contextlib import AsyncExitStack
 import math
 import time
 from datetime import datetime
@@ -2153,44 +2152,29 @@ class FlowSession(QObject):
             self.setpoint_queue.put(item)
 
     async def _zero_controllers_async(self, port, baudrate, units):
-        """Write zero and confirm the reported setpoint, sharing the port on pass 1."""
+        """Write zero and confirm the reported setpoint, one handle per unit."""
         confirmed = {}
         errors = {}
-        retry_units = []
-        async with AsyncExitStack() as stack:
-            for unit in units:
+        for unit in units:
+            last_error = None
+            for attempt in range(1, 3):
                 try:
-                    controller = await stack.enter_async_context(
-                        FlowController(address=port, unit=unit, baudrate=baudrate,
-                                       timeout=0.3))
-                    await asyncio.wait_for(
-                        controller.set_flow_rate(0.0), timeout=2.5)
-                    reading = await asyncio.wait_for(controller.get(), timeout=1.5)
+                    async with FlowController(
+                            address=port, unit=unit, baudrate=baudrate,
+                            timeout=0.3) as controller:
+                        await asyncio.wait_for(
+                            controller.set_flow_rate(0.0), timeout=2.5)
+                        reading = await asyncio.wait_for(controller.get(), timeout=1.5)
                     setpoint = float(reading['setpoint'])
                     if not math.isfinite(setpoint) or abs(setpoint) > 0.001:
                         raise OSError(
                             f"zero readback not confirmed (setpoint={setpoint})")
                     confirmed[unit] = setpoint
+                    break
                 except Exception as exc:
-                    errors[unit] = f"attempt 1: {type(exc).__name__}: {exc}"
-                    retry_units.append(unit)
-        # Retry any unconfirmed units after cleanly releasing the shared port.
-        for unit in retry_units:
-            try:
-                async with FlowController(
-                        address=port, unit=unit, baudrate=baudrate,
-                        timeout=0.3) as controller:
-                    await asyncio.wait_for(
-                        controller.set_flow_rate(0.0), timeout=2.5)
-                    reading = await asyncio.wait_for(controller.get(), timeout=1.5)
-                setpoint = float(reading['setpoint'])
-                if not math.isfinite(setpoint) or abs(setpoint) > 0.001:
-                    raise OSError(
-                        f"zero readback not confirmed (setpoint={setpoint})")
-                confirmed[unit] = setpoint
-                errors.pop(unit, None)
-            except Exception as exc:
-                errors[unit] = f"attempt 2: {type(exc).__name__}: {exc}"
+                    last_error = f"attempt {attempt}: {type(exc).__name__}: {exc}"
+            if unit not in confirmed:
+                errors[unit] = last_error or "zero command was not confirmed"
         return confirmed, errors
 
     def _finish_direct_zero(self, request, future):
