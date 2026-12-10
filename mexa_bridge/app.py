@@ -1,6 +1,5 @@
 """Standalone MEXA reader with explicitly confirmed, local-only mode controls."""
 
-import secrets
 import sys
 
 from PySide6.QtCore import QObject, QTimer, Signal, Qt
@@ -12,7 +11,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, 
 
 from .bridge import Bridge
 from .records import ReceivedSample, additional_reading_text, default_log_dir, reading_text, utc_now
-from .transport import DEFAULT_PORT
+from .transport import DEFAULT_PORT, new_key
 import time
 
 # This reader deliberately starts with a new in-memory shared key on each
@@ -71,8 +70,7 @@ class BridgeWindow(QWidget):
         self.relay_url = QLineEdit()
         self.relay_url.setPlaceholderText("Copy the Wormhole URL from the flow app")
         self.relay_key = QLineEdit()
-        self.relay_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.relay_key.setPlaceholderText("Copy the publisher key from the flow app")
+        self.relay_key.setPlaceholderText("4-digit publisher key shown in the flow app")
         form.addRow("Relay URL", self.relay_url)
         form.addRow("Relay publisher key", self.relay_key)
         self.host = QLineEdit("127.0.0.1")
@@ -86,18 +84,13 @@ class BridgeWindow(QWidget):
         self.port.setRange(1, 65535)
         self.port.setValue(DEFAULT_PORT)
         form.addRow("TCP port", self.port)
-        self.token = QLineEdit(secrets.token_hex(24))
-        self.token.setEchoMode(QLineEdit.EchoMode.Password)
+        self.token = QLineEdit(new_key())
         key_line = QHBoxLayout()
         key_line.addWidget(self.token)
-        self.show_key = QCheckBox("Show key")
-        self.show_key.toggled.connect(lambda checked: self.token.setEchoMode(
-            QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password))
-        key_line.addWidget(self.show_key)
         copy_key = QPushButton("Copy key")
         copy_key.clicked.connect(lambda: QApplication.clipboard().setText(self.token.text()))
         key_line.addWidget(copy_key)
-        form.addRow("Shared key (copy to receiver)", key_line)
+        form.addRow("Shared key (type into the flow app)", key_line)
         self.save_logs = QCheckBox("Save CSV + raw logs on this PC")
         self.save_logs.setToolTip("Off: stream only. The receiving PC can save its own logs independently.")
         form.addRow("", self.save_logs)
@@ -306,7 +299,7 @@ class BridgeWindow(QWidget):
         if relay:
             listener_text = (
                 "Wormhole mode: outbound connection only; no local TCP listener. "
-                "Start the built-in Wormhole relay in the flow app, then copy its URL and publisher key here. "
+                "Start the built-in Wormhole relay in the flow app, then copy its URL and type its 4-digit publisher key here. "
                 "Older readers call this Internet relay mode; the connection is compatible. "
                 "ws:// numeric loopback URLs are for local testing only."
             )

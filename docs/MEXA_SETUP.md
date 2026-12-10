@@ -57,8 +57,9 @@ Use the launchers included in that folder. The new module entrypoint is
    new CSV and raw JSONL files without overwriting previous runs. Stop the
    reader before changing this choice.
 7. Leave the two validation/basis checkboxes unchecked for commissioning.
-   Use **Copy key** to transfer the shared key to the receiver. A new key is
+   Type the 4-digit shared key into the receiver. A new key is
    generated at each reader launch; it is not written into logs or preferences.
+   Each wrong key makes the bridge wait longer before the next try, up to 10 s.
 8. Click **Start reader and stream**. This starts acquisition, not MEAS.
    Select MEAS on the front panel or use the local mode controls below.
    Perform calibration and normal instrument checks on the front panel.
@@ -99,7 +100,7 @@ measurement and validation guidance below applies to both modes.
 1. Restart the updated flow-controller application when safe for the rig.
 2. Open **MEXA analyser** and select **Direct LAN** in both apps.
    Enter the analyser PC's IPv4 address, the same port,
-   and the copied shared key. **Save received MEXA logs on this PC** is on
+   and the bridge's 4-digit shared key. **Save received MEXA logs on this PC** is on
    by default; choose a folder, or turn it off if you only need the display
    or combined flow CSV. Live optimiser capture requires it to be on.
 3. Click **Connect MEXA**. The NO/O2 display updates when fresh readings arrive,

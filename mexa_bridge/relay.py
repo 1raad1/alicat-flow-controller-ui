@@ -19,16 +19,11 @@ import time
 from urllib.parse import urlsplit
 
 from .records import MAX_AGE, MAX_LINE, epoch, validate_packet
-from .transport import signature
+from .transport import signature, validate_key
 
 
 class RelayError(ValueError):
     """A fixed, credential-free diagnostic safe for the local UI."""
-
-
-def validate_key(key):
-    if not isinstance(key, str) or not 32 <= len(key) <= 128 or any(not 33 <= ord(c) <= 126 for c in key):
-        raise ValueError("Use a randomly generated key of 32–128 printable ASCII characters, without spaces")
 
 
 def validate_relay_url(url):
@@ -171,6 +166,7 @@ class _RelayClient:
                     elif isinstance(exc, ConnectionClosed):
                         code = exc.rcvd.code if exc.rcvd else None
                         detail = {4001: "Relay access denied; check this PC's role access key",
+                                  4029: "Too many wrong relay keys; wait a minute, then check the publisher key",
                                   4009: "This relay role is already connected; stop the other copy first",
                                   1012: "Other PC disconnected; waiting to establish a new session",
                                   1008: "Relay rejected the session protocol"}.get(code, "Relay connection closed")

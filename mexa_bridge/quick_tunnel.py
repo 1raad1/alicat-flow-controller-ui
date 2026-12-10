@@ -16,6 +16,7 @@ import threading
 import time
 
 from .relay_server import RelayService
+from .transport import new_key
 
 
 @dataclass(frozen=True)
@@ -46,7 +47,8 @@ def file_digest(path):
 class QuickTunnelHost:
     """One-shot host. Starting again requires a new instance and fresh keys."""
 
-    def __init__(self, callback, executable="", *, startup_timeout=90):
+    def __init__(self, callback, executable="", *, startup_timeout=90, avoid=""):
+        self.avoid = avoid  # the analyser shared key; the publisher key must differ from it
         # Lazy import keeps shared HostError/digest imports acyclic.
         from . import wormhole
         self.backend = wormhole
@@ -83,7 +85,8 @@ class QuickTunnelHost:
                        failure if failure and not self.stop_event.is_set() else "Temporary relay stopped; its URL and keys are no longer usable")
 
     async def _serve(self, executable):
-        publisher_key, receiver_key = secrets.token_hex(32), secrets.token_hex(32)
+        # The publisher key is typed on the analyser PC; the receiver key never leaves this app.
+        publisher_key, receiver_key = new_key(self.avoid), secrets.token_hex(32)
         service = RelayService(publisher_key, receiver_key)
         async with await service.start(host="127.0.0.1", port=0) as server:
             port = server.sockets[0].getsockname()[1]

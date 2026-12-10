@@ -58,7 +58,8 @@ class MexaController(QObject):
         generation = self._host_generation
         self._host_pending = (token, directory, save_logs)
         self.host_status = HostStatus("starting", "Preparing temporary relay…")
-        self.temporary_host = QuickTunnelHost(lambda status: self._host_update.emit(generation, status), executable)
+        self.temporary_host = QuickTunnelHost(lambda status: self._host_update.emit(generation, status), executable,
+                                              avoid=token)
         self.changed.emit()
         self.temporary_host.start()
 

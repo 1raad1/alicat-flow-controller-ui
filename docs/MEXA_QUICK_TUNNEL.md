@@ -18,18 +18,20 @@ that measurements are suitable for experimental use.
    28 August bridge package, works unchanged; no reinstall or Wormhole helper
    is needed on the analyser PC. Close the original HORIBA app before the
    replacement bridge takes ownership of the COM port.
-2. Copy the analyser bridge's **Shared key**. This authenticates measurements
-   and is different from the relay publisher key.
+2. Read the 4-digit **Shared key** in the analyser bridge. It authenticates
+   measurements and is different from the relay publisher key. Bridges from
+   before the 4-digit keys show a long key; that still works if you copy it.
 3. In the flow app's **NO Analyser** tab, select **Wormhole (temporary hosting
    on this PC)**.
-   Paste the shared key. Choose whether to save received logs and select a
+   Type the shared key. Choose whether to save received logs and select a
    folder if logging is on. Live optimiser capture requires receiver logs.
 4. Confirm UCL permits the service and the transfer of your data. Tick
    **Allow temporary publishing through Wormhole**, then click
    **Start temporary relay**. The app prepares the helper and connects the
    receiver to its private relay once the tunnel registers.
-5. Click **Copy URL** and paste it into the analyser bridge's Relay URL. Click
-   **Copy publisher key** and paste it into the bridge's publisher-key field.
+5. Click **Copy URL** and paste it into the analyser bridge's Relay URL. Type
+   the 4-digit publisher key shown beside it into the bridge's publisher-key
+   field. An older bridge accepts the 4-digit key too.
    Select **Wormhole (outbound WSS)** on the bridge, or its older **Internet
    relay (outbound WSS)** label, not Direct LAN.
 6. Start the bridge with **Simulation only** first. Confirm fresh readings at
@@ -54,7 +56,7 @@ The sender retries when its connection drops. If the Wormhole helper
 re-registers with a different public address, the flow app displays the new
 URL and asks you to copy it to the bridge and reconnect. The publisher key
 stays the same during that host session. Stop/start creates fresh keys and a
-new address, so copy both again. If recovery times out, start a fresh session.
+new address, so enter both again. If recovery times out, start a fresh session.
 
 There is no provider selector or external receiver URL/key setup. Stop the
 current connection before changing between Wormhole and Direct LAN.
@@ -97,11 +99,17 @@ disable certificate verification, change DNS to evade a block, or disable
 Windows Firewall. A working browser or Jump connection is not proof that a
 tunnel service is permitted.
 
-The relay requires separate random publisher and receiver keys. The receiver
+The relay requires separate random publisher and receiver keys. The publisher
+key and the analyser shared key are 4 digits so they can be read across and
+typed. The relay checks at most five wrong publisher keys a minute, then
+refuses publishers until the minute has passed, so all 10,000 keys would take
+more than a day to try. The long receiver
 key stays inside the flow app. The analyser shared key signs samples and is
 never sent to the tunnel provider. Keys are not saved in preferences,
-measurement logs or helper arguments/environment. Clear the clipboard after
-pasting keys. The public URL alone is not an access-control mechanism.
+measurement logs or helper arguments/environment. A 4-digit shared key does
+not stop someone who already holds the session's URL and publisher key from
+working it out, so treat the URL as part of the secret and stop the relay when
+the session ends.
 
 Wormhole and its hosting infrastructure terminate TLS and can see forwarded
 measurements and the publisher access key. Sample signatures protect
@@ -138,13 +146,15 @@ flows or resumes an experiment.
 - **Cannot reach Wormhole:** check the app's startup error and ask IT about
   approved outbound WSS access to the destinations above. Do not change DNS or
   firewall settings to evade a block.
-- **Relay access denied:** copy the publisher key from the active flow-app
-  session to the analyser bridge. It is not the analyser shared key.
+- **Relay access denied:** type the publisher key from the active flow-app
+  session into the analyser bridge. It is not the analyser shared key.
+- **Too many wrong relay keys:** five wrong publisher keys were tried within a
+  minute. Correct the key and wait; the bridge retries on its own.
 - **Role already connected:** stop the other bridge using that session. The
   relay does not silently replace an existing connection.
 - **Waiting for the other PC:** confirm the bridge is running with the current
   URL and publisher key. A restarted host has new credentials.
-- **Shared-key authentication failed:** copy the key from the current bridge
+- **Shared-key authentication failed:** type the key from the current bridge
   window into the receiver. A bridge relaunch generates a new shared key.
 - **Certificate verification failed:** ask IT to investigate the certificate
   chain, hostname or PC clock. Do not use an insecure override.
@@ -152,8 +162,8 @@ flows or resumes an experiment.
   suspended applications. Do not extend the age limit to accept delayed data.
 
 If a publisher key is exposed, stop the temporary relay and start a new session,
-then copy the new URL and publisher key. If the analyser shared key is exposed,
-relaunch the bridge and copy its new key to the receiver. These are independent
+then enter the new URL and publisher key. If the analyser shared key is exposed,
+relaunch the bridge and type its new key into the receiver. These are independent
 keys. Follow [instrument validation and optimiser guidance](MEXA_SETUP.md)
 before using real measurements.
 

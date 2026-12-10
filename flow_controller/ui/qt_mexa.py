@@ -47,7 +47,7 @@ class MexaTab(QWidget):
         self.port.setRange(1, 65535)
         self.port.setValue(config["port"])
         self.token = QLineEdit(config["token"])
-        self.token.setEchoMode(QLineEdit.EchoMode.Password)
+        self.token.setPlaceholderText("4 digits shown in the analyser bridge")
         self.directory = QLineEdit(config["directory"] or str(default_log_dir()))
         for title, widget in (("Analyser PC IPv4", self.host), ("TCP port", self.port),
                               ("Shared key", self.token)):
@@ -62,7 +62,7 @@ class MexaTab(QWidget):
         host_layout = QVBoxLayout(self.host_panel)
         host_layout.setContentsMargins(0, 0, 0, 0)
         host_layout.addWidget(note(
-            "Temporary host: copy the analyser bridge's shared key into Shared key above before starting. "
+            "Temporary host: type the analyser bridge's 4-digit shared key into Shared key above before starting. "
             "The receiver connects locally; only the measurement relay is published. "
             "Wormhole can see forwarded data. Temporary tunnels have no guaranteed uptime. "
             "Keep this PC awake. A new start creates a new URL and access keys."))
@@ -92,7 +92,6 @@ class MexaTab(QWidget):
         host_form.addRow("URL for analyser bridge", url_row)
         self.publisher_key = QLineEdit()
         self.publisher_key.setReadOnly(True)
-        self.publisher_key.setEchoMode(QLineEdit.EchoMode.Password)
         self.copy_publisher = QPushButton("Copy publisher key")
         key_row = QHBoxLayout()
         key_row.addWidget(self.publisher_key)
@@ -107,8 +106,8 @@ class MexaTab(QWidget):
         self.host_status = note("")
         host_layout.addWidget(self.host_status)
         host_layout.addWidget(note("On the analyser PC choose Wormhole (Internet relay in older readers), paste the URL and "
-                                   "publisher key, then start with Simulation only. Its shared key must match the field above. "
-                                   "Copy keys only into the bridge, not logs or screenshots."))
+                                   "type the 4-digit publisher key, then start with Simulation only. Its shared key must match "
+                                   "the field above. Five wrong publisher keys pause relay access for a minute."))
         card.add(self.host_panel)
         self.host_consent.toggled.connect(self.refresh)
         self.start_host.clicked.connect(self._toggle_host)

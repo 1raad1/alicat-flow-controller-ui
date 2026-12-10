@@ -114,7 +114,7 @@ class RelayConfigurationTests(unittest.TestCase):
                 validate_relay_url(url)
 
     def test_keys_are_required_and_distinct(self):
-        for pub, rec in (("", RECEIVE_KEY), (PUBLISH_KEY, "short"), (PUBLISH_KEY, PUBLISH_KEY)):
+        for pub, rec in (("", RECEIVE_KEY), (PUBLISH_KEY, "123"), (PUBLISH_KEY, PUBLISH_KEY)):
             with self.assertRaises(ValueError):
                 RelayService(pub, rec)
         with self.assertRaises(ValueError):
@@ -178,6 +178,26 @@ class RelayProtocolTests(unittest.TestCase):
                 await receive(duplicate)
             self.assertEqual(caught.exception.rcvd.code, 4009)
             await owner.ping()
+            await owner.close()
+        asyncio.run(check())
+
+    def test_wrong_publisher_keys_are_rationed_without_locking_out_the_receiver(self):
+        async def check():
+            for guess in range(5):
+                wrong = await join(self.relay.url, "publisher", f"{guess:04d}")
+                with self.assertRaises(ConnectionClosed) as caught:
+                    await receive(wrong)
+                self.assertEqual(caught.exception.rcvd.code, 4001)
+            locked = await join(self.relay.url, "publisher", PUBLISH_KEY)
+            with self.assertRaises(ConnectionClosed) as caught:
+                await receive(locked)
+            self.assertEqual(caught.exception.rcvd.code, 4029)
+            receiver = await join(self.relay.url, "receiver", RECEIVE_KEY)
+            self.assertEqual(await receive(receiver), {"type": "accepted"})
+            await receiver.close()
+            self.relay.service.failures.clear()
+            owner = await join(self.relay.url, "publisher", PUBLISH_KEY)
+            self.assertEqual(await receive(owner), {"type": "accepted"})
             await owner.close()
         asyncio.run(check())
 

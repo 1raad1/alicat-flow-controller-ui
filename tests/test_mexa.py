@@ -17,7 +17,7 @@ from mexa_bridge.protocol import (PEF_QUERY, ProtocolError, QUERIES, SerialReade
                                            check_reply, decode_cycle, simulated_cycle)
 from mexa_bridge.records import (AuditLog, CHANNEL_FIELDS, LiveWindow, ReceivedSample,
                                           epoch, make_packet, utc_now, validate_packet)
-from mexa_bridge.transport import (Lines, StreamClient, StreamServer, send_line,
+from mexa_bridge.transport import (Lines, new_key, StreamClient, StreamServer, send_line,
                                             signature, validate_endpoint)
 from mexa_bridge.bridge import Bridge
 from flow_controller.core.csv_logger import CsvLogger
@@ -371,9 +371,11 @@ class TransportTests(unittest.TestCase):
 
     def test_invalid_endpoint_and_key(self):
         for host, port, key in (("hostname", 1234, self.key), ("127.0.0.1", 0, self.key),
-                                ("127.0.0.1", 1234, "short")):
+                                ("127.0.0.1", 1234, "123"), ("127.0.0.1", 1234, "12 4")):
             with self.assertRaises(ValueError):
                 validate_endpoint(host, port, key)
+        validate_endpoint("127.0.0.1", 1234, new_key())
+        self.assertRegex(new_key(), r"^\d{4}$")
 
     def test_bridge_simulation_streams_and_logs_without_serial(self):
         with tempfile.TemporaryDirectory() as directory, patch("mexa_bridge.bridge.SerialReader") as serial:

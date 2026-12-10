@@ -73,9 +73,9 @@ class HostLifecycleTests(unittest.TestCase):
         self.spawn = patch("mexa_bridge.quick_tunnel.subprocess.Popen", wraps=subprocess.Popen).start()
         self.addCleanup(patch.stopall)
 
-    def start_host(self, timeout=2):
+    def start_host(self, timeout=2, avoid=""):
         statuses = []
-        host = QuickTunnelHost(statuses.append, startup_timeout=timeout)
+        host = QuickTunnelHost(statuses.append, startup_timeout=timeout, avoid=avoid)
         self.addCleanup(lambda: host.stop(wait=True))
         host.start()
         return host, statuses
@@ -85,7 +85,8 @@ class HostLifecycleTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: host.status.state == "ready"))
         status, process = host.status, host.process
         self.assertNotEqual(status.publisher_key, status.receiver_key)
-        self.assertEqual(len(status.publisher_key), 64)
+        self.assertRegex(status.publisher_key, r"^\d{4}$")
+        self.assertEqual(len(status.receiver_key), 64)
         self.assertIn("reachability is not yet verified", status.message)
         child_args, child_options = self.spawn.call_args
         for key in (status.publisher_key, status.receiver_key):
@@ -114,7 +115,7 @@ class HostLifecycleTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: first.status.state == "ready"))
         key = first.status.publisher_key
         first.stop(wait=True)
-        second, _ = self.start_host()
+        second, _ = self.start_host(avoid=key)
         self.assertTrue(wait_for(lambda: second.status.state == "ready"))
         self.assertNotEqual(second.status.publisher_key, key)
 
@@ -219,7 +220,7 @@ class HostLifecycleTests(unittest.TestCase):
         tab._start_host()
         self.assertIsNone(controller.temporary_host)
         tab.host_consent.setChecked(True)
-        tab.token.setText("short")
+        tab.token.setText("123")
         tab._start_host()
         self.assertIsNone(controller.temporary_host)
         self.prepare.assert_not_called()
