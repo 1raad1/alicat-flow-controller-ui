@@ -43,8 +43,9 @@ Use the launchers included in that folder. The new module entrypoint is
 3. Start `run_mexa_bridge.bat`. Nothing connects until you click Start.
    On a PC with the existing flow-controller environment, the launcher can
    also use that environment without a separate installation.
-4. Choose the analyser's COM port. **Refresh ports** lists Windows ports without
-   probing instruments. The reader uses 9600 baud, 8 data bits, no parity,
+4. Choose the analyser's COM port. Detected Windows ports are listed with their
+   descriptions on launch (and via **Refresh ports**) without probing
+   instruments. The reader uses 9600 baud, 8 data bits, no parity,
    one stop bit, no handshaking, and DTR/RTS configured off before opening.
 5. For **Direct LAN**, set **Listen IPv4 address** to the analyser PC's address on your lab LAN.
    **Local IPv4…** lists active adapter addresses without probing the network.

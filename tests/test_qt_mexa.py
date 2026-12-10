@@ -432,6 +432,88 @@ class QtMexaTests(unittest.TestCase):
         self.addCleanup(tab.close)
         self.assertIn("TCP connection timed out", tab.network.text())
 
+    def test_bridge_paste_pairing_and_short_code_normalization(self):
+        window = BridgeWindow()
+        self.addCleanup(window.close)
+        QApplication.clipboard().setText("wss://amber-fox-12.wormhole.bar/mexa 7391")
+        window._paste_pairing()
+        self.assertEqual(window.relay_url.text(), "wss://amber-fox-12.wormhole.bar/mexa")
+        self.assertEqual(window.relay_key.text(), "7391")
+        window.token.setText("7391")
+        self.assertFalse(window.key_warning.isHidden())
+        window.token.setText("4821")
+        self.assertTrue(window.key_warning.isHidden())
+        window.relay_url.setText("bright-otter-99")
+        window.simulated.setChecked(True)
+        with patch("mexa_bridge.app.Bridge") as bridge:
+            bridge.return_value.log = None
+            bridge.return_value.running = True
+            bridge.return_value.stop.return_value = True
+            window._start()
+            self.assertEqual(bridge.call_args.kwargs["relay_url"], "wss://bright-otter-99.wormhole.bar/mexa")
+            self.assertEqual(bridge.call_args.kwargs["relay_key"], "7391")
+
+    def test_bridge_com_port_description_extracted_cleanly(self):
+        from types import SimpleNamespace
+        fake_ports = [SimpleNamespace(device="COM4", description="USB-SERIAL CH340")]
+        with patch("serial.tools.list_ports.comports", return_value=fake_ports):
+            window = BridgeWindow()
+            self.addCleanup(window.close)
+            self.assertEqual(window.com.currentText(), "COM4 — USB-SERIAL CH340")
+            self.assertEqual(window._selected_com_port(), "COM4")
+            window.com.setCurrentText("COM7")
+            self.assertEqual(window._selected_com_port(), "COM7")
+
+    def test_wormhole_change_key_reconnects_without_restarting_tunnel(self):
+        from mexa_bridge.quick_tunnel import HostStatus
+        sentinel_host = object()
+        self.controller.temporary_host = sentinel_host
+        self.controller.host_status = HostStatus(
+            "ready", "Tunnel registered",
+            public_url="wss://amber-fox-12.wormhole.bar/mexa",
+            local_url="ws://127.0.0.1:54321/mexa",
+            publisher_key="7391",
+            receiver_key="r" * 64,
+        )
+        with patch("flow_controller.core.mexa_controller.RelayReceiver") as receiver:
+            with self.assertRaisesRegex(ValueError, "publisher key"):
+                self.controller.reconnect_temporary_host("7391", save_logs=False)
+            receiver.assert_not_called()
+            self.controller.reconnect_temporary_host("4821", save_logs=False)
+            self.assertIs(self.controller.temporary_host, sentinel_host)
+            self.assertEqual(receiver.call_count, 1)
+            self.assertEqual(receiver.call_args.args[:3], ("ws://127.0.0.1:54321/mexa", "r" * 64, "4821"))
+            self.controller.reconnect_temporary_host("9912", save_logs=False)
+            self.assertIs(self.controller.temporary_host, sentinel_host)
+            self.assertEqual(receiver.call_count, 2)
+            self.assertEqual(receiver.call_args.args[2], "9912")
+            self.controller.temporary_host = None
+            self.controller.disconnect_bridge()
+
+    def test_connection_state_and_pipeline_reflect_real_link_status(self):
+        self.assertEqual(self.controller.connection_state, "disconnected")
+        with patch("flow_controller.core.mexa_controller.StreamClient"):
+            self.controller.connect_bridge("192.0.2.10", 61234, "4821", save_logs=False)
+            self.assertEqual(self.controller.connection_state, "connecting")
+            self.controller._set_status(self.controller.generation, False, "Relay connected; waiting for analyser PC")
+            self.assertEqual(self.controller.connection_state, "waiting_peer")
+            self.controller._set_status(self.controller.generation, False, "MEXA link interrupted: timed out")
+            self.assertEqual(self.controller.connection_state, "error")
+            self.controller._set_status(self.controller.generation, True, "Bridge authenticated; waiting for analyser samples")
+            self.assertEqual(self.controller.connection_state, "authenticated")
+            self.controller._receive(self.controller.generation, self.packet())
+            self.assertEqual(self.controller.connection_state, "simulated")
+            live = self.packet()
+            live.update(simulated=False, validated=True)
+            self.controller._receive(self.controller.generation, live)
+            self.assertEqual(self.controller.connection_state, "live")
+            bad = self.packet()
+            bad.update(valid=False, state="standby")
+            self.controller._receive(self.controller.generation, bad)
+            self.assertEqual(self.controller.connection_state, "warning")
+            self.controller.disconnect_bridge()
+            self.assertEqual(self.controller.connection_state, "disconnected")
+
 
 if __name__ == "__main__":
     unittest.main()

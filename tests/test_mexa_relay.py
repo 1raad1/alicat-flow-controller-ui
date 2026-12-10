@@ -28,8 +28,9 @@ from mexa_bridge.app import BridgeWindow
 from mexa_bridge.bridge import Bridge
 from mexa_bridge.protocol import simulated_cycle
 from mexa_bridge.records import CHANNEL_FIELDS, MAX_LINE, make_packet
-from mexa_bridge.relay import (RelayPublisher, RelayReceiver, decode, encode, quiet_logger,
-                                        receive, send, validate_relay_url)
+from mexa_bridge.relay import (RelayPublisher, RelayReceiver, decode, encode,
+                               format_pairing_text, parse_relay_input, quiet_logger,
+                               receive, send, validate_relay_url, wormhole_code)
 from mexa_bridge.relay_server import RelayService
 from mexa_bridge.transport import signature
 from flow_controller.ui.qt_mexa import MexaTab
@@ -103,6 +104,25 @@ async def join(url, role, key):
 
 
 class RelayConfigurationTests(unittest.TestCase):
+    def test_wormhole_code_and_pairing_parsing(self):
+        self.assertEqual(wormhole_code("wss://amber-fox-12.wormhole.bar/mexa"), "amber-fox-12")
+        self.assertEqual(wormhole_code("wss://relay.wormhole.bar/mexa"), "")
+        self.assertEqual(wormhole_code("ws://127.0.0.1:8765/mexa"), "")
+        self.assertEqual(
+            format_pairing_text("wss://amber-fox-12.wormhole.bar/mexa", "7391"),
+            "wss://amber-fox-12.wormhole.bar/mexa 7391",
+        )
+        for raw, expected in (
+            ("wss://amber-fox-12.wormhole.bar/mexa 7391", ("wss://amber-fox-12.wormhole.bar/mexa", "7391")),
+            ("amber-fox-12 7391", ("wss://amber-fox-12.wormhole.bar/mexa", "7391")),
+            ("AMBER-FOX-12", ("wss://amber-fox-12.wormhole.bar/mexa", "")),
+            ("https://amber-fox-12.wormhole.bar/", ("wss://amber-fox-12.wormhole.bar/mexa", "")),
+            ("wss://amber-fox-12.wormhole.bar", ("wss://amber-fox-12.wormhole.bar/mexa", "")),
+            ("ws://127.0.0.1:8765/mexa\n7391", ("ws://127.0.0.1:8765/mexa", "7391")),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(parse_relay_input(raw), expected)
+
     def test_only_secure_remote_urls_or_explicit_numeric_loopback(self):
         for url in ("wss://relay.example/mexa", "wss://relay.example:443/mexa", "ws://127.0.0.1:8765/mexa", "ws://[::1]:8765/mexa"):
             self.assertEqual(validate_relay_url(url), url)
@@ -354,6 +374,16 @@ class RelayProtocolTests(unittest.TestCase):
             second = packet(next_seq, first["source_id"])
             received = self.run_bad_sample(lambda n: [self.signed(first, n), self.signed(second, n)], "sequence gap")
             self.assertEqual(received, [first])
+
+    def test_wrong_publisher_key_backs_off_without_self_lockout(self):
+        statuses = []
+        publisher = RelayPublisher(self.relay.url, "0000", SHARED_KEY, statuses.append)
+        self.addCleanup(publisher.stop)
+        self.assertTrue(wait_for(lambda: any("Relay access denied" in s for s in statuses)))
+        threading.Event().wait(1.5)
+        self.assertEqual(len(self.relay.service.failures), 1)
+        self.assertFalse(any("Too many wrong relay keys" in s for s in statuses))
+        self.assertEqual(statuses[-1].startswith("Relay access denied"), True)
 
     def test_waiting_link_stops_promptly(self):
         statuses = []

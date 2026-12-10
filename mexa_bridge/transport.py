@@ -192,10 +192,14 @@ class StreamClient:
         self.thread.start()
 
     def _run(self):
+        delay = 1
+        last_error = ""
         while not self.stop_event.is_set():
             stage = "connect"
+            authenticated = False
             try:
-                self.on_status(False, "Connecting to MEXA bridge…")
+                if not last_error:
+                    self.on_status(False, "Connecting to MEXA bridge…")
                 sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 self.sock = sock
                 if self.stop_event.is_set():
@@ -216,6 +220,9 @@ class StreamClient:
                 if confirmation.get("authenticated") is not True or not isinstance(proof, str) or not hmac.compare_digest(
                         proof, signature(self.token, "server:" + nonce)):
                     raise ValueError("Bridge authentication failed")
+                authenticated = True
+                last_error = ""
+                delay = 1
                 self.on_status(True, "Bridge authenticated; waiting for analyser samples")
                 stage = "stream"
                 sock.settimeout(5)
@@ -235,11 +242,15 @@ class StreamClient:
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
                 if not self.stop_event.is_set():
                     hint = connection_hint(stage, self.endpoint)
-                    self.on_status(False, f"MEXA link interrupted: {exc}. {hint}")
+                    last_error = f"MEXA link interrupted: {exc}. {hint}"
+                    self.on_status(False, last_error)
             finally:
                 close_socket(self.sock)
                 self.sock = None
-            self.stop_event.wait(1)
+            wait_s = 1 if authenticated else delay
+            self.stop_event.wait(wait_s)
+            if not authenticated:
+                delay = min(delay * 2, 5)
 
     def stop(self):
         self.stop_event.set()

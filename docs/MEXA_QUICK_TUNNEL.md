@@ -29,9 +29,14 @@ that measurements are suitable for experimental use.
    **Allow temporary publishing through Wormhole**, then click
    **Start temporary relay**. The app prepares the helper and connects the
    receiver to its private relay once the tunnel registers.
-5. Click **Copy URL** and paste it into the analyser bridge's Relay URL. Type
-   the 4-digit publisher key shown beside it into the bridge's publisher-key
-   field. An older bridge accepts the 4-digit key too.
+5. Click **Copy pairing (URL + key)** (or **Copy URL** and **Copy publisher key**
+   separately) and click **Paste pairing** in the analyser bridge — or type the
+   short tunnel code shown above the URL (e.g. `amber-fox-12`) and the 4-digit
+   publisher key directly. The bridge expands a short tunnel code to its full
+   `wss://<code>.wormhole.bar/mexa` address automatically.
+   Older bridges labelled **Internet relay (outbound WSS)** still need the full
+   `wss://.../mexa` URL pasted into Relay URL and the 4-digit publisher key in
+   Relay publisher key.
    Select **Wormhole (outbound WSS)** on the bridge, or its older **Internet
    relay (outbound WSS)** label, not Direct LAN.
 6. Start the bridge with **Simulation only** first. Confirm fresh readings at
@@ -154,8 +159,10 @@ flows or resumes an experiment.
   relay does not silently replace an existing connection.
 - **Waiting for the other PC:** confirm the bridge is running with the current
   URL and publisher key. A restarted host has new credentials.
-- **Shared-key authentication failed:** type the key from the current bridge
-  window into the receiver. A bridge relaunch generates a new shared key.
+- **Shared-key authentication failed:** click **Change key / logging** in the
+  flow app, correct the 4-digit shared key from the current bridge window, and
+  click **Reconnect MEXA** — there is no need to restart the Wormhole tunnel.
+  A bridge relaunch generates a new shared key.
 - **Certificate verification failed:** ask IT to investigate the certificate
   chain, hostname or PC clock. Do not use an insecure override.
 - **Stale/future samples:** synchronise PC clocks and investigate latency or
