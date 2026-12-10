@@ -30,6 +30,7 @@ class MexaController(QObject):
         self.lock = threading.Lock()
         self.generation = 0
         self._receiving = False
+        self._link_ready = False
         self.temporary_host = None
         self.host_status = HostStatus()
         self._host_generation = 0
@@ -58,17 +59,61 @@ class MexaController(QObject):
         generation = self._host_generation
         self._host_pending = (token, directory, save_logs)
         self.host_status = HostStatus("starting", "Preparing temporary relay…")
-        self.temporary_host = QuickTunnelHost(lambda status: self._host_update.emit(generation, status), executable)
+        self.temporary_host = QuickTunnelHost(lambda status: self._host_update.emit(generation, status), executable,
+                                              avoid=token)
         self.changed.emit()
         self.temporary_host.start()
 
     def connect_temporary_host(self, token, directory=None, *, save_logs=True):
         if self.temporary_host is None or self.host_status.state != "ready":
             raise ValueError("Start the temporary relay and wait for its tunnel to register")
+        if token and token == self.host_status.publisher_key:
+            raise ValueError("That is this PC's publisher key — enter the 4-digit Shared key shown on the analyser PC instead")
         self._temporary_local_url = self.host_status.local_url
         self.connect_bridge("127.0.0.1", 61234, token, directory, save_logs=save_logs,
                             transport="relay", relay_url=self.host_status.local_url,
                             relay_key=self.host_status.receiver_key)
+
+    def reconnect_temporary_host(self, token, directory=None, *, save_logs=True):
+        """Reconnect the local receiver with an updated key or logging choice without restarting Wormhole."""
+        if self.temporary_host is None or self.host_status.state != "ready":
+            raise ValueError("Start the temporary relay and wait for its tunnel to register")
+        validate_key(token)
+        if token == self.host_status.publisher_key:
+            raise ValueError("That is this PC's publisher key — enter the 4-digit Shared key shown on the analyser PC instead")
+        if save_logs and not str(directory or "").strip():
+            raise ValueError("Choose a received-data log directory or turn off receiver logging")
+        if self.client is not None:
+            self.disconnect_bridge()
+        self.connect_temporary_host(token, directory, save_logs=save_logs)
+
+    @property
+    def connection_state(self):
+        """High-level connection state for the NO Analyser view and sidebar."""
+        sample = self.latest
+        if self.client is not None:
+            if sample is not None:
+                if sample.freshness_problem() or sample.problem():
+                    return "warning"
+                return "simulated" if sample.packet["simulated"] else "live"
+            if self._link_ready:
+                return "authenticated"
+            text = self.link_status.lower()
+            if "waiting for analyser" in text or "other pc disconnected" in text:
+                return "waiting_peer"
+            if any(word in text for word in (
+                "failed", "interrupted", "denied", "cannot reach",
+                "timed out", "too many", "already connected", "rejected", "closed",
+            )):
+                return "error"
+            return "connecting"
+        if self.temporary_host is not None:
+            if self.host_status.state == "ready":
+                return "host_ready"
+            return "starting_host"
+        if self.host_status.state == "failed":
+            return "error"
+        return "disconnected"
 
     def _host_changed(self, generation, status):
         if generation != self._host_generation:
@@ -121,6 +166,7 @@ class MexaController(QObject):
         log = AuditLog(directory, "mexa-received") if save_logs else None
         self.generation = generation
         self._receiving = True
+        self._link_ready = False
         self.client, self.log = client, log
         self.settings = dict(host=host, port=port, token=token, directory=str(directory or ""), save_logs=bool(save_logs),
                              transport=transport, relay_url=relay_url, relay_key=relay_key)
@@ -139,6 +185,7 @@ class MexaController(QObject):
     def disconnect_bridge(self):
         self.generation += 1  # ignore queued callbacks from a previous connection
         self._receiving = False
+        self._link_ready = False
         client, self.client = self.client, None
         if client:
             client.stop()
@@ -180,6 +227,7 @@ class MexaController(QObject):
             self._csv_cache_fields = None
         if not self.timer.isActive():
             self.timer.start()
+        self._link_ready = True
         self.link_status = f"Network: connected to {self._endpoint_text()}; receiving records"
         self.status = sample.problem() or ("SIMULATED MEXA data" if packet["simulated"] else "MEXA live")
         self.sample_received.emit(sample)
@@ -188,6 +236,7 @@ class MexaController(QObject):
     def _set_status(self, generation, ready, text):
         if generation != self.generation:
             return
+        self._link_ready = bool(ready)
         self.status = text
         self.link_status = f"Network: {text}"
         if not ready:

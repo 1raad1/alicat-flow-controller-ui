@@ -781,9 +781,24 @@ class Sidebar(QWidget):
                            'Not connected. Open the Connection tab.')
 
         mexa = session.mexa
-        linked = getattr(mexa, 'client', None) is not None
-        self._set_link('mexa', 'ok' if linked else 'idle', 'MEXA analyser',
-                       'on' if linked else 'off',
+        mexa_state = getattr(mexa, 'connection_state', None)
+        if mexa_state is None:
+            linked = getattr(mexa, 'client', None) is not None
+            mexa_kind, mexa_meta = ('ok', 'on') if linked else ('idle', 'off')
+        else:
+            mexa_kind, mexa_meta = {
+                'live': ('ok', 'live'),
+                'simulated': ('ok', 'sim'),
+                'warning': ('busy', 'not ready'),
+                'authenticated': ('busy', 'waiting'),
+                'waiting_peer': ('busy', 'waiting'),
+                'connecting': ('busy', 'connecting…'),
+                'starting_host': ('busy', 'starting…'),
+                'host_ready': ('busy', 'paused'),
+                'error': ('bad', 'error'),
+                'disconnected': ('idle', 'off'),
+            }.get(mexa_state, ('idle', 'off'))
+        self._set_link('mexa', mexa_kind, 'MEXA analyser', mexa_meta,
                        str(getattr(mexa, 'status', '')))
 
         udp = getattr(session, '_udp', None)

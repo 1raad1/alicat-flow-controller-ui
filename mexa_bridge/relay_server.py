@@ -5,6 +5,7 @@ The owning app supplies fresh in-memory role keys and manages the lifecycle.
 """
 
 import asyncio
+from collections import deque
 import hmac
 import ipaddress
 import time
@@ -24,6 +25,7 @@ class RelayService:
         self.peers = {}
         self.lock = asyncio.Lock()
         self.active = 0
+        self.failures = deque()
 
     def process_request(self, connection, request):
         if request.path == "/healthz":
@@ -44,11 +46,22 @@ class RelayService:
                 return
             hello = await receive(ws)
             requested_role, key = hello.get("role"), hello.get("key")
+            # The publisher key is 4 digits, so wrong guesses are rationed:
+            # five a minute, checked before the key is looked at. The local
+            # receiver's long key is exempt and cannot be locked out.
+            now = time.monotonic()
+            while self.failures and now - self.failures[0] > 60:
+                self.failures.popleft()
+            if requested_role != "receiver" and len(self.failures) >= 5:
+                await ws.close(4029, "Too many wrong keys")
+                return
             if (set(hello) != {"type", "version", "role", "key"} or hello["type"] != "join"
                     or type(hello["version"]) is not int or hello["version"] != 1
                     or not isinstance(requested_role, str) or requested_role not in self.keys
                     or not isinstance(key, str) or not key.isascii()
                     or not hmac.compare_digest(key, self.keys[requested_role])):
+                if requested_role != "receiver":
+                    self.failures.append(now)
                 await ws.close(4001, "Access denied")
                 return
             async with self.lock:

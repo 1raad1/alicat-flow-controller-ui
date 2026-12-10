@@ -34,13 +34,26 @@ def connection_hint(stage, endpoint):
     return "Authenticated stream lost; the active live window must be restarted."
 
 
+def new_key(avoid=""):
+    """A 4-digit key, short enough to read across to the other PC."""
+    while True:
+        key = f"{secrets.randbelow(10000):04d}"
+        if key != avoid:
+            return key
+
+
+def validate_key(key):
+    # Long keys from older readers stay valid.
+    if not isinstance(key, str) or not 4 <= len(key) <= 128 or any(not 33 <= ord(c) <= 126 for c in key):
+        raise ValueError("Enter the 4-digit key shown on the other PC (4–128 characters, without spaces)")
+
+
 def validate_endpoint(host, port, token):
     if ipaddress.ip_address(host).version != 4:
         raise ValueError("Use a numeric IPv4 address")
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError("Port must be between 1 and 65535")
-    if not isinstance(token, str) or not 32 <= len(token) <= 128 or not token.isascii():
-        raise ValueError("Use a shared key of 32–128 ASCII characters")
+    validate_key(token)
 
 
 def signature(token, text):
@@ -90,6 +103,7 @@ class StreamServer:
         self.latest = None
         self.revision = 0
         self.client = None
+        self.failures = 0
         self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             # Do not use SO_REUSEADDR on Windows; another listener must not
@@ -127,7 +141,12 @@ class StreamServer:
                 hello = Lines(client).read()
                 proof = hello.get("proof", "")
                 if not isinstance(proof, str) or not hmac.compare_digest(proof, signature(self.token, "auth:" + nonce)):
+                    # A 4-digit key is only as strong as the guessing rate:
+                    # each wrong proof holds the single listener, up to 10 s.
+                    self.failures += 1
+                    self.stop_event.wait(min(self.failures, 10))
                     raise ValueError("Authentication failed")
+                self.failures = 0
                 send_line(client, {"authenticated": True, "signature": signature(self.token, "server:" + nonce)})
                 self.status("Flow-controller client connected")
                 revision = -1
@@ -173,10 +192,14 @@ class StreamClient:
         self.thread.start()
 
     def _run(self):
+        delay = 1
+        last_error = ""
         while not self.stop_event.is_set():
             stage = "connect"
+            authenticated = False
             try:
-                self.on_status(False, "Connecting to MEXA bridge…")
+                if not last_error:
+                    self.on_status(False, "Connecting to MEXA bridge…")
                 sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 self.sock = sock
                 if self.stop_event.is_set():
@@ -197,6 +220,9 @@ class StreamClient:
                 if confirmation.get("authenticated") is not True or not isinstance(proof, str) or not hmac.compare_digest(
                         proof, signature(self.token, "server:" + nonce)):
                     raise ValueError("Bridge authentication failed")
+                authenticated = True
+                last_error = ""
+                delay = 1
                 self.on_status(True, "Bridge authenticated; waiting for analyser samples")
                 stage = "stream"
                 sock.settimeout(5)
@@ -216,11 +242,15 @@ class StreamClient:
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
                 if not self.stop_event.is_set():
                     hint = connection_hint(stage, self.endpoint)
-                    self.on_status(False, f"MEXA link interrupted: {exc}. {hint}")
+                    last_error = f"MEXA link interrupted: {exc}. {hint}"
+                    self.on_status(False, last_error)
             finally:
                 close_socket(self.sock)
                 self.sock = None
-            self.stop_event.wait(1)
+            wait_s = 1 if authenticated else delay
+            self.stop_event.wait(wait_s)
+            if not authenticated:
+                delay = min(delay * 2, 5)
 
     def stop(self):
         self.stop_event.set()

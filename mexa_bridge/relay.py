@@ -19,16 +19,68 @@ import time
 from urllib.parse import urlsplit
 
 from .records import MAX_AGE, MAX_LINE, epoch, validate_packet
-from .transport import signature
+from .transport import signature, validate_key
 
 
 class RelayError(ValueError):
     """A fixed, credential-free diagnostic safe for the local UI."""
 
 
-def validate_key(key):
-    if not isinstance(key, str) or not 32 <= len(key) <= 128 or any(not 33 <= ord(c) <= 126 for c in key):
-        raise ValueError("Use a randomly generated key of 32–128 printable ASCII characters, without spaces")
+def wormhole_code(url):
+    """Return the short subdomain code for a wormhole.bar relay URL, or ''."""
+    if not isinstance(url, str):
+        return ""
+    match = re.fullmatch(
+        r"wss://([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.wormhole\.bar/mexa",
+        url.strip(),
+    )
+    if not match or match[1] in ("relay", "www"):
+        return ""
+    return match[1]
+
+
+def format_pairing_text(url, publisher_key):
+    """Format URL and publisher key onto one copy/pasteable line."""
+    url = str(url or "").strip()
+    key = str(publisher_key or "").strip()
+    if url and key:
+        return f"{url} {key}"
+    return url
+
+
+def parse_relay_input(text, fallback_key=""):
+    """Normalise operator-entered Wormhole/relay input into (url, publisher_key).
+
+    Accepts a full wss://host/mexa URL, a combined 'URL key' paste (space, tab,
+    newline or comma separated), an https:// or bare *.wormhole.bar host, or a
+    short Wormhole tunnel code such as 'amber-fox-12'. Does not relax
+    validate_relay_url; the returned URL is still checked strictly before use.
+    """
+    raw = str(text or "").strip().strip("\"'")
+    key = str(fallback_key or "").strip()
+    if not raw:
+        return "", key
+    parts = [part.strip().strip("\"'") for part in re.split(r"[\s,;]+", raw) if part.strip()]
+    url_part = parts[0]
+    if len(parts) >= 2 and not key:
+        key = parts[1]
+    elif len(parts) == 2 and re.fullmatch(r"\d{4}", parts[1]):
+        # An explicit paired 4-digit key pasted alongside a URL replaces any stale key.
+        key = parts[1]
+    candidate = url_part
+    if candidate.startswith("https://"):
+        candidate = "wss://" + candidate[len("https://"):]
+    elif "://" not in candidate:
+        lower = candidate.lower().rstrip("/")
+        if re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", lower):
+            candidate = f"wss://{lower}.wormhole.bar/mexa"
+        elif lower.endswith(".wormhole.bar") or lower.endswith(".wormhole.bar/mexa"):
+            candidate = "wss://" + lower
+    if candidate.startswith("wss://"):
+        parsed = urlsplit(candidate)
+        if parsed.hostname and not parsed.query and not parsed.fragment and parsed.path in ("", "/"):
+            candidate = candidate.rstrip("/") + "/mexa"
+    return candidate, key
 
 
 def validate_relay_url(url):
@@ -129,11 +181,13 @@ class _RelayClient:
         with self.lifecycle_lock:
             self.loop, self.task = asyncio.get_running_loop(), asyncio.current_task()
         delay = 1
+        last_error = ""
         while not self.stop_event.is_set():
             stage = "connect"
             started = time.monotonic()
             try:
-                self.on_status(False, "Connecting outward to MEXA relay…")
+                if not last_error:
+                    self.on_status(False, "Connecting outward to MEXA relay…")
                 # Normal certificate and hostname verification is mandatory.
                 # Use the configured system proxy, except for local tests.
                 options = dict(open_timeout=5, close_timeout=1, ping_interval=2,
@@ -152,6 +206,7 @@ class _RelayClient:
                     if await receive(ws) != {"type": "accepted"}:
                         raise RelayError("Relay access was not accepted")
                     stage = "peer"
+                    last_error = ""
                     peer = "receiver" if self.role == "publisher" else "analyser"
                     self.on_status(False, f"Relay connected; waiting for {peer} PC")
                     # WebSocket keepalive detects a broken route while no peer
@@ -163,14 +218,24 @@ class _RelayClient:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                wait_min = 0
                 if not self.stop_event.is_set():
                     if isinstance(exc, RelayError):
                         detail = str(exc)
+                        if "shared key" in detail:
+                            wait_min = 3
                     elif isinstance(exc, ssl.SSLCertVerificationError):
                         detail = "TLS certificate verification failed; check relay certificate and PC clock. Verification was not bypassed."
                     elif isinstance(exc, ConnectionClosed):
                         code = exc.rcvd.code if exc.rcvd else None
+                        if code in (4001, 4029):
+                            # Never burn through the relay's 5-per-minute wrong-key
+                            # quota automatically while the operator fixes a typo.
+                            wait_min = 16
+                        elif code == 4009:
+                            wait_min = 5
                         detail = {4001: "Relay access denied; check this PC's role access key",
+                                  4029: "Too many wrong relay keys; wait a minute, then check the publisher key",
                                   4009: "This relay role is already connected; stop the other copy first",
                                   1012: "Other PC disconnected; waiting to establish a new session",
                                   1008: "Relay rejected the session protocol"}.get(code, "Relay connection closed")
@@ -182,10 +247,13 @@ class _RelayClient:
                         detail = "Relay session interrupted or no fresh samples arrived within 5 seconds"
                     # Never include arbitrary exception text, HTTP responses,
                     # close reasons, URLs or keys in this diagnostic.
-                    self.on_status(False, detail + ". Live capture must be restarted after reconnection.")
+                    last_error = detail + ". Live capture must be restarted after reconnection."
+                    self.on_status(False, last_error)
+            else:
+                wait_min = 0
             if time.monotonic() - started > 10:
                 delay = 1
-            await asyncio.sleep(delay)
+            await asyncio.sleep(max(delay, wait_min))
             delay = min(delay * 2, 15)
 
     def stop(self):
