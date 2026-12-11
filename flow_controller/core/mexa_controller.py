@@ -1,13 +1,12 @@
 """Qt-facing analyser receiver, with a thread-safe snapshot for the flow log."""
 
-from copy import deepcopy
 import threading
 import time
 
 from PySide6.QtCore import QObject, QTimer, Signal, Qt
 
 from mexa_bridge.records import (AuditLog, CHANNEL_FIELDS, ReceivedSample, RECEIVER_LOG_REQUIRED,
-                            csv_text, epoch, utc_now)
+                            csv_text, utc_now)
 from mexa_bridge.transport import StreamClient
 from mexa_bridge.relay import RelayReceiver
 from mexa_bridge.relay import validate_key
@@ -67,8 +66,8 @@ class MexaController(QObject):
     def connect_temporary_host(self, token, directory=None, *, save_logs=True):
         if self.temporary_host is None or self.host_status.state != "ready":
             raise ValueError("Start the temporary relay and wait for its tunnel to register")
-        if token and token == self.host_status.publisher_key:
-            raise ValueError("That is this PC's publisher key — enter the 4-digit Shared key shown on the analyser PC instead")
+        if token and token in (self.host_status.publisher_key, self.host_status.older_publisher_key):
+            raise ValueError("That is this PC's publisher key — enter the Shared key shown on the analyser PC instead")
         self._temporary_local_url = self.host_status.local_url
         self.connect_bridge("127.0.0.1", 61234, token, directory, save_logs=save_logs,
                             transport="relay", relay_url=self.host_status.local_url,
@@ -79,8 +78,8 @@ class MexaController(QObject):
         if self.temporary_host is None or self.host_status.state != "ready":
             raise ValueError("Start the temporary relay and wait for its tunnel to register")
         validate_key(token)
-        if token == self.host_status.publisher_key:
-            raise ValueError("That is this PC's publisher key — enter the 4-digit Shared key shown on the analyser PC instead")
+        if token in (self.host_status.publisher_key, self.host_status.older_publisher_key):
+            raise ValueError("That is this PC's publisher key — enter the Shared key shown on the analyser PC instead")
         if save_logs and not str(directory or "").strip():
             raise ValueError("Choose a received-data log directory or turn off receiver logging")
         if self.client is not None:

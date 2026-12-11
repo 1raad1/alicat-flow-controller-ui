@@ -34,9 +34,11 @@ that measurements are suitable for experimental use.
    short tunnel code shown above the URL (e.g. `amber-fox-12`) and the 4-digit
    publisher key directly. The bridge expands a short tunnel code to its full
    `wss://<code>.wormhole.bar/mexa` address automatically.
-   Older bridges labelled **Internet relay (outbound WSS)** still need the full
-   `wss://.../mexa` URL pasted into Relay URL and the 4-digit publisher key in
-   Relay publisher key.
+   Older bridges labelled **Internet relay (outbound WSS)** need the full
+   `wss://.../mexa` URL pasted into Relay URL, and the long key from **Copy
+   long key** in Relay publisher key. A bridge installed before 10 December
+   2026 refuses the 4-digit publisher key with "Use a randomly generated key
+   of 32–128 printable ASCII characters"; the long key is for those builds.
    Select **Wormhole (outbound WSS)** on the bridge, or its older **Internet
    relay (outbound WSS)** label, not Direct LAN.
 6. Start the bridge with **Simulation only** first. Confirm fresh readings at
@@ -165,8 +167,17 @@ flows or resumes an experiment.
   A bridge relaunch generates a new shared key.
 - **Certificate verification failed:** ask IT to investigate the certificate
   chain, hostname or PC clock. Do not use an insecure override.
-- **Stale/future samples:** synchronise PC clocks and investigate latency or
-  suspended applications. Do not extend the age limit to accept delayed data.
+- **Stale/future samples:** the flow app states how far apart the two PC
+  clocks are and which is ahead. A reading stamped more than 1 s ahead of the
+  flow PC, or arriving more than 5 s after its stamp, is refused. Use **Sync
+  now** in Windows Date & time settings on both PCs; the receiver reconnects
+  by itself. If the clocks agree, investigate latency or suspended
+  applications. Do not extend the age limit to accept delayed data.
+- **No reply from the analyser on COMx:** the port opened but nothing
+  answered. Check the analyser is switched on, the RS-232 cable, and that the
+  chosen port is the analyser's.
+- **COMx is in use by another program:** close the HORIBA MEXA-584L
+  application. The bridge takes the port as soon as it is free.
 
 If a publisher key is exposed, stop the temporary relay and start a new session,
 then enter the new URL and publisher key. If the analyser shared key is exposed,

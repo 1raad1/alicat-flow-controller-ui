@@ -22,7 +22,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog,
                                QFrame, QGridLayout, QHBoxLayout, QLabel,
                                QLineEdit,
@@ -45,7 +45,8 @@ from ..core.optimiser_controller import OptimiserController
 from .qt_motion_panels import MotionSplitter
 from .qt_sequence_panel import SequencePanel
 from .qt_widgets import (Card, MetricTile, StageHeader, UnitCard,
-                         divider, field_grid, label, mono, row)
+                         divider, field_grid, label, mono, row,
+                         set_text_color, set_variant)
 
 #: Roles the auto-calculation produces a target for, in tile order.
 TARGET_KEYS = ('nh3_rich', 'h2_rich', 'nh3_lean',
@@ -1273,12 +1274,6 @@ class OperationTab(QWidget):
                                size=8, bold=True))
 
         for scope, caption in scopes:
-            geometry = QWidget()
-            geometry.setObjectName('Row')
-            line = QHBoxLayout(geometry)
-            line.setContentsMargins(0, 0, 0, 0)
-            line.setSpacing(theme.PAD_SM)
-            line.addWidget(label(caption, color=theme.TEXT_MUTED, size=8))
             geometry_mode = QComboBox()
             geometry_mode.setObjectName('CombustionGeometryMode')
             geometry_mode.addItem('Diameter', GEOMETRY_DIAMETER)
@@ -1290,10 +1285,7 @@ class OperationTab(QWidget):
             geometry_mode.currentIndexChanged.connect(
                 lambda _index, scope=scope, combo=geometry_mode:
                 self._on_combustion_geometry(scope, combo.currentData()))
-            self._combustion_geometry_combos.setdefault(
-                scope, []).append(geometry_mode)
-            line.addWidget(geometry_mode)
-            line.addStretch(1)
+            self._combustion_geometry_combos.setdefault(scope, []).append(geometry_mode)
             entry = QLineEdit()
             entry.setObjectName('CombustionGeometryInput')
             entry.setProperty('scope', scope)
@@ -1307,21 +1299,12 @@ class OperationTab(QWidget):
                 lambda scope=scope, entry=entry:
                 self._on_combustion_geometry_value(scope, entry.text()))
             self._combustion_geometry_entries.setdefault(scope, []).append(entry)
-            line.addWidget(entry)
             units = label('mm', color=theme.TEXT_MUTED, size=8)
             units.setFixedWidth(theme.scale(30))
             self._combustion_geometry_units.setdefault(scope, []).append(units)
-            line.addWidget(units)
-            layout.addWidget(geometry)
+            layout.addWidget(row(label(caption, color=theme.TEXT_MUTED, size=8),
+                                 geometry_mode, None, entry, units))
             if scope == SCOPE_STAGE2:
-                count_row = QWidget()
-                count_row.setObjectName('Row')
-                count_line = QHBoxLayout(count_row)
-                count_line.setContentsMargins(0, 0, 0, 0)
-                count_line.setSpacing(theme.PAD_SM)
-                count_line.addWidget(label('Number of Stage 2 inlets',
-                                           color=theme.TEXT_MUTED, size=8))
-                count_line.addStretch(1)
                 count = QSpinBox()
                 count.setObjectName('CombustionInletCountInput')
                 count.setRange(1, MAX_INLET_COUNT)
@@ -1335,28 +1318,21 @@ class OperationTab(QWidget):
                     lambda value, scope=scope:
                     self.session.set_combustion_inlets(scope, value))
                 self._combustion_inlet_spins.setdefault(scope, []).append(count)
-                count_line.addWidget(count)
-                layout.addWidget(count_row)
-            area = label('AREA  — mm²', color=theme.TEXT_MUTED, size=7,
-                         monospace=True)
+                layout.addWidget(row(
+                    label('Number of Stage 2 inlets', color=theme.TEXT_MUTED, size=8),
+                    None, count))
+            area = label('AREA  — mm²', color=theme.TEXT_MUTED, size=7, monospace=True)
             area.setAlignment(Qt.AlignmentFlag.AlignRight)
             self._combustion_area_labels.setdefault(scope, []).append(area)
             layout.addWidget(area)
 
         layout.addWidget(divider())
-        estimate = QWidget()
-        estimate.setObjectName('Row')
-        estimate_line = QHBoxLayout(estimate)
-        estimate_line.setContentsMargins(0, 0, 0, 0)
-        estimate_line.setSpacing(theme.PAD_SM)
         live = QCheckBox('Compute live')
         live.setToolTip(
             'Uncheck to stop recomputing and redrawing this card.\n'
             'Acquisition, logging, ramps and the sequence are unaffected.')
         live.toggled.connect(self._on_combustion_live)
         self._combustion_live_boxes.append(live)
-        estimate_line.addWidget(live)
-        estimate_line.addStretch(1)
 
         combo = QComboBox()
         for caption, passes in COMBUSTION_RATES:
@@ -1367,8 +1343,7 @@ class OperationTab(QWidget):
             lambda _index, combo=combo:
             self.session.set_combustion_interval(combo.currentData()))
         self._combustion_rate_combos.append(combo)
-        estimate_line.addWidget(combo)
-        layout.addWidget(estimate)
+        layout.addWidget(row(live, None, combo))
 
         action = QWidgetAction(menu)
         action.setDefaultWidget(panel)
@@ -1539,9 +1514,7 @@ class OperationTab(QWidget):
         for view, button in self._cards_view_buttons.items():
             active = view == self._cards_view
             button.setChecked(active)
-            button.setProperty('variant', 'chosen' if active else 'quiet')
-            button.style().unpolish(button)
-            button.style().polish(button)
+            set_variant(button, 'chosen' if active else 'quiet')
 
     def _set_cards_view(self, view):
         """Switch between full-width rows and compact two-column cards."""
@@ -1857,11 +1830,7 @@ class OperationTab(QWidget):
         staged = mode == MODE_STAGED
         for value, button in self._mode_buttons.items():
             button.setChecked(value == mode)
-            button.setProperty('variant', 'chosen' if value == mode else None)
-            # A QSS selector keyed on a property does not re-evaluate on its
-            # own when the property changes.
-            button.style().unpolish(button)
-            button.style().polish(button)
+            set_variant(button, 'chosen' if value == mode else None)
         self._autocalc_card.setVisible(staged)
         self._combustion_card.setVisible(staged)
         self._combustion_std_card.setVisible(not staged)
@@ -1883,21 +1852,14 @@ class OperationTab(QWidget):
     def _on_monitoring(self, monitoring):
         self.monitor_btn.setText('Stop Monitoring' if monitoring
                                  else 'Start Monitoring')
-        self.monitor_btn.setProperty('variant',
-                                     'danger' if monitoring else 'accent')
-        self.monitor_btn.style().unpolish(self.monitor_btn)
-        self.monitor_btn.style().polish(self.monitor_btn)
+        set_variant(self.monitor_btn, 'danger' if monitoring else 'accent')
 
     def _on_logging(self, active, path):
         self._logging_active = bool(active)
         self.logging_btn.setText('Stop Logging' if active else 'Start Logging')
-        self.logging_btn.setProperty('variant', 'danger' if active else 'accent')
-        self.logging_btn.style().unpolish(self.logging_btn)
-        self.logging_btn.style().polish(self.logging_btn)
+        set_variant(self.logging_btn, 'danger' if active else 'accent')
         self.log_state.setText('RECORDING' if active else 'OFF')
-        self.log_state.setStyleSheet(
-            f'color: {theme.OK if active else theme.TEXT_DIM};'
-            ' background: transparent;')
+        set_text_color(self.log_state, theme.OK if active else theme.TEXT_DIM)
         if path:
             self.log_path.setText(str(path))
         self.log_path.setEnabled(not active)
@@ -1909,6 +1871,4 @@ class OperationTab(QWidget):
             self.udp_port.setText(str(self.session._udp.port))
         self.udp_btn.setText('Stop Listener' if active else 'Start Listener')
         self.udp_state.setText(message)
-        self.udp_state.setStyleSheet(
-            f'color: {theme.OK if active else theme.TEXT_DIM};'
-            ' background: transparent;')
+        set_text_color(self.udp_state, theme.OK if active else theme.TEXT_DIM)

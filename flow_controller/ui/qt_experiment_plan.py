@@ -17,7 +17,7 @@ from ..core.experiment_plan import (
 )
 from . import qt_motion as motion
 from . import qt_theme as theme
-from .qt_widgets import StatusDot, label
+from .qt_widgets import StatusDot, label, set_text_color
 
 
 class ExperimentPlanPane(QWidget):
@@ -156,8 +156,7 @@ class ExperimentPlanPane(QWidget):
         color = colors.get(state, theme.TEXT_DIM)
         self._dot.set_color(color)
         self._header_state.setText(state.replace("_", " "))
-        self._header_state.setStyleSheet(
-            f"color: {color}; background: transparent;")
+        set_text_color(self._header_state, color)
         active = state in (RUN_RUNNING, RUN_HOLDING, RUN_AWAITING_OPERATOR)
         self.load_button.setEnabled(not active)
         self.start_button.setEnabled(not active and self.controller.plan is not None)

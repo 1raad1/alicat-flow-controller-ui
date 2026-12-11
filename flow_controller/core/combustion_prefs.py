@@ -24,9 +24,9 @@ nothing else.  None of these figures is written to hardware.
 
 from __future__ import annotations
 
-import json
-import os
-from pathlib import Path
+from .prefs_io import (
+    clean_positive_float, load_json_pref, pref_path, save_json_pref,
+)
 
 ENV_VAR = 'FLOW_CONTROLLER_COMBUSTION_PREFS'
 FILENAME = 'combustion_prefs.json'
@@ -105,21 +105,7 @@ DEFAULTS = {
 
 def path():
     """Where the file lives; ``FLOW_CONTROLLER_COMBUSTION_PREFS`` overrides it."""
-    override = os.environ.get(ENV_VAR)
-    if override:
-        return Path(override)
-    return Path(__file__).resolve().parents[2] / FILENAME
-
-
-def _clean_dimension(value, ceiling):
-    """Positive inlet dimension, capped at its ceiling; otherwise undeclared."""
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    if not number > 0.0 or number != number or number == float('inf'):
-        return None
-    return min(number, ceiling)
+    return pref_path(ENV_VAR, FILENAME)
 
 
 def clean_diameter(value):
@@ -129,12 +115,12 @@ def clean_diameter(value):
     something tiny: a bore of nothing would give an infinite velocity, and the
     absent declaration is the safe reading of the number.
     """
-    return _clean_dimension(value, MAX_DIAMETER_MM)
+    return clean_positive_float(value, MAX_DIAMETER_MM)
 
 
 def clean_area(value):
     """One declared inlet area in square millimetres, or ``None``."""
-    return _clean_dimension(value, MAX_AREA_MM2)
+    return clean_positive_float(value, MAX_AREA_MM2)
 
 
 def clean_geometry(value):
@@ -201,26 +187,13 @@ def clean(raw):
 
 def load(store_path=None):
     """The settings in force, defaults included."""
-    target = Path(store_path) if store_path else path()
-    try:
-        with target.open('r', encoding='utf-8') as handle:
-            raw = json.load(handle)
-    except (OSError, ValueError):
-        return dict(DEFAULTS)
-    return clean(raw)
+    raw = load_json_pref(store_path, path)
+    return dict(DEFAULTS) if raw is None else clean(raw)
 
 
 def save(prefs, store_path=None):
     """Write the settings back out.  Returns an error string, or ``None``."""
-    target = Path(store_path) if store_path else path()
     cleaned = clean(prefs)
     payload = {field: (round(value, 4) if isinstance(value, float) else value)
                for field, value in cleaned.items() if value is not None}
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with target.open('w', encoding='utf-8') as handle:
-            json.dump(payload, handle, indent=2, sort_keys=True)
-            handle.write('\n')
-    except OSError as exc:
-        return f'{target}: {exc}'
-    return None
+    return save_json_pref(payload, store_path, path)

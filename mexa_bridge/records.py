@@ -46,6 +46,23 @@ def epoch(stamp):
     return parsed.timestamp()
 
 
+def clock_problem(lag):
+    """Why a reading stamped ``lag`` seconds before this PC's clock is refused, or ''.
+
+    ``lag`` is this PC's clock minus the analyser PC's stamp when the reading
+    arrived, so it holds the difference between the two clocks plus the time
+    in transit. The limits are the ones the freshness checks apply.
+    """
+    if -1 <= lag <= MAX_AGE:
+        return ""
+    if lag < 0:
+        detail = f"the analyser PC clock is {-lag:.1f} s ahead of this PC (limit 1 s)"
+    else:
+        detail = (f"the reading arrived {lag:.1f} s after its timestamp (limit {MAX_AGE:g} s), so the "
+                  "analyser PC clock is behind this PC or the link is delayed")
+    return detail + ". Synchronise the clock on both PCs (Windows Settings > Time & language > Date & time > Sync now)"
+
+
 def number(value, name):
     if type(value) not in (int, float) or not math.isfinite(value):
         raise ValueError(f"Invalid {name}")
@@ -190,9 +207,20 @@ class ReceivedSample:
         now = time.time() if now is None else now
         mono = time.monotonic() if mono is None else mono
         age = now - self.acquired_epoch()
-        if not -1 <= age <= MAX_AGE or not 0 <= mono - self.received_mono <= MAX_AGE:
-            return "Stale reading or PC clocks disagree (synchronise both clocks)"
-        return ""
+        waited = mono - self.received_mono
+        if -1 <= age <= MAX_AGE and 0 <= waited <= MAX_AGE:
+            return ""
+        # Say which it is: a reading that was already outside the limits when it
+        # arrived points at the two PC clocks, not at a link that has gone quiet.
+        try:
+            arrival = clock_problem(epoch(self.received_at) - self.acquired_epoch())
+        except (TypeError, ValueError):
+            arrival = ""
+        if arrival:
+            return "Stale reading or PC clocks disagree: " + arrival
+        if not 0 <= waited <= MAX_AGE:
+            return f"Stale reading: nothing new from the analyser for over {MAX_AGE:g} s"
+        return "Stale reading or PC clocks disagree (this PC's clock changed after the reading arrived)"
 
     def problem(self, *, experimental=False, now=None, mono=None, freshness=None):
         freshness = self.freshness_problem(now=now, mono=mono) if freshness is None else freshness

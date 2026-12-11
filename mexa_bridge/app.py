@@ -34,6 +34,14 @@ def _mono_font(size=10, bold=False):
     return font
 
 
+def _field_row(primary, *buttons):
+    box = QHBoxLayout()
+    box.addWidget(primary, 1)
+    for button in buttons:
+        box.addWidget(button)
+    return box
+
+
 class BridgeWindow(QWidget):
     def __init__(self):
         super().__init__()
@@ -43,6 +51,7 @@ class BridgeWindow(QWidget):
         self.bridge = None
         self.last_sample = None
         self._copy_timers = {}
+        self._status_style_key = None
         self.signals = BridgeSignals(self)
         self.signals.sample.connect(self._sample)
         self.signals.status.connect(self._status)
@@ -79,12 +88,9 @@ class BridgeWindow(QWidget):
         self.com.setMinimumWidth(0)
         self.com.setEditable(True)
         self.com.setPlaceholderText("Choose the analyser's COM port (9600, 8N1)")
-        port_line = QHBoxLayout()
-        port_line.addWidget(self.com, 1)
         refresh = QPushButton("Refresh ports")
         refresh.clicked.connect(self._ports)
-        port_line.addWidget(refresh)
-        form.addRow("Serial port", port_line)
+        form.addRow("Serial port", _field_row(self.com, refresh))
 
         self.transport = QComboBox()
         self.transport.setMinimumWidth(0)
@@ -102,11 +108,8 @@ class BridgeWindow(QWidget):
             "Paste the Wormhole URL (and optional 4-digit publisher key) copied from the flow-controller PC."
         )
         self.paste_pairing.clicked.connect(self._paste_pairing)
-        relay_url_line = QHBoxLayout()
-        relay_url_line.addWidget(self.relay_url, 1)
-        relay_url_line.addWidget(self.paste_pairing)
-        self._relay_url_row = relay_url_line
-        form.addRow("Relay URL", relay_url_line)
+        self._relay_url_row = _field_row(self.relay_url, self.paste_pairing)
+        form.addRow("Relay URL", self._relay_url_row)
 
         self.relay_key = QLineEdit()
         self.relay_key.setMinimumWidth(0)
@@ -117,18 +120,14 @@ class BridgeWindow(QWidget):
         self.host = QLineEdit("127.0.0.1")
         self.host.setMinimumWidth(0)
         self.host.setFont(_mono_font(10))
-        host_line = QHBoxLayout()
-        host_line.addWidget(self.host, 1)
         self.local_ip = QPushButton("Local IPv4…")
         self.local_ip.clicked.connect(self._local_ip)
-        host_line.addWidget(self.local_ip)
         self.copy_endpoint = QPushButton("Copy IP")
         self.copy_endpoint.clicked.connect(
             lambda: self._copy_with_feedback(self.copy_endpoint, "Copy IP", self.host.text().strip())
         )
-        host_line.addWidget(self.copy_endpoint)
-        self._host_row = host_line
-        form.addRow("Listen IPv4", host_line)
+        self._host_row = _field_row(self.host, self.local_ip, self.copy_endpoint)
+        form.addRow("Listen IPv4", self._host_row)
 
         self.port = QSpinBox()
         self.port.setRange(1, 65535)
@@ -138,17 +137,14 @@ class BridgeWindow(QWidget):
         self.token = QLineEdit(new_key())
         self.token.setMinimumWidth(0)
         self.token.setFont(_mono_font(13, bold=True))
-        key_line = QHBoxLayout()
-        key_line.addWidget(self.token, 1)
         self.copy_key_button = QPushButton("Copy key")
         self.copy_key_button.clicked.connect(
             lambda: self._copy_with_feedback(self.copy_key_button, "Copy key", self.token.text().strip())
         )
-        key_line.addWidget(self.copy_key_button)
         shared_box = QVBoxLayout()
         shared_box.setContentsMargins(0, 0, 0, 0)
         shared_box.setSpacing(2)
-        shared_box.addLayout(key_line)
+        shared_box.addLayout(_field_row(self.token, self.copy_key_button))
         shared_hint = QLabel("Type this 4-digit key into the flow-controller app")
         shared_hint.setStyleSheet("color: #667085; font-size: 9pt;")
         shared_box.addWidget(shared_hint)
@@ -167,13 +163,10 @@ class BridgeWindow(QWidget):
 
         self.directory = QLineEdit(str(default_log_dir()))
         self.directory.setMinimumWidth(0)
-        folder_line = QHBoxLayout()
-        folder_line.addWidget(self.directory, 1)
         browse = QPushButton("Browse…")
         self.log_browse = browse
         browse.clicked.connect(self._folder)
-        folder_line.addWidget(browse)
-        form.addRow("Local log folder", folder_line)
+        form.addRow("Local log folder", _field_row(self.directory, browse))
         layout.addLayout(form)
 
         self.simulated = QCheckBox("Simulation only (no serial port opened; excluded from optimisation)")
@@ -391,35 +384,37 @@ class BridgeWindow(QWidget):
             self.validated.setChecked(False)
         self.validated.setEnabled(not checked)
 
+    _STATUS_PALETTES = {
+        ("idle", True): ("#23272e", "#3d4450", "#e6edf3", "#9da7b3"),
+        ("idle", False): ("#f4f5f7", "#d0d5dd", "#1d2939", "#475467"),
+        ("ok", True): ("#102a20", "#1f8854", "#6ee7b7", "#c6f6d5"),
+        ("ok", False): ("#ecfdf3", "#12b76a", "#027a48", "#344054"),
+        ("bad", True): ("#2d1618", "#c93b37", "#fca5a5", "#f3d0d0"),
+        ("bad", False): ("#fef3f2", "#f04438", "#b42318", "#475467"),
+        ("busy", True): ("#2b2313", "#b87a14", "#fcd34d", "#e5d5b5"),
+        ("busy", False): ("#fffaeb", "#f79009", "#b54708", "#475467"),
+    }
+
     def _apply_status_style(self, text):
         running = bool(self.bridge and self.bridge.running)
         lower = text.lower()
         dark = self.palette().color(self.backgroundRole()).lightness() < 128
         if not running:
-            bg, border, fg, sub = (
-                ("#23272e", "#3d4450", "#e6edf3", "#9da7b3")
-                if dark else ("#f4f5f7", "#d0d5dd", "#1d2939", "#475467")
-            )
-        elif any(word in lower for word in (
-            "streaming new", "client connected",
-        )):
-            bg, border, fg, sub = (
-                ("#102a20", "#1f8854", "#6ee7b7", "#c6f6d5")
-                if dark else ("#ecfdf3", "#12b76a", "#027a48", "#344054")
-            )
-        elif any(word in lower for word in (
+            kind = "idle"
+        elif any(w in lower for w in ("streaming new", "client connected")):
+            kind = "ok"
+        elif any(w in lower for w in (
             "denied", "failed", "stopped", "too many", "cannot reach",
             "already connected", "rejected", "timed out", "interrupted",
         )):
-            bg, border, fg, sub = (
-                ("#2d1618", "#c93b37", "#fca5a5", "#f3d0d0")
-                if dark else ("#fef3f2", "#f04438", "#b42318", "#475467")
-            )
+            kind = "bad"
         else:
-            bg, border, fg, sub = (
-                ("#2b2313", "#b87a14", "#fcd34d", "#e5d5b5")
-                if dark else ("#fffaeb", "#f79009", "#b54708", "#475467")
-            )
+            kind = "busy"
+        key = (kind, dark)
+        if key == self._status_style_key:
+            return
+        self._status_style_key = key
+        bg, border, fg, sub = self._STATUS_PALETTES[key]
         self.status_frame.setStyleSheet(
             f"QFrame {{ background-color: {bg}; border: 1px solid {border}; border-radius: 6px; }}"
         )

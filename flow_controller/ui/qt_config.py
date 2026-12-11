@@ -16,8 +16,9 @@ from __future__ import annotations
 
 import copy
 import json
-import os
 from pathlib import Path
+
+from ..core.prefs_io import load_json_pref, pref_path, save_json_pref
 
 # --------------------------------------------------------------------- #
 #  Defaults                                                             #
@@ -246,10 +247,7 @@ def path():
     findable by whoever is standing at the rig.  ``FLOW_CONTROLLER_UI_CONFIG``
     overrides it for testing or for a per-operator profile.
     """
-    override = os.environ.get(ENV_VAR)
-    if override:
-        return Path(override)
-    return Path(__file__).resolve().parents[2] / FILENAME
+    return pref_path(ENV_VAR, FILENAME)
 
 
 def defaults():
@@ -322,15 +320,8 @@ def save_appearance(mode=None, opaque=None, blur=None, config_path=None):
     anyway.
     """
     target = Path(config_path) if config_path else path()
-    raw = {}
-    if target.exists():
-        try:
-            with target.open('r', encoding='utf-8') as handle:
-                raw = json.load(handle)
-        except (OSError, ValueError):
-            raw = {}
-        if not isinstance(raw, dict):
-            raw = {}
+    loaded = load_json_pref(target, path)
+    raw = loaded if isinstance(loaded, dict) else {}
     if mode is not None:
         raw['mode'] = mode if mode in MODES else MODES[0]
     if opaque is not None:
@@ -342,12 +333,4 @@ def save_appearance(mode=None, opaque=None, blur=None, config_path=None):
 
 def save(config, config_path=None):
     """Write the config back out.  Returns an error string, or None."""
-    target = Path(config_path) if config_path else path()
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with target.open('w', encoding='utf-8') as handle:
-            json.dump(config, handle, indent=2)
-            handle.write('\n')
-    except OSError as exc:
-        return f'{target}: {exc}'
-    return None
+    return save_json_pref(config, config_path, path, sort_keys=False)

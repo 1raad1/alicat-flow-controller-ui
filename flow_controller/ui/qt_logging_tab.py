@@ -13,15 +13,14 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QFileDialog, QGridLayout, QHBoxLayout, QLineEdit,
-                               QPushButton, QScrollArea,
-                               QVBoxLayout, QWidget)
+                               QPushButton, QVBoxLayout, QWidget)
 
 from ..domain.graphing import parse_axis_limits
 from ..core.session import DEFAULT_LOG_DIR
 from . import qt_theme as theme
 from .qt_graph_panel import GRAPH_METRICS, QtGraphPanel
 from .qt_motion_panels import MotionSplitter
-from .qt_widgets import Card, divider, label, row
+from .qt_widgets import Card, divider, label, row, scrolled
 
 #: ``(key, caption, default minimum, default maximum)`` for every axis the
 #: operator can pin.  ``x`` is the shared time axis; the rest are the metric
@@ -179,14 +178,6 @@ class LoggingTab(QWidget):
     #  Left column                                                        #
     # ------------------------------------------------------------------ #
     def _build_controls(self):
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        # Otherwise the viewport fills opaquely and masks the backdrop the
-        # cards are supposed to be floating over.
-        scroll.viewport().setAutoFillBackground(False)
-
         holder = QWidget()
         column = QVBoxLayout(holder)
         column.setContentsMargins(theme.PAD_LG, theme.PAD_LG,
@@ -196,9 +187,8 @@ class LoggingTab(QWidget):
         column.addWidget(self._card_axes())
         column.addWidget(self._card_history())
         column.addStretch(1)
-        scroll.setWidget(holder)
-        self._controls = scroll
-        return scroll
+        self._controls = scrolled(holder)
+        return self._controls
 
     def _fit_controls(self):
         """Give the control column the width its cards actually need.

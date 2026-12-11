@@ -672,18 +672,109 @@ class DccEngine:
                 f"{message}{cleanup_error}"
             ) from exc
 
+    _SIMPLE_ACTIONS: dict[str, tuple[str, str]] = {
+        "live_start": ("LiveView", "StartLiveView"),
+        "live_stop": ("LiveView", "StopLiveView"),
+        "autofocus": ("LiveView", "AutoFocus"),
+        "camera_lock": ("CanLockFocus", "LockCamera"),
+        "camera_unlock": ("CanLockFocus", "UnLockCamera"),
+    }
+
+    def _execute_set_output(self, action: str, params: dict[str, Any]) -> dict[str, Any]:
+        raw_path = str(params.get("path", "")).strip()
+        if not raw_path or "://" in raw_path:
+            raise ValueError("set_output requires a local directory path")
+        destination = Path(raw_path).expanduser().resolve()
+        destination.mkdir(parents=True, exist_ok=True)
+        if not destination.is_dir():
+            raise ValueError(f"Camera output path is not a directory: {destination}")
+        self.output_dir = destination
+        return {"ok": True, "action": action, "output_dir": str(destination)}
+
+    def _execute_capture(self, device: object, action: str, params: dict[str, Any]) -> None:
+        if "capture_in_ram" in params:
+            self._require_capability(device, "capture in RAM", ("CaptureInRam",))
+            if not hasattr(device, "CaptureInSdRam"):
+                raise RuntimeError("The selected camera does not expose capture-in-RAM control")
+            if bool(_value(device, "IsBusy", default=False)):
+                raise RuntimeError("The selected camera is busy with another capture")
+            requested = bool(params["capture_in_ram"])
+            if self._canon_camera(device) is None or requested != bool(device.CaptureInSdRam):
+                self._set_capture_target(device, requested)
+        if action == "capture_no_af":
+            self._require_capability(device, action, ("CaptureNoAf",))
+        if bool(_value(device, "IsBusy", default=False)):
+            raise RuntimeError("The selected camera is busy with another capture")
+        canon = self._canon_camera(device)
+        # The native Canon driver owns IsBusy, just as in CameraHelper.
+        if canon is None:
+            try:
+                device.IsBusy = True
+            except Exception:
+                pass
+        self._capture_started = time.monotonic()
+        self._capture_device = device
+        try:
+            live_capture = canon is not None and bool(params.get("live_view_capture"))
+            if live_capture and action == "capture" and params.get("autofocus_before_capture", False):
+                self._invoke(device, "autofocus", ("AutoFocus",))
+            method = "CapturePhotoNoAf" if live_capture or action == "capture_no_af" else "CapturePhoto"
+            self._invoke(device, action, (method,))
+        except Exception:
+            self._capture_started = None
+            self._capture_device = None
+            try:
+                device.IsBusy = False
+            except Exception:
+                pass
+            raise
+
+    def _execute_zoom(self, device: object, action: str, params: dict[str, Any]) -> dict[str, Any]:
+        self._require_capability(device, action, ("Zoom",))
+        prop = _value(device, "LiveViewImageZoomRatio")
+        if prop is None:
+            raise RuntimeError("The selected camera does not expose live-view zoom")
+        requested = str(params["value"])
+        if hasattr(prop, "Values"):
+            values = [str(item) for item in _items(prop.Values)]
+            if requested not in values:
+                raise ValueError(f"Invalid zoom value {requested!r}; choose one of {values}")
+            self._set_property_value(prop, requested)
+            if bool(_value(prop, "HaveError", default=False)):
+                raise RuntimeError(
+                    f"Camera rejected zoom value {requested!r}; current value is {prop.Value!r}"
+                )
+        else:
+            device.LiveViewImageZoomRatio = params["value"]
+        return {"ok": True, "action": action, "snapshot": self._snapshot()}
+
+    def _execute_set_property(self, device: object, action: str, params: dict[str, Any]) -> dict[str, Any]:
+        name = str(params.get("name", ""))
+        requested = str(params.get("value", ""))
+        _properties, objects = self._properties(device)
+        prop = objects.get(name)
+        if prop is None:
+            raise ValueError(f"Unknown camera property {name!r}")
+        readonly = bool(_value(prop, "IsReadOnly", "Readonly", default=False)) or not bool(
+            _value(prop, "IsEnabled", default=True)
+        )
+        if readonly:
+            raise ValueError(f"Camera property {name!r} is read-only")
+        values = [str(item) for item in _items(_value(prop, "Values", default=[]))]
+        if requested not in values:
+            raise ValueError(f"Invalid value {requested!r} for {name}; choose one of {values}")
+        self._set_property_value(prop, requested)
+        if bool(_value(prop, "HaveError", default=False)):
+            raise RuntimeError(
+                f"Camera rejected {name}={requested!r}; current value is {prop.Value!r}"
+            )
+        return {"ok": True, "action": action, "property": name,
+                "value": str(prop.Value), "snapshot": self._snapshot()}
+
     def _execute(self, action: str, params: dict[str, Any]) -> dict[str, Any]:
         action = action.strip().casefold()
         if action == "set_output":
-            raw_path = str(params.get("path", "")).strip()
-            if not raw_path or "://" in raw_path:
-                raise ValueError("set_output requires a local directory path")
-            destination = Path(raw_path).expanduser().resolve()
-            destination.mkdir(parents=True, exist_ok=True)
-            if not destination.is_dir():
-                raise ValueError(f"Camera output path is not a directory: {destination}")
-            self.output_dir = destination
-            return {"ok": True, "action": action, "output_dir": str(destination)}
+            return self._execute_set_output(action, params)
 
         device = self._selected(required=True)
         assert device is not None
@@ -696,58 +787,12 @@ class DccEngine:
             self._require_capability(device, "capture in RAM", ("CaptureInRam",))
             self._set_capture_target(device, requested)
             return {"ok": True, "action": action, "snapshot": self._snapshot()}
-        if action in {"capture", "capture_no_af"} and "capture_in_ram" in params:
-            self._require_capability(device, "capture in RAM", ("CaptureInRam",))
-            if not hasattr(device, "CaptureInSdRam"):
-                raise RuntimeError("The selected camera does not expose capture-in-RAM control")
-            if bool(_value(device, "IsBusy", default=False)):
-                raise RuntimeError("The selected camera is busy with another capture")
-            requested = bool(params["capture_in_ram"])
-            if self._canon_camera(device) is None or requested != bool(device.CaptureInSdRam):
-                self._set_capture_target(device, requested)
-
-        if action == "capture_no_af":
-            self._require_capability(device, action, ("CaptureNoAf",))
-
         if action in {"capture", "capture_no_af"}:
-            if bool(_value(device, "IsBusy", default=False)):
-                raise RuntimeError("The selected camera is busy with another capture")
-            canon = self._canon_camera(device)
-            # The native Canon driver owns IsBusy, just as in CameraHelper.
-            if canon is None:
-                try:
-                    device.IsBusy = True
-                except Exception:
-                    pass
-            self._capture_started = time.monotonic()
-            self._capture_device = device
-            try:
-                live_capture = canon is not None and bool(params.get("live_view_capture"))
-                if live_capture:
-                    # LiveViewViewModel uses separate AF then CapturePhotoNoAf.
-                    # Our STA worker has already returned from the synchronous
-                    # frame read, so its timer-drain sleep is unnecessary here.
-                    if action == "capture" and params.get("autofocus_before_capture", False):
-                        self._invoke(device, "autofocus", ("AutoFocus",))
-                method = "CapturePhotoNoAf" if live_capture or action == "capture_no_af" else "CapturePhoto"
-                self._invoke(device, action, (method,))
-            except Exception:
-                self._capture_started = None
-                self._capture_device = None
-                try:
-                    device.IsBusy = False
-                except Exception:
-                    pass
-                raise
-        elif action == "live_start":
-            self._require_capability(device, action, ("LiveView",))
-            self._invoke(device, action, ("StartLiveView",))
-        elif action == "live_stop":
-            self._require_capability(device, action, ("LiveView",))
-            self._invoke(device, action, ("StopLiveView",))
-        elif action == "autofocus":
-            self._require_capability(device, action, ("LiveView",))
-            self._invoke(device, action, ("AutoFocus",))
+            self._execute_capture(device, action, params)
+        elif action in self._SIMPLE_ACTIONS:
+            cap, method = self._SIMPLE_ACTIONS[action]
+            self._require_capability(device, action, (cap,))
+            self._invoke(device, action, (method,))
         elif action == "focus":
             self._require_capability(device, action, ("SimpleManualFocus",))
             self._invoke(device, action, ("Focus",), int(params["step"]))
@@ -776,52 +821,10 @@ class DccEngine:
             bulb_device.IsBusy = False
             self._bulb_device = None
             device.IsBusy = False
-        elif action == "camera_lock":
-            self._require_capability(device, action, ("CanLockFocus",))
-            self._invoke(device, action, ("LockCamera",))
-        elif action == "camera_unlock":
-            self._require_capability(device, action, ("CanLockFocus",))
-            self._invoke(device, action, ("UnLockCamera",))
         elif action == "zoom":
-            self._require_capability(device, action, ("Zoom",))
-            prop = _value(device, "LiveViewImageZoomRatio")
-            if prop is None:
-                raise RuntimeError("The selected camera does not expose live-view zoom")
-            requested = str(params["value"])
-            if hasattr(prop, "Values"):
-                values = [str(item) for item in _items(prop.Values)]
-                if requested not in values:
-                    raise ValueError(f"Invalid zoom value {requested!r}; choose one of {values}")
-                self._set_property_value(prop, requested)
-                if bool(_value(prop, "HaveError", default=False)):
-                    raise RuntimeError(
-                        f"Camera rejected zoom value {requested!r}; current value is {prop.Value!r}"
-                    )
-            else:
-                device.LiveViewImageZoomRatio = params["value"]
-            return {"ok": True, "action": action, "snapshot": self._snapshot()}
+            return self._execute_zoom(device, action, params)
         elif action == "set_property":
-            name = str(params.get("name", ""))
-            requested = str(params.get("value", ""))
-            _properties, objects = self._properties(device)
-            prop = objects.get(name)
-            if prop is None:
-                raise ValueError(f"Unknown camera property {name!r}")
-            readonly = bool(_value(prop, "IsReadOnly", "Readonly", default=False)) or not bool(
-                _value(prop, "IsEnabled", default=True)
-            )
-            if readonly:
-                raise ValueError(f"Camera property {name!r} is read-only")
-            values = [str(item) for item in _items(_value(prop, "Values", default=[]))]
-            if requested not in values:
-                raise ValueError(f"Invalid value {requested!r} for {name}; choose one of {values}")
-            self._set_property_value(prop, requested)
-            if bool(_value(prop, "HaveError", default=False)):
-                raise RuntimeError(
-                    f"Camera rejected {name}={requested!r}; current value is {prop.Value!r}"
-                )
-            return {"ok": True, "action": action, "property": name,
-                    "value": str(prop.Value), "snapshot": self._snapshot()}
+            return self._execute_set_property(device, action, params)
         else:
             raise ValueError(f"Unknown camera action {action!r}")
         return {"ok": True, "action": action}

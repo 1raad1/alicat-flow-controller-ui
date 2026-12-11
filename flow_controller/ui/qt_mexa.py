@@ -3,7 +3,7 @@
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame,
-    QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy,
+    QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy,
     QSpinBox, QSplitter, QVBoxLayout, QWidget,
 )
 
@@ -14,7 +14,10 @@ from mexa_bridge.records import (
 from mexa_bridge.relay import format_pairing_text, wormhole_code
 from mexa_bridge.transport import validate_key
 from . import qt_theme as theme
-from .qt_widgets import Card, StatusDot, divider, label, mono
+from .qt_widgets import (
+    Card, StatusDot, divider, label, mono, scrolled, set_text_color,
+    set_variant,
+)
 
 
 def note(text, *, muted=False):
@@ -22,27 +25,21 @@ def note(text, *, muted=False):
     widget.setTextFormat(Qt.TextFormat.PlainText)
     widget.setWordWrap(True)
     if muted:
-        widget.setStyleSheet(f"color: {theme.TEXT_MUTED}; background: transparent;")
+        set_text_color(widget, theme.TEXT_MUTED)
     return widget
 
 
-def _scrolled(widget):
-    area = QScrollArea()
-    area.setWidgetResizable(True)
-    area.setFrameShape(QFrame.Shape.NoFrame)
-    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-    area.viewport().setAutoFillBackground(False)
-    widget.setAutoFillBackground(False)
-    area.setWidget(widget)
-    return area
+def _step_colors(kind):
+    return {
+        "ok": (theme.OK, theme.OK),
+        "busy": (theme.WARN, theme.WARN),
+        "bad": (theme.DANGER_HOVER, theme.DANGER_TEXT),
+    }.get(kind, (theme.TEXT_DIM, theme.TEXT_MUTED))
 
 
-def _set_variant(button, variant):
-    if button.property("variant") == variant:
-        return
-    button.setProperty("variant", variant)
-    button.style().unpolish(button)
-    button.style().polish(button)
+def _set_text_if_changed(widget, text):
+    if widget.text() != text:
+        widget.setText(text)
 
 
 class _StepRow(QWidget):
@@ -50,6 +47,7 @@ class _StepRow(QWidget):
 
     def __init__(self, title, parent=None):
         super().__init__(parent)
+        self._state = None
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 2, 0, 2)
         row.setSpacing(theme.PAD_SM)
@@ -62,22 +60,32 @@ class _StepRow(QWidget):
         row.addWidget(self.detail_label)
 
     def set_state(self, kind, detail):
-        color = {
-            "ok": theme.OK,
-            "busy": theme.WARN,
-            "bad": theme.DANGER_HOVER,
-            "idle": theme.TEXT_DIM,
-        }.get(kind, theme.TEXT_DIM)
-        self.dot.set_color(color)
-        if self.detail_label.text() != detail:
-            self.detail_label.setText(detail)
-        text_color = {
-            "ok": theme.OK,
-            "busy": theme.WARN,
-            "bad": theme.DANGER_TEXT,
-            "idle": theme.TEXT_MUTED,
-        }.get(kind, theme.TEXT_MUTED)
-        self.detail_label.setStyleSheet(f"color: {text_color}; background: transparent;")
+        state = (kind, detail)
+        if state == self._state:
+            return
+        self._state = state
+        dot_color, text_color = _step_colors(kind)
+        self.dot.set_color(dot_color)
+        _set_text_if_changed(self.detail_label, detail)
+        set_text_color(self.detail_label, text_color)
+
+
+def _field_with_button(widget, button):
+    box = QHBoxLayout()
+    box.setSpacing(theme.PAD_SM)
+    box.addWidget(widget, 1)
+    box.addWidget(button)
+    return box
+
+
+def _banner_column(heading):
+    col = QVBoxLayout()
+    col.setSpacing(1)
+    col.addWidget(label(heading, color=theme.TEXT_MUTED, size=7, bold=True))
+    value = label("—", color=theme.TEXT_BRIGHT, size=13, bold=True, monospace=True)
+    value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    col.addWidget(value)
+    return col, value
 
 
 class MexaTab(QWidget):
@@ -160,11 +168,7 @@ class MexaTab(QWidget):
         self.directory = QLineEdit(config["directory"] or str(default_log_dir()))
         self.directory.setMinimumWidth(0)
         self.browse = QPushButton("Log folder…")
-        dir_row = QHBoxLayout()
-        dir_row.setSpacing(theme.PAD_SM)
-        dir_row.addWidget(self.directory, 1)
-        dir_row.addWidget(self.browse)
-        form.addRow("Log folder", dir_row)
+        form.addRow("Log folder", _field_with_button(self.directory, self.browse))
         setup_card.add_layout(form)
 
         # Direct LAN / receiver reconnect actions
@@ -231,20 +235,9 @@ class MexaTab(QWidget):
 
         banner_row = QHBoxLayout()
         banner_row.setSpacing(theme.PAD_MD)
-        code_col = QVBoxLayout()
-        code_col.setSpacing(1)
-        code_col.addWidget(label("TUNNEL CODE", color=theme.TEXT_MUTED, size=7, bold=True))
-        self.tunnel_code_label = label("—", color=theme.TEXT_BRIGHT, size=13, bold=True, monospace=True)
-        self.tunnel_code_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        code_col.addWidget(self.tunnel_code_label)
+        code_col, self.tunnel_code_label = _banner_column("TUNNEL CODE")
+        key_col, self.publisher_code_label = _banner_column("PUBLISHER KEY")
         banner_row.addLayout(code_col, 1)
-
-        key_col = QVBoxLayout()
-        key_col.setSpacing(1)
-        key_col.addWidget(label("PUBLISHER KEY", color=theme.TEXT_MUTED, size=7, bold=True))
-        self.publisher_code_label = label("—", color=theme.TEXT_BRIGHT, size=13, bold=True, monospace=True)
-        self.publisher_code_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        key_col.addWidget(self.publisher_code_label)
         banner_row.addLayout(key_col)
         pairing_layout.addLayout(banner_row)
 
@@ -269,22 +262,23 @@ class MexaTab(QWidget):
         self.public_url.setFont(mono(9))
         self.public_url.setPlaceholderText("Created when the tunnel registers")
         self.copy_url = QPushButton("Copy URL")
-        url_row = QHBoxLayout()
-        url_row.setSpacing(theme.PAD_SM)
-        url_row.addWidget(self.public_url, 1)
-        url_row.addWidget(self.copy_url)
-        host_form.addRow("Relay URL", url_row)
+        host_form.addRow("Relay URL", _field_with_button(self.public_url, self.copy_url))
 
         self.publisher_key = QLineEdit()
         self.publisher_key.setMinimumWidth(0)
         self.publisher_key.setReadOnly(True)
         self.publisher_key.setFont(mono(10, bold=True))
         self.copy_publisher = QPushButton("Copy key")
-        key_row = QHBoxLayout()
-        key_row.setSpacing(theme.PAD_SM)
-        key_row.addWidget(self.publisher_key, 1)
-        key_row.addWidget(self.copy_publisher)
-        host_form.addRow("Publisher key", key_row)
+        host_form.addRow("Publisher key", _field_with_button(self.publisher_key, self.copy_publisher))
+        self.copy_older_publisher = QPushButton("Copy long key")
+        self.copy_older_publisher.setToolTip(
+            "A bridge installed before 10 December 2026 refuses the 4-digit publisher key. "
+            "Paste this long key into its Relay publisher key box instead."
+        )
+        host_form.addRow("Older bridge", _field_with_button(
+            note("Bridge says the key must be 32–128 characters? It is an older build.", muted=True),
+            self.copy_older_publisher,
+        ))
         pairing_layout.addLayout(host_form)
 
         pairing_layout.addWidget(note(
@@ -308,11 +302,7 @@ class MexaTab(QWidget):
         self.helper_path.setMinimumWidth(0)
         self.helper_path.setPlaceholderText("Automatic verified download, or select official wormhole.exe")
         self.helper_browse = QPushButton("Select helper…")
-        helper_row = QHBoxLayout()
-        helper_row.setSpacing(theme.PAD_SM)
-        helper_row.addWidget(self.helper_path, 1)
-        helper_row.addWidget(self.helper_browse)
-        helper_form.addRow("Helper", helper_row)
+        helper_form.addRow("Helper", _field_with_button(self.helper_path, self.helper_browse))
         self.helper_card.add_layout(helper_form)
         self.host_panel.add(self.helper_card)
 
@@ -388,19 +378,24 @@ class MexaTab(QWidget):
         right_layout.addWidget(readings_card)
         right_layout.addStretch(1)
 
-        splitter.addWidget(_scrolled(left_content))
-        splitter.addWidget(_scrolled(right_content))
+        splitter.addWidget(scrolled(left_content))
+        splitter.addWidget(scrolled(right_content))
         splitter.setStretchFactor(0, 5)
         splitter.setStretchFactor(1, 5)
 
         # ---- Signal wiring ---- #
         self._dirty = False
+        self._reading_color = None
         self.host_consent.toggled.connect(self.refresh)
         self.start_host.clicked.connect(self._toggle_host)
         self.helper_browse.clicked.connect(self._helper_folder)
         self.copy_url.clicked.connect(lambda: self._copy_with_feedback(self.copy_url, "Copy URL", self.public_url.text()))
         self.copy_publisher.clicked.connect(
             lambda: self._copy_with_feedback(self.copy_publisher, "Copy key", self.publisher_key.text())
+        )
+        self.copy_older_publisher.clicked.connect(
+            lambda: self._copy_with_feedback(
+                self.copy_older_publisher, "Copy long key", self.controller.host_status.older_publisher_key)
         )
         self.copy_pairing.clicked.connect(
             lambda: self._copy_with_feedback(
@@ -452,21 +447,18 @@ class MexaTab(QWidget):
         raw = self.token.text().strip()
         pub = self.controller.host_status.publisher_key
         if not raw:
-            self.token_hint.setText("Read the 4-digit Shared key shown on the analyser PC")
-            self.token_hint.setStyleSheet(f"color: {theme.TEXT_MUTED}; background: transparent;")
-            return
-        if pub and raw == pub:
-            self.token_hint.setText("Matches this PC's publisher key — enter the analyser PC's Shared key instead")
-            self.token_hint.setStyleSheet(f"color: {theme.DANGER_TEXT}; background: transparent;")
-            return
-        try:
-            validate_key(raw)
-        except ValueError as exc:
-            self.token_hint.setText(str(exc))
-            self.token_hint.setStyleSheet(f"color: {theme.WARN}; background: transparent;")
+            text, color = "Read the 4-digit Shared key shown on the analyser PC", theme.TEXT_MUTED
+        elif pub and raw == pub:
+            text, color = "Matches this PC's publisher key — enter the analyser PC's Shared key instead", theme.DANGER_TEXT
         else:
-            self.token_hint.setText("✓ Key format valid")
-            self.token_hint.setStyleSheet(f"color: {theme.OK}; background: transparent;")
+            try:
+                validate_key(raw)
+            except ValueError as exc:
+                text, color = str(exc), theme.WARN
+            else:
+                text, color = "✓ Key format valid", theme.OK
+        _set_text_if_changed(self.token_hint, text)
+        set_text_color(self.token_hint, color)
 
     def _connect(self):
         try:
@@ -519,116 +511,223 @@ class MexaTab(QWidget):
         self.controller.settings["save_logs"] = checked
         self.refresh()
 
-    def _refresh_pipeline(self, host_mode):
+    _HEADER_STATES = {
+        "live": ("ok", "Live"),
+        "simulated": ("ok", "Simulation"),
+        "warning": ("busy", "Analyser not ready"),
+        "authenticated": ("busy", "Waiting for sample…"),
+        "waiting_peer": ("busy", "Waiting for analyser PC"),
+        "connecting": ("busy", "Connecting…"),
+        "starting_host": ("busy", "Starting relay…"),
+        "host_ready": ("busy", "Tunnel ready (paused)"),
+        "error": ("bad", "Link issue"),
+        "disconnected": ("idle", "Disconnected"),
+    }
+    _PAIRED_STATES = frozenset({"live", "simulated", "warning", "authenticated"})
+
+    def _transport_and_peer_steps(self, host_mode, state, connected, hosting, link_lower, clock_issue):
+        c = self.controller
+        self._step_peer.setVisible(host_mode)
+        if not host_mode:
+            _set_text_if_changed(self._step_transport.title_label, "TCP connection")
+            if not connected:
+                step = ("idle", "disconnected")
+            elif state in self._PAIRED_STATES or "tcp reached" in link_lower:
+                step = ("ok", f"{c.settings['host']}:{c.settings['port']}")
+            elif "before authentication" in link_lower or state == "error":
+                step = ("bad", "unreachable")
+            else:
+                step = ("busy", "connecting…")
+            self._step_transport.set_state(*step)
+            return
+
+        _set_text_if_changed(self._step_transport.title_label, "Wormhole tunnel")
+        hs = c.host_status.state
+        if hosting and hs == "ready":
+            t_step = ("ok", wormhole_code(c.host_status.public_url) or "registered")
+        elif hosting and hs in ("starting", "reconnecting", "stopping"):
+            t_step = ("busy", f"{hs}…")
+        elif hs == "failed":
+            t_step = ("bad", "failed")
+        else:
+            t_step = ("idle", "stopped")
+        self._step_transport.set_state(*t_step)
+
+        if not connected:
+            p_step = ("idle", "waiting" if hosting and hs == "ready" else "—")
+        elif (state in self._PAIRED_STATES or clock_issue
+              or "shared key" in link_lower or "analyser authentication failed" in link_lower):
+            p_step = ("ok", "paired")
+        elif "waiting for analyser" in link_lower or "other pc disconnected" in link_lower:
+            p_step = ("busy", "waiting for bridge")
+        elif state == "error":
+            p_step = ("bad", "error")
+        else:
+            p_step = ("busy", "joining…")
+        self._step_peer.set_state(*p_step)
+
+    def _auth_and_data_steps(self, state, connected, link_lower, clock_issue, sample, freshness):
+        if not connected:
+            auth_step, data_step = ("idle", "—"), ("idle", "—")
+        else:
+            if clock_issue or state in self._PAIRED_STATES:
+                auth_step = ("ok", "verified")
+            elif any(k in link_lower for k in ("shared key", "authentication failed", "tcp reached")):
+                auth_step = ("bad", "key mismatch")
+            elif state == "waiting_peer":
+                auth_step = ("idle", "pending peer")
+            else:
+                auth_step = ("busy", "pending")
+
+            if clock_issue:
+                data_step = ("bad", "PC clocks differ")
+            elif sample is None:
+                data_step = ("busy", "waiting…") if state == "authenticated" else ("idle", "—")
+            elif freshness:
+                data_step = ("bad", "stale / clock")
+            elif sample.problem(freshness=freshness):
+                data_step = ("busy", sample.packet["state"])
+            elif sample.packet["simulated"]:
+                data_step = ("ok", "simulation")
+            else:
+                data_step = ("ok", "live")
+        self._step_auth.set_state(*auth_step)
+        self._step_data.set_state(*data_step)
+
+    def _recovery_hint(self, host_mode, connected, hosting, link_lower, clock_issue, freshness):
+        if clock_issue or "clocks disagree" in freshness:
+            return ("The link and key are working, but the two PC clocks differ by more than the limit; "
+                    "the status line says by how much. Sync the clock on both PCs in Windows "
+                    "Settings > Time & language > Date & time > Sync now. The receiver retries by itself.")
+        if host_mode and hosting and self.controller.host_status.state == "ready":
+            if "shared key" in link_lower or "analyser authentication failed" in link_lower:
+                return ("Shared key did not match the analyser PC. Click 'Change key / logging' on the left "
+                        "to fix the 4-digit key without restarting the Wormhole tunnel.")
+            if not connected:
+                return ("Temporary relay is still running with the same URL and publisher key. "
+                        "Update Shared key or logging above, then click 'Reconnect MEXA'.")
+        return ""
+
+    def _refresh_pipeline(self, host_mode, sample, freshness):
         c = self.controller
         state = c.connection_state
         connected = c.client is not None
         hosting = c.temporary_host is not None
         link_lower = c.link_status.lower()
-        sample = c.latest
+        # The relay refuses readings whose timestamps are outside the limits. The
+        # link and the key are then fine; it is the two PC clocks that differ.
+        clock_issue = connected and "stale or future" in link_lower
 
-        header_map = {
-            "live": ("ok", "Live"),
-            "simulated": ("ok", "Simulation"),
-            "warning": ("busy", "Analyser not ready"),
-            "authenticated": ("busy", "Waiting for sample…"),
-            "waiting_peer": ("busy", "Waiting for analyser PC"),
-            "connecting": ("busy", "Connecting…"),
-            "starting_host": ("busy", "Starting relay…"),
-            "host_ready": ("busy", "Tunnel ready (paused)"),
-            "error": ("bad", "Link issue"),
-            "disconnected": ("idle", "Disconnected"),
-        }
-        badge_kind, badge_text = header_map.get(state, ("idle", "Disconnected"))
-        self._header_dot.set_color({
-            "ok": theme.OK, "busy": theme.WARN, "bad": theme.DANGER_HOVER, "idle": theme.TEXT_DIM,
-        }[badge_kind])
-        self._header_state.setText(badge_text)
-        self._header_state.setStyleSheet(
-            f"color: { {'ok': theme.OK, 'busy': theme.WARN, 'bad': theme.DANGER_TEXT, 'idle': theme.TEXT_MUTED}[badge_kind] }; "
-            "background: transparent;"
-        )
+        badge_kind, badge_text = self._HEADER_STATES.get(state, ("idle", "Disconnected"))
+        dot_color, text_color = _step_colors(badge_kind)
+        self._header_dot.set_color(dot_color)
+        _set_text_if_changed(self._header_state, badge_text)
+        set_text_color(self._header_state, text_color)
 
-        self._step_peer.setVisible(host_mode)
-        if host_mode:
-            self._step_transport.title_label.setText("Wormhole tunnel")
-            hs = c.host_status.state
-            if hosting and hs == "ready":
-                code = wormhole_code(c.host_status.public_url) or "registered"
-                self._step_transport.set_state("ok", code)
-            elif hosting and hs in ("starting", "reconnecting"):
-                self._step_transport.set_state("busy", "starting…" if hs == "starting" else "reconnecting…")
-            elif hosting and hs == "stopping":
-                self._step_transport.set_state("busy", "stopping…")
-            elif hs == "failed":
-                self._step_transport.set_state("bad", "failed")
-            else:
-                self._step_transport.set_state("idle", "stopped")
+        self._transport_and_peer_steps(host_mode, state, connected, hosting, link_lower, clock_issue)
+        self._auth_and_data_steps(state, connected, link_lower, clock_issue, sample, freshness)
 
-            if not connected:
-                self._step_peer.set_state("idle", "waiting" if hosting and hs == "ready" else "—")
-            elif state in ("live", "simulated", "warning", "authenticated"):
-                self._step_peer.set_state("ok", "paired")
-            elif "shared key" in link_lower or "analyser authentication failed" in link_lower:
-                self._step_peer.set_state("ok", "paired")
-            elif "waiting for analyser" in link_lower or "other pc disconnected" in link_lower:
-                self._step_peer.set_state("busy", "waiting for bridge")
-            elif state == "error":
-                self._step_peer.set_state("bad", "error")
-            else:
-                self._step_peer.set_state("busy", "joining…")
-        else:
-            self._step_transport.title_label.setText("TCP connection")
-            if not connected:
-                self._step_transport.set_state("idle", "disconnected")
-            elif state in ("live", "simulated", "warning", "authenticated") or "tcp reached" in link_lower:
-                self._step_transport.set_state("ok", f"{c.settings['host']}:{c.settings['port']}")
-            elif "before authentication" in link_lower or state == "error":
-                self._step_transport.set_state("bad", "unreachable")
-            else:
-                self._step_transport.set_state("busy", "connecting…")
-
-        # Shared key authentication step
-        if not connected:
-            self._step_auth.set_state("idle", "—")
-        elif state in ("live", "simulated", "warning", "authenticated"):
-            self._step_auth.set_state("ok", "verified")
-        elif "shared key" in link_lower or "authentication failed" in link_lower or "tcp reached" in link_lower:
-            self._step_auth.set_state("bad", "key mismatch")
-        elif state == "waiting_peer":
-            self._step_auth.set_state("idle", "pending peer")
-        else:
-            self._step_auth.set_state("busy", "pending")
-
-        # Fresh data step
-        if not connected:
-            self._step_data.set_state("idle", "—")
-        elif sample is None:
-            self._step_data.set_state("busy" if state == "authenticated" else "idle",
-                                      "waiting…" if state == "authenticated" else "—")
-        elif sample.freshness_problem():
-            self._step_data.set_state("bad", "stale / clock")
-        elif sample.problem():
-            self._step_data.set_state("busy", sample.packet["state"])
-        elif sample.packet["simulated"]:
-            self._step_data.set_state("ok", "simulation")
-        else:
-            self._step_data.set_state("ok", "live")
-
-        # Actionable recovery hint
-        hint = ""
-        if host_mode and hosting and c.host_status.state == "ready":
-            if "shared key" in link_lower or "analyser authentication failed" in link_lower:
-                hint = ("Shared key did not match the analyser PC. Click 'Change key / logging' on the left "
-                        "to fix the 4-digit key without restarting the Wormhole tunnel.")
-            elif not connected:
-                hint = ("Temporary relay is still running with the same URL and publisher key. "
-                        "Update Shared key or logging above, then click 'Reconnect MEXA'.")
+        hint = self._recovery_hint(host_mode, connected, hosting, link_lower, clock_issue, freshness)
         if hint:
-            self.action_hint.setText(hint)
-            self.action_hint.setVisible(True)
-        else:
-            self.action_hint.setVisible(False)
+            _set_text_if_changed(self.action_hint, hint)
+        self.action_hint.setVisible(bool(hint))
+
+    def _refresh_controls(self, host_mode, connected, hosting, host_ready, pending):
+        c = self.controller
+        self.connect_button.setEnabled(not connected and (not host_mode or host_ready))
+        _set_text_if_changed(self.connect_button, "Reconnect MEXA" if (host_mode and host_ready) else "Connect MEXA")
+        self.disconnect_button.setEnabled(connected)
+
+        # In Wormhole mode, hide Connect/Disconnect until the tunnel is actually ready
+        # so the operator isn't confused by permanently disabled buttons before starting.
+        self.connect_button.setVisible(not host_mode or (host_ready and not connected))
+        self.disconnect_button.setVisible(not host_mode)
+        show_change_key = host_mode and host_ready and connected
+        self.change_key_button.setVisible(show_change_key)
+        self.change_key_button.setEnabled(show_change_key)
+        self.actions_widget.setVisible(not host_mode or host_ready)
+        set_variant(self.connect_button, "accent" if self.connect_button.isEnabled() else "")
+
+        self.transport.setEnabled(not connected and not hosting)
+        for widget in (self.token, self.save_logs):
+            widget.setEnabled(not connected and not pending)
+        for widget in (self.host, self.port):
+            widget.setEnabled(not connected and not host_mode)
+            self.connection_form.setRowVisible(widget, not host_mode)
+        for widget in (self.directory, self.browse):
+            widget.setEnabled(not connected and not pending and self.save_logs.isChecked())
+
+        self.host_panel.setVisible(host_mode)
+        _set_text_if_changed(self.start_host, "Stop temporary relay" if hosting else "Start temporary relay")
+        self.start_host.setEnabled(
+            (c.host_status.state != "stopping") if hosting else
+            (host_mode and not connected and self.host_consent.isChecked())
+        )
+        set_variant(self.start_host, "danger" if hosting else ("accent" if self.start_host.isEnabled() else ""))
+        for widget in (self.host_consent, self.helper_path, self.helper_browse):
+            widget.setEnabled(not hosting and not connected)
+
+    def _refresh_pairing(self, host_mode):
+        hs = self.controller.host_status
+        url, pub_key = hs.public_url, hs.publisher_key
+        if self.public_url.text() != url:
+            self.public_url.setText(url)
+            self.public_url.setCursorPosition(0)
+        _set_text_if_changed(self.publisher_key, pub_key)
+        _set_text_if_changed(self.tunnel_code_label, wormhole_code(url) or ("ready" if url else "—"))
+        _set_text_if_changed(self.publisher_code_label, pub_key or "—")
+        has_url, has_key = bool(url), bool(pub_key)
+        self.copy_url.setEnabled(has_url)
+        self.copy_publisher.setEnabled(has_key)
+        self.copy_older_publisher.setEnabled(bool(hs.older_publisher_key))
+        self.copy_pairing.setEnabled(has_url and has_key)
+        set_variant(self.copy_pairing, "accent" if (has_url and has_key) else "")
+        _set_text_if_changed(self.host_status, hs.message)
+
+        help_text = (
+            ("Wormhole: the flow receiver connects to its own private relay. The analyser uses the public WSS URL. "
+             "Both PCs need approved outbound HTTPS/WSS 443 to Wormhole. "
+             "Stopping the host disconnects MEXA and invalidates live capture, but does not change burner settings.")
+            if host_mode else self.lan_help
+        )
+        _set_text_if_changed(self.connection_help, help_text)
+
+    def _refresh_readings(self, connected, sample, freshness):
+        c = self.controller
+        _set_text_if_changed(self.status, c.status)
+        _set_text_if_changed(self.network, c.link_status)
+        log_text = (
+            f"Receiving audit log: {c.log.path}" if c.log else
+            ("Live display only: receiver CSV/JSONL logging is off. The normal flow logger is independent."
+             if connected else "No receiver log open")
+        )
+        _set_text_if_changed(self.log_label, log_text)
+        _set_text_if_changed(self.readings, reading_text(sample))
+        reading_color = theme.TEXT_BRIGHT
+        if sample is not None and not freshness:
+            if sample.problem(freshness=freshness):
+                reading_color = theme.WARN
+            elif sample.packet["simulated"]:
+                reading_color = theme.SKY
+            else:
+                reading_color = theme.OK
+        if reading_color != self._reading_color:
+            self._reading_color = reading_color
+            self.readings.setStyleSheet(
+                f"font-size: {theme.font_pt(18)}pt; color: {reading_color}; background: transparent;"
+            )
+        _set_text_if_changed(self.additional_readings, additional_reading_text(sample))
+        if sample is None:
+            _set_text_if_changed(self.quality, "No fresh analyser reading")
+            return
+        p = sample.packet
+        quality_text = (
+            f"Sample {p['seq']} · {p['acquired_at']}\n"
+            + (sample.problem(experimental=True, freshness=freshness) or
+               ("Eligible for operator-confirmed live capture" if sample.log_path else RECEIVER_LOG_REQUIRED))
+            + ("\n" + ", ".join(p["warnings"]) if p["warnings"] else "")
+        )
+        _set_text_if_changed(self.quality, quality_text)
 
     def refresh(self):
         win = self.window()
@@ -642,111 +741,11 @@ class MexaTab(QWidget):
         host_mode = self.transport.currentData() == "host"
         host_ready = hosting and c.host_status.state == "ready"
         pending = hosting and c.host_status.state in ("starting", "stopping")
-
-        self.connect_button.setEnabled(not connected and (not host_mode or host_ready))
-        self.connect_button.setText("Reconnect MEXA" if (host_mode and host_ready) else "Connect MEXA")
-        self.disconnect_button.setEnabled(connected)
-
-        # In Wormhole mode, hide Connect/Disconnect until the tunnel is actually ready
-        # so the operator isn't confused by permanently disabled buttons before starting.
-        self.connect_button.setVisible(not host_mode or (host_ready and not connected))
-        self.disconnect_button.setVisible(not host_mode)
-        self.change_key_button.setVisible(host_mode and host_ready and connected)
-        self.change_key_button.setEnabled(host_mode and host_ready and connected)
-        self.actions_widget.setVisible(not host_mode or host_ready)
-        _set_variant(self.connect_button, "accent" if self.connect_button.isEnabled() else "")
-
-        self.transport.setEnabled(not connected and not hosting)
-        for widget in (self.token, self.save_logs):
-            widget.setEnabled(not connected and not pending)
-        for widget in (self.host, self.port):
-            widget.setEnabled(not connected and not host_mode)
-            self.connection_form.setRowVisible(widget, not host_mode)
-
-        self.host_panel.setVisible(host_mode)
-        self.start_host.setText("Stop temporary relay" if hosting else "Start temporary relay")
-        self.start_host.setEnabled(
-            (c.host_status.state != "stopping") if hosting else
-            (host_mode and not connected and self.host_consent.isChecked())
-        )
-        _set_variant(self.start_host, "danger" if hosting else ("accent" if self.start_host.isEnabled() else ""))
-
-        for widget in (self.host_consent, self.helper_path, self.helper_browse):
-            widget.setEnabled(not hosting and not connected)
-
-        url = c.host_status.public_url
-        pub_key = c.host_status.publisher_key
-        if self.public_url.text() != url:
-            self.public_url.setText(url)
-            self.public_url.setCursorPosition(0)
-        if self.publisher_key.text() != pub_key:
-            self.publisher_key.setText(pub_key)
-        self.tunnel_code_label.setText(wormhole_code(url) or ("ready" if url else "—"))
-        self.publisher_code_label.setText(pub_key or "—")
-        has_url = bool(url)
-        has_key = bool(pub_key)
-        self.copy_url.setEnabled(has_url)
-        self.copy_publisher.setEnabled(has_key)
-        self.copy_pairing.setEnabled(has_url and has_key)
-        _set_variant(self.copy_pairing, "accent" if (has_url and has_key) else "")
-        self.host_status.setText(c.host_status.message)
-
-        help_text = (
-            ("Wormhole: the flow receiver connects to its own private relay. The analyser uses the public WSS URL. "
-             "Both PCs need approved outbound HTTPS/WSS 443 to Wormhole. "
-             "Stopping the host disconnects MEXA and invalidates live capture, but does not change burner settings.")
-            if host_mode else self.lan_help
-        )
-        if self.connection_help.text() != help_text:
-            self.connection_help.setText(help_text)
-
-        for widget in (self.directory, self.browse):
-            widget.setEnabled(not connected and not pending and self.save_logs.isChecked())
-
-        self._update_token_hint()
-        self._refresh_pipeline(host_mode)
-
-        if self.status.text() != c.status:
-            self.status.setText(c.status)
-        if self.network.text() != c.link_status:
-            self.network.setText(c.link_status)
-        log_text = (
-            f"Receiving audit log: {c.log.path}" if c.log else
-            ("Live display only: receiver CSV/JSONL logging is off. The normal flow logger is independent."
-             if connected else "No receiver log open")
-        )
-        if self.log_label.text() != log_text:
-            self.log_label.setText(log_text)
-
         sample = c.latest
-        readings = reading_text(sample)
-        if self.readings.text() != readings:
-            self.readings.setText(readings)
-        reading_color = theme.TEXT_BRIGHT
-        if sample is not None and not sample.freshness_problem():
-            if sample.problem():
-                reading_color = theme.WARN
-            elif sample.packet["simulated"]:
-                reading_color = theme.SKY
-            else:
-                reading_color = theme.OK
-        self.readings.setStyleSheet(
-            f"font-size: {theme.font_pt(18)}pt; color: {reading_color}; background: transparent;"
-        )
+        freshness = sample.freshness_problem() if sample is not None else ""
 
-        additional = additional_reading_text(sample)
-        if self.additional_readings.text() != additional:
-            self.additional_readings.setText(additional)
-        if sample is None:
-            if self.quality.text() != "No fresh analyser reading":
-                self.quality.setText("No fresh analyser reading")
-            return
-        p = sample.packet
-        quality_text = (
-            f"Sample {p['seq']} · {p['acquired_at']}\n"
-            + (sample.problem(experimental=True) or
-               ("Eligible for operator-confirmed live capture" if sample.log_path else RECEIVER_LOG_REQUIRED))
-            + ("\n" + ", ".join(p["warnings"]) if p["warnings"] else "")
-        )
-        if self.quality.text() != quality_text:
-            self.quality.setText(quality_text)
+        self._refresh_controls(host_mode, connected, hosting, host_ready, pending)
+        self._refresh_pairing(host_mode)
+        self._update_token_hint()
+        self._refresh_pipeline(host_mode, sample, freshness)
+        self._refresh_readings(connected, sample, freshness)

@@ -572,60 +572,54 @@ class CameraTab(QWidget):
         self._sync()
 
     def _sync(self):
-        selected = bool(self._state.get('selected'))
-        workflow = bool(self._state.get('workflow'))
-        blocked = self._busy or bool(self._state.get('busy')) or workflow
+        state = self._state
+        selected = bool(state.get('selected'))
+        active_workflow = str(state.get('workflow') or '')
+        workflow = bool(active_workflow)
+        blocked = self._busy or bool(state.get('busy')) or workflow
         self.discover_button.setEnabled(not blocked)
         self.cameras.setEnabled(not blocked and self.cameras.count() > 0)
         self.disconnect_button.setEnabled(not self._busy and selected)
         for widget, capabilities in self._gated:
             widget.setEnabled(not blocked and selected
                               and (not capabilities or self._has(*capabilities)))
+
         # Active modes remain stoppable while device state reports busy.
+        def _sync_toggle(button, active, stop_text, start_text, enabled):
+            button.setText(stop_text if active else start_text)
+            button.setEnabled(enabled)
+
         previewing = bool(self.camera.previewing)
-        recording = bool(self._state.get('recording'))
-        bulb_active = bool(self._state.get('bulb_active'))
-        self.live_button.setText(
-            'Stop live view' if previewing else 'Start live view')
-        self.live_button.setEnabled(
-            selected and self._has('LiveView') and (previewing or not blocked))
-        self.video_button.setText('Stop video' if recording else 'Start video')
-        self.video_button.setEnabled(
-            selected and self._has('RecordMovie', 'Video')
-            and ((recording and not self._busy and not workflow)
-                 or (not recording and not blocked)))
-        self.bulb_button.setText(
-            'Stop bulb exposure' if bulb_active else 'Start bulb exposure')
-        self.bulb_button.setEnabled(
-            selected and self._has('Bulb')
-            and ((bulb_active and not self._busy and not workflow)
-                 or (not bulb_active and not blocked)))
-        writable = any(not prop.get('readonly', False) and prop.get('values')
-                       for prop in self._state.get('properties', [])
-                       if isinstance(prop, dict))
-        active_workflow = str(self._state.get('workflow') or '')
-        self.timelapse_button.setText(
-            'Stop timelapse' if active_workflow == 'timelapse'
-            else 'Start timelapse')
-        self.timelapse_button.setEnabled(
-            selected and (active_workflow == 'timelapse' or not blocked))
-        self.bracket_button.setText(
-            'Stop bracket' if active_workflow == 'bracket'
-            else 'Start bracket')
-        self.bracket_button.setEnabled(
-            selected and (active_workflow == 'bracket'
-                          or (not blocked and writable)))
-        self.output_path.setEnabled(not blocked)
-        self.output_button.setEnabled(not blocked)
-        self.fps.setEnabled(not blocked)
-        self.open_capture_button.setEnabled(self.recent.currentItem() is not None)
-        specs = {str(p['name']): p for p in self._state.get('properties', [])
+        recording = bool(state.get('recording'))
+        bulb_active = bool(state.get('bulb_active'))
+        can_stop_mode = not self._busy and not workflow
+        _sync_toggle(self.live_button, previewing, 'Stop live view', 'Start live view',
+                     selected and self._has('LiveView') and (previewing or not blocked))
+        _sync_toggle(self.video_button, recording, 'Stop video', 'Start video',
+                     selected and self._has('RecordMovie', 'Video')
+                     and ((recording and can_stop_mode) or (not recording and not blocked)))
+        _sync_toggle(self.bulb_button, bulb_active, 'Stop bulb exposure', 'Start bulb exposure',
+                     selected and self._has('Bulb')
+                     and ((bulb_active and can_stop_mode) or (not bulb_active and not blocked)))
+
+        specs = {str(p['name']): p for p in state.get('properties', [])
                  if isinstance(p, dict) and p.get('name')}
+        has_writable = any(not p.get('readonly', False) and p.get('values') for p in specs.values())
+        _sync_toggle(self.timelapse_button, active_workflow == 'timelapse',
+                     'Stop timelapse', 'Start timelapse',
+                     selected and (active_workflow == 'timelapse' or not blocked))
+        _sync_toggle(self.bracket_button, active_workflow == 'bracket',
+                     'Stop bracket', 'Start bracket',
+                     selected and (active_workflow == 'bracket' or (not blocked and has_writable)))
+
+        for widget in (self.output_path, self.output_button, self.fps):
+            widget.setEnabled(not blocked)
+        self.open_capture_button.setEnabled(self.recent.currentItem() is not None)
+        can_edit = selected and not blocked
         for row_number, (name, editor) in enumerate(self._property_editors.items()):
-            writable = not specs[name].get('readonly', False) and bool(specs[name].get('values'))
-            editor.setEnabled(selected and not blocked and writable)
-            self.properties_table.cellWidget(row_number, 3).setEnabled(
-                selected and not blocked and writable)
+            editable = can_edit and not specs[name].get('readonly', False) and bool(specs[name].get('values'))
+            editor.setEnabled(editable)
+            self.properties_table.cellWidget(row_number, 3).setEnabled(editable)
 
     def _rebuild_properties(self, properties):
         valid_specs = [

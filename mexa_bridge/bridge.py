@@ -4,7 +4,7 @@ import threading
 import time
 import uuid
 
-from .protocol import MODE_COMMANDS, SerialReader, simulated_cycle
+from .protocol import MODE_COMMANDS, SerialReader, serial_fault, simulated_cycle
 from .records import AuditLog, make_packet
 from .transport import StreamServer
 from .relay import RelayPublisher
@@ -132,7 +132,7 @@ class Bridge:
                 except Exception as exc:
                     cycle = {"no_ppm": None, "o2_percent": None, "co_percent": None,
                              "co2_percent": None, "hc_ppm": None, "state": "error",
-                             "valid": False, "alarms": [str(exc)[:300]], "warnings": [],
+                             "valid": False, "alarms": [serial_fault(exc, self.serial_port)], "warnings": [],
                              "raw": dict(reader.last_raw) if reader else {}}
                     if reader is not None:
                         reader.close()

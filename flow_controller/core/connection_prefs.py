@@ -11,9 +11,7 @@ atomic replace so an interrupted write cannot leave half a JSON document.
 
 from __future__ import annotations
 
-import json
-import os
-from pathlib import Path
+from .prefs_io import load_json_pref, pref_path, save_json_pref
 
 
 ENV_VAR = 'FLOW_CONTROLLER_CONNECTION_PREFS'
@@ -26,10 +24,7 @@ MAX_BAUD = 4_000_000
 
 def path():
     """Where the file lives; ``FLOW_CONTROLLER_CONNECTION_PREFS`` overrides it."""
-    override = os.environ.get(ENV_VAR)
-    if override:
-        return Path(override)
-    return Path(__file__).resolve().parents[2] / FILENAME
+    return pref_path(ENV_VAR, FILENAME)
 
 
 def _text(value):
@@ -105,29 +100,10 @@ def clean(raw):
 
 def load(store_path=None):
     """Load valid preferences; missing, corrupt, and unreadable files are empty."""
-    target = Path(store_path) if store_path else path()
-    try:
-        with target.open('r', encoding='utf-8') as handle:
-            raw = json.load(handle)
-    except (OSError, ValueError):
-        return {}
-    return clean(raw)
+    raw = load_json_pref(store_path, path)
+    return {} if raw is None else clean(raw)
 
 
 def save(prefs, store_path=None):
     """Atomically write valid preferences.  Returns an error string or ``None``."""
-    target = Path(store_path) if store_path else path()
-    temporary = target.with_name(target.name + '.tmp')
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with temporary.open('w', encoding='utf-8') as handle:
-            json.dump(clean(prefs), handle, indent=2, sort_keys=True)
-            handle.write('\n')
-        os.replace(temporary, target)
-    except OSError as exc:
-        try:
-            temporary.unlink()
-        except OSError:
-            pass
-        return f'{target}: {exc}'
-    return None
+    return save_json_pref(clean(prefs), store_path, path)

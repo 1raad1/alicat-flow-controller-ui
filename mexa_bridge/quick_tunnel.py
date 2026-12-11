@@ -27,6 +27,8 @@ class HostStatus:
     local_url: str = ""
     publisher_key: str = field(default="", repr=False)
     receiver_key: str = field(default="", repr=False)
+    # For bridge builds that refuse a key shorter than 32 characters.
+    older_publisher_key: str = field(default="", repr=False)
 
 
 class HostError(ValueError):
@@ -87,10 +89,12 @@ class QuickTunnelHost:
     async def _serve(self, executable):
         # The publisher key is typed on the analyser PC; the receiver key never leaves this app.
         publisher_key, receiver_key = new_key(self.avoid), secrets.token_hex(32)
-        service = RelayService(publisher_key, receiver_key)
+        older_publisher_key = secrets.token_hex(32)
+        service = RelayService(publisher_key, receiver_key, older_publisher_key)
         async with await service.start(host="127.0.0.1", port=0) as server:
             port = server.sockets[0].getsockname()[1]
-            details = dict(local_url=f"ws://127.0.0.1:{port}/mexa", publisher_key=publisher_key, receiver_key=receiver_key)
+            details = dict(local_url=f"ws://127.0.0.1:{port}/mexa", publisher_key=publisher_key,
+                           receiver_key=receiver_key, older_publisher_key=older_publisher_key)
             # A fresh working directory prevents incidental helper/workspace state.
             # Wormhole is anonymous and needs no generated config file.
             with tempfile.TemporaryDirectory(prefix="mexa-wormhole-") as directory:

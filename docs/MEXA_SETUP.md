@@ -9,7 +9,8 @@ closed while the reader uses the analyser's COM port.
 Choose **Wormhole (temporary hosting on this PC)** in the flow app and **Wormhole
 (outbound WSS)** in the analyser bridge for the internet route. The flow app
 runs its own loopback relay and pinned Wormhole helper; no third PC is needed.
-Older bridges labelled **Internet relay (outbound WSS)** work unchanged.
+Older bridges labelled **Internet relay (outbound WSS)** still work, using the
+long publisher key from **Copy long key** in place of the 4-digit one.
 See [Wormhole setup](MEXA_QUICK_TUNNEL.md). Use this only where UCL permits the
 tunnel and data transfer. **Direct LAN** is the backup for a trusted, approved
 network. The IPv4/TCP instructions below apply to Direct LAN only.
