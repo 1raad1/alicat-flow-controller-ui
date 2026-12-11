@@ -794,35 +794,25 @@ class ConnectionTab(QWidget):
                        'logging and every safety action.',
                        color=theme.AMBER, size=8))
 
+        def _btn(title, slot, variant=None):
+            button = QPushButton(title)
+            if variant:
+                button.setProperty('variant', variant)
+            button.setProperty('density', 'compact')
+            button.clicked.connect(slot)
+            row.addWidget(button)
+            return button
+
         row = QHBoxLayout()
         row.setSpacing(theme.PAD_SM)
-        select_all = QPushButton('Select all')
-        select_all.setProperty('variant', 'quiet')
-        select_all.setProperty('density', 'compact')
-        select_all.clicked.connect(lambda: self._set_all_included(True))
-        row.addWidget(select_all)
-        clear = QPushButton('Clear')
-        clear.setProperty('variant', 'quiet')
-        clear.setProperty('density', 'compact')
-        clear.clicked.connect(lambda: self._set_all_included(False))
-        row.addWidget(clear)
+        _btn('Select all', lambda: self._set_all_included(True), 'quiet')
+        _btn('Clear', lambda: self._set_all_included(False), 'quiet')
         row.addStretch(1)
         # One place, two states: Connect until the rig is connected, then the
         # two things that can be done to a connection.
-        self.connect_btn = QPushButton('Connect Selected')
-        self.connect_btn.setProperty('variant', 'accent')
-        self.connect_btn.setProperty('density', 'compact')
-        self.connect_btn.clicked.connect(self._on_connect)
-        row.addWidget(self.connect_btn)
-        self.disconnect_btn = QPushButton('Disconnect')
-        self.disconnect_btn.setProperty('density', 'compact')
-        self.disconnect_btn.clicked.connect(self.session.disconnect_all)
-        row.addWidget(self.disconnect_btn)
-        self.reconnect_btn = QPushButton('Reconnect')
-        self.reconnect_btn.setProperty('variant', 'quiet')
-        self.reconnect_btn.setProperty('density', 'compact')
-        self.reconnect_btn.clicked.connect(self.session.restart_connection)
-        row.addWidget(self.reconnect_btn)
+        self.connect_btn = _btn('Connect Selected', self._on_connect, 'accent')
+        self.disconnect_btn = _btn('Disconnect', self.session.disconnect_all)
+        self.reconnect_btn = _btn('Reconnect', self.session.restart_connection, 'quiet')
         card.add_layout(row)
 
         header = QWidget()

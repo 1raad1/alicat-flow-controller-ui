@@ -70,6 +70,24 @@ class _StepRow(QWidget):
         set_text_color(self.detail_label, text_color)
 
 
+def _field_with_button(widget, button):
+    box = QHBoxLayout()
+    box.setSpacing(theme.PAD_SM)
+    box.addWidget(widget, 1)
+    box.addWidget(button)
+    return box
+
+
+def _banner_column(heading):
+    col = QVBoxLayout()
+    col.setSpacing(1)
+    col.addWidget(label(heading, color=theme.TEXT_MUTED, size=7, bold=True))
+    value = label("—", color=theme.TEXT_BRIGHT, size=13, bold=True, monospace=True)
+    value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    col.addWidget(value)
+    return col, value
+
+
 class MexaTab(QWidget):
     def __init__(self, controller, parent=None):
         super().__init__(parent)
@@ -150,11 +168,7 @@ class MexaTab(QWidget):
         self.directory = QLineEdit(config["directory"] or str(default_log_dir()))
         self.directory.setMinimumWidth(0)
         self.browse = QPushButton("Log folder…")
-        dir_row = QHBoxLayout()
-        dir_row.setSpacing(theme.PAD_SM)
-        dir_row.addWidget(self.directory, 1)
-        dir_row.addWidget(self.browse)
-        form.addRow("Log folder", dir_row)
+        form.addRow("Log folder", _field_with_button(self.directory, self.browse))
         setup_card.add_layout(form)
 
         # Direct LAN / receiver reconnect actions
@@ -221,20 +235,9 @@ class MexaTab(QWidget):
 
         banner_row = QHBoxLayout()
         banner_row.setSpacing(theme.PAD_MD)
-        code_col = QVBoxLayout()
-        code_col.setSpacing(1)
-        code_col.addWidget(label("TUNNEL CODE", color=theme.TEXT_MUTED, size=7, bold=True))
-        self.tunnel_code_label = label("—", color=theme.TEXT_BRIGHT, size=13, bold=True, monospace=True)
-        self.tunnel_code_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        code_col.addWidget(self.tunnel_code_label)
+        code_col, self.tunnel_code_label = _banner_column("TUNNEL CODE")
+        key_col, self.publisher_code_label = _banner_column("PUBLISHER KEY")
         banner_row.addLayout(code_col, 1)
-
-        key_col = QVBoxLayout()
-        key_col.setSpacing(1)
-        key_col.addWidget(label("PUBLISHER KEY", color=theme.TEXT_MUTED, size=7, bold=True))
-        self.publisher_code_label = label("—", color=theme.TEXT_BRIGHT, size=13, bold=True, monospace=True)
-        self.publisher_code_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        key_col.addWidget(self.publisher_code_label)
         banner_row.addLayout(key_col)
         pairing_layout.addLayout(banner_row)
 
@@ -259,32 +262,23 @@ class MexaTab(QWidget):
         self.public_url.setFont(mono(9))
         self.public_url.setPlaceholderText("Created when the tunnel registers")
         self.copy_url = QPushButton("Copy URL")
-        url_row = QHBoxLayout()
-        url_row.setSpacing(theme.PAD_SM)
-        url_row.addWidget(self.public_url, 1)
-        url_row.addWidget(self.copy_url)
-        host_form.addRow("Relay URL", url_row)
+        host_form.addRow("Relay URL", _field_with_button(self.public_url, self.copy_url))
 
         self.publisher_key = QLineEdit()
         self.publisher_key.setMinimumWidth(0)
         self.publisher_key.setReadOnly(True)
         self.publisher_key.setFont(mono(10, bold=True))
         self.copy_publisher = QPushButton("Copy key")
-        key_row = QHBoxLayout()
-        key_row.setSpacing(theme.PAD_SM)
-        key_row.addWidget(self.publisher_key, 1)
-        key_row.addWidget(self.copy_publisher)
-        host_form.addRow("Publisher key", key_row)
+        host_form.addRow("Publisher key", _field_with_button(self.publisher_key, self.copy_publisher))
         self.copy_older_publisher = QPushButton("Copy long key")
         self.copy_older_publisher.setToolTip(
             "A bridge installed before 10 December 2026 refuses the 4-digit publisher key. "
             "Paste this long key into its Relay publisher key box instead."
         )
-        older_row = QHBoxLayout()
-        older_row.setSpacing(theme.PAD_SM)
-        older_row.addWidget(note("Bridge says the key must be 32–128 characters? It is an older build.", muted=True), 1)
-        older_row.addWidget(self.copy_older_publisher)
-        host_form.addRow("Older bridge", older_row)
+        host_form.addRow("Older bridge", _field_with_button(
+            note("Bridge says the key must be 32–128 characters? It is an older build.", muted=True),
+            self.copy_older_publisher,
+        ))
         pairing_layout.addLayout(host_form)
 
         pairing_layout.addWidget(note(
@@ -308,11 +302,7 @@ class MexaTab(QWidget):
         self.helper_path.setMinimumWidth(0)
         self.helper_path.setPlaceholderText("Automatic verified download, or select official wormhole.exe")
         self.helper_browse = QPushButton("Select helper…")
-        helper_row = QHBoxLayout()
-        helper_row.setSpacing(theme.PAD_SM)
-        helper_row.addWidget(self.helper_path, 1)
-        helper_row.addWidget(self.helper_browse)
-        helper_form.addRow("Helper", helper_row)
+        helper_form.addRow("Helper", _field_with_button(self.helper_path, self.helper_browse))
         self.helper_card.add_layout(helper_form)
         self.host_panel.add(self.helper_card)
 

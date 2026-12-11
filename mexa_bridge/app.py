@@ -34,6 +34,14 @@ def _mono_font(size=10, bold=False):
     return font
 
 
+def _field_row(primary, *buttons):
+    box = QHBoxLayout()
+    box.addWidget(primary, 1)
+    for button in buttons:
+        box.addWidget(button)
+    return box
+
+
 class BridgeWindow(QWidget):
     def __init__(self):
         super().__init__()
@@ -80,12 +88,9 @@ class BridgeWindow(QWidget):
         self.com.setMinimumWidth(0)
         self.com.setEditable(True)
         self.com.setPlaceholderText("Choose the analyser's COM port (9600, 8N1)")
-        port_line = QHBoxLayout()
-        port_line.addWidget(self.com, 1)
         refresh = QPushButton("Refresh ports")
         refresh.clicked.connect(self._ports)
-        port_line.addWidget(refresh)
-        form.addRow("Serial port", port_line)
+        form.addRow("Serial port", _field_row(self.com, refresh))
 
         self.transport = QComboBox()
         self.transport.setMinimumWidth(0)
@@ -103,11 +108,8 @@ class BridgeWindow(QWidget):
             "Paste the Wormhole URL (and optional 4-digit publisher key) copied from the flow-controller PC."
         )
         self.paste_pairing.clicked.connect(self._paste_pairing)
-        relay_url_line = QHBoxLayout()
-        relay_url_line.addWidget(self.relay_url, 1)
-        relay_url_line.addWidget(self.paste_pairing)
-        self._relay_url_row = relay_url_line
-        form.addRow("Relay URL", relay_url_line)
+        self._relay_url_row = _field_row(self.relay_url, self.paste_pairing)
+        form.addRow("Relay URL", self._relay_url_row)
 
         self.relay_key = QLineEdit()
         self.relay_key.setMinimumWidth(0)
@@ -118,18 +120,14 @@ class BridgeWindow(QWidget):
         self.host = QLineEdit("127.0.0.1")
         self.host.setMinimumWidth(0)
         self.host.setFont(_mono_font(10))
-        host_line = QHBoxLayout()
-        host_line.addWidget(self.host, 1)
         self.local_ip = QPushButton("Local IPv4…")
         self.local_ip.clicked.connect(self._local_ip)
-        host_line.addWidget(self.local_ip)
         self.copy_endpoint = QPushButton("Copy IP")
         self.copy_endpoint.clicked.connect(
             lambda: self._copy_with_feedback(self.copy_endpoint, "Copy IP", self.host.text().strip())
         )
-        host_line.addWidget(self.copy_endpoint)
-        self._host_row = host_line
-        form.addRow("Listen IPv4", host_line)
+        self._host_row = _field_row(self.host, self.local_ip, self.copy_endpoint)
+        form.addRow("Listen IPv4", self._host_row)
 
         self.port = QSpinBox()
         self.port.setRange(1, 65535)
@@ -139,17 +137,14 @@ class BridgeWindow(QWidget):
         self.token = QLineEdit(new_key())
         self.token.setMinimumWidth(0)
         self.token.setFont(_mono_font(13, bold=True))
-        key_line = QHBoxLayout()
-        key_line.addWidget(self.token, 1)
         self.copy_key_button = QPushButton("Copy key")
         self.copy_key_button.clicked.connect(
             lambda: self._copy_with_feedback(self.copy_key_button, "Copy key", self.token.text().strip())
         )
-        key_line.addWidget(self.copy_key_button)
         shared_box = QVBoxLayout()
         shared_box.setContentsMargins(0, 0, 0, 0)
         shared_box.setSpacing(2)
-        shared_box.addLayout(key_line)
+        shared_box.addLayout(_field_row(self.token, self.copy_key_button))
         shared_hint = QLabel("Type this 4-digit key into the flow-controller app")
         shared_hint.setStyleSheet("color: #667085; font-size: 9pt;")
         shared_box.addWidget(shared_hint)
@@ -168,13 +163,10 @@ class BridgeWindow(QWidget):
 
         self.directory = QLineEdit(str(default_log_dir()))
         self.directory.setMinimumWidth(0)
-        folder_line = QHBoxLayout()
-        folder_line.addWidget(self.directory, 1)
         browse = QPushButton("Browse…")
         self.log_browse = browse
         browse.clicked.connect(self._folder)
-        folder_line.addWidget(browse)
-        form.addRow("Local log folder", folder_line)
+        form.addRow("Local log folder", _field_row(self.directory, browse))
         layout.addLayout(form)
 
         self.simulated = QCheckBox("Simulation only (no serial port opened; excluded from optimisation)")

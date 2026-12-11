@@ -117,6 +117,26 @@ class TdmsInspectionWorker(_ApplicationWorker):
         return inspect_tdms(self.path)
 
 
+def _dialog_scroll(viewport_name):
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    scroll.viewport().setObjectName(viewport_name)
+    scroll.viewport().setStyleSheet(f"#{viewport_name} {{ background-color: {theme.BG}; }}")
+    content = QWidget()
+    layout = QVBoxLayout(content)
+    scroll.setWidget(content)
+    return scroll, layout
+
+
+def _plain_note(text, *, selectable=False):
+    widget = note(text)
+    widget.setObjectName("")
+    if selectable:
+        widget.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    return widget
+
+
 class TdmsSourceDialog(QDialog):
     """Configure an existing LabVIEW waveform source without changing LabVIEW."""
 
@@ -139,14 +159,7 @@ class TdmsSourceDialog(QDialog):
             "Use the TDMS files LabVIEW already records. After each test the app checks that a new "
             "recording covers the local log/stop interval. The recordings are read, and the pressure "
             "responses calculated, when you press Read pressure recordings on the Maps tab."))
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        scroll.viewport().setObjectName("TdmsSourceViewport")
-        scroll.viewport().setStyleSheet(f"#TdmsSourceViewport {{ background-color: {theme.BG}; }}")
-        content = QWidget()
-        body = QVBoxLayout(content)
-        scroll.setWidget(content)
+        scroll, body = _dialog_scroll("TdmsSourceViewport")
         outer.addWidget(scroll)
         form = QFormLayout()
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
@@ -195,9 +208,7 @@ class TdmsSourceDialog(QDialog):
                 sensor_grid.addWidget(QLabel("Waveform in sample file"), 1, 0)
             sensor_grid.addWidget(picker, 1, column)
 
-            metadata = note("Select a time-domain waveform. FFT/spectrum channels are excluded.")
-            metadata.setObjectName("")
-            metadata.setWordWrap(True)
+            metadata = _plain_note("Select a time-domain waveform. FFT/spectrum channels are excluded.")
             self.metadata_by_id[sensor_id] = metadata
             if column == 1:
                 sensor_grid.addWidget(QLabel("Sample metadata"), 2, 0)
@@ -357,6 +368,17 @@ class TdmsSourceDialog(QDialog):
         self.inspect_button.setEnabled(True)
         self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(True)
 
+    def _parse_sensor_fields(self, sensor_id, *, include_label):
+        prefix = f"{sensor_id} " if include_label else ""
+        fields = {key: entry.text().strip()
+                  for key, entry in self.sensor_entries[sensor_id].items()
+                  if include_label or key != "label"}
+        for key in ("clip_min", "clip_max"):
+            fields[key] = None if not fields[key] else finite(fields[key], f"{prefix}{key}")
+        for key in ("scale_pa_per_unit", "offset_pa"):
+            fields[key] = finite(fields[key], f"{prefix}{key}")
+        return fields
+
     def accept(self):
         if self.worker is not None:
             return
@@ -379,8 +401,7 @@ class TdmsSourceDialog(QDialog):
                 values["transducers"] = []
                 labels, channels = set(), set()
                 for sensor_id in self.TRANSDUCER_IDS:
-                    fields = {key: entry.text().strip()
-                              for key, entry in self.sensor_entries[sensor_id].items()}
+                    fields = self._parse_sensor_fields(sensor_id, include_label=True)
                     label_key = fields["label"].casefold()
                     if not fields["label"] or len(fields["label"]) > 64:
                         raise ValueError(f"{sensor_id} label must contain 1 to 64 characters.")
@@ -391,21 +412,10 @@ class TdmsSourceDialog(QDialog):
                     if pair in channels:
                         raise ValueError("Pressure transducer group/channel selections must be distinct.")
                     channels.add(pair)
-                    for key in ("clip_min", "clip_max"):
-                        fields[key] = None if not fields[key] else finite(fields[key], f"{sensor_id} {key}")
-                    for key in ("scale_pa_per_unit", "offset_pa"):
-                        fields[key] = finite(fields[key], f"{sensor_id} {key}")
                     fields["id"] = sensor_id
                     values["transducers"].append(fields)
             else:
-                fields = {key: entry.text().strip()
-                          for key, entry in self.sensor_entries["pressure_1"].items()
-                          if key != "label"}
-                for key in ("clip_min", "clip_max"):
-                    fields[key] = None if not fields[key] else finite(fields[key], key)
-                for key in ("scale_pa_per_unit", "offset_pa"):
-                    fields[key] = finite(fields[key], key)
-                values.update(fields)
+                values.update(self._parse_sensor_fields("pressure_1", include_label=False))
             self.source = validate_tdms_source(values)
         except (ValueError, OSError) as exc:
             self.error.setText(str(exc))
@@ -558,14 +568,7 @@ class ExperimentDialog(QDialog):
         self.setWindowTitle("New Bayesian experiment")
         self.resize(theme.scale(980), theme.scale(700))
         outer = QVBoxLayout(self)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        scroll.viewport().setObjectName("ExperimentViewport")
-        scroll.viewport().setStyleSheet(f"#ExperimentViewport {{ background-color: {theme.BG}; }}")
-        content = QWidget()
-        layout = QVBoxLayout(content)
-        scroll.setWidget(content)
+        scroll, layout = _dialog_scroll("ExperimentViewport")
         outer.addWidget(scroll)
         layout.addWidget(note(
             "Pilot-off NH3/H2, rich stage 1 and lean overall. Enter a rig-approved search "
@@ -672,25 +675,29 @@ class ExperimentDialog(QDialog):
         search_column.addStretch(1)
         for column, title in enumerate(("Variable", "Lower", "Upper")):
             grid.addWidget(QLabel(title), 0, column)
-        self.bounds = []
-        for row, title in enumerate(("H2 in fuel (volume %)", "Stage-1 phi", "Overall phi"), 1):
-            grid.addWidget(QLabel(title), row, 0)
+        def _bound_pair(row_idx, title_text, values, scale=1):
             pair = []
             for column in (1, 2):
                 entry = QLineEdit()
                 entry.setPlaceholderText("Required")
-                entry.setAccessibleName(f"{title} {'lower' if column == 1 else 'upper'}")
-                if len(getattr(request, "bounds", ())) >= row:
-                    value = request.bounds[row - 1][column - 1]
-                    entry.setText(f"{value * (100 if row == 1 else 1):g}")
-                grid.addWidget(entry, row, column)
+                entry.setAccessibleName(f"{title_text} {'lower' if column == 1 else 'upper'}")
+                if values is not None:
+                    entry.setText(f"{values[column - 1] * scale:g}")
+                grid.addWidget(entry, row_idx, column)
                 pair.append(entry)
-            self.bounds.append(pair)
+            return pair
+
+        req_bounds = getattr(request, "bounds", ())
+        self.bounds = []
+        for row_idx, title in enumerate(("H2 in fuel (volume %)", "Stage-1 phi", "Overall phi"), 1):
+            grid.addWidget(QLabel(title), row_idx, 0)
+            initial = req_bounds[row_idx - 1] if len(req_bounds) >= row_idx else None
+            self.bounds.append(_bound_pair(row_idx, title, initial, 100 if row_idx == 1 else 1))
         # A button per optional variable: on, it is searched and shows its bounds
         # here; off, it shows its fixed value in the other column.
         self.optional = {}
-        existing_bounds = dict(zip(existing_names, getattr(request, "bounds", ())))
-        for row, (key, title, scale, tip) in enumerate((
+        existing_bounds = dict(zip(existing_names, req_bounds))
+        for row_idx, (key, title, scale, tip) in enumerate((
                 ("power_kw", "Search thermal input (kW)", 1,
                  "Search thermal input between two bounds instead of holding it fixed."),
                 ("split_rich", "Search stage-1 fuel split (%)", 100,
@@ -704,16 +711,8 @@ class ExperimentDialog(QDialog):
             toggle.setChecked(enabled)
             toggle.setProperty("density", "compact")
             toggle.setToolTip(tip)
-            grid.addWidget(toggle, row, 0)
-            pair = []
-            for column in (1, 2):
-                entry = QLineEdit()
-                entry.setPlaceholderText("Required")
-                entry.setAccessibleName(f"{title} {'lower' if column == 1 else 'upper'}")
-                if enabled:
-                    entry.setText(f"{existing_bounds[key][column - 1] * scale:g}")
-                grid.addWidget(entry, row, column)
-                pair.append(entry)
+            grid.addWidget(toggle, row_idx, 0)
+            pair = _bound_pair(row_idx, title, existing_bounds[key] if enabled else None, scale)
             self.optional[key] = (toggle, pair, scale)
         area_title = "Stage 1 inlet area (mm²)"
         self.area_label = QLabel(area_title)
@@ -795,17 +794,19 @@ class ExperimentDialog(QDialog):
             setattr(self, attribute, default)
 
     def accept(self):
+        def whole(key, name):
+            value = finite(self.entries[key].text(), name)
+            if not value.is_integer():
+                raise ValueError(f"{name} must be a whole number.")
+            return int(value)
+
         try:
             if not self.approved.isChecked():
                 raise ValueError("Check the search region and reporting basis before continuing.")
             bounds = [[finite(entry.text(), "Bound") for entry in pair] for pair in self.bounds]
             bounds[0] = [value / 100 for value in bounds[0]]
-            initial = finite(self.entries["initial"].text(), "Initial points")
-            if not initial.is_integer():
-                raise ValueError("Initial points must be a whole number.")
-            pool = finite(self.entries["pool"].text(), "Candidate pool size")
-            if not pool.is_integer():
-                raise ValueError("Candidate pool size must be a whole number.")
+            initial = whole("initial", "Initial points")
+            pool = whole("pool", "Candidate pool size")
             selected = {name: toggle.isChecked()
                         for name, (toggle, _pair, _scale) in self.optional.items()}
             searched = {}
@@ -823,19 +824,12 @@ class ExperimentDialog(QDialog):
             self.config = SearchConfig(
                 power_kw=power, bounds=bounds, split_rich=split,
                 reference_o2=self.entries["reference"].text(),
-                initial_points=int(initial), window_seconds=self.entries["window"].text(),
+                initial_points=initial, window_seconds=self.entries["window"].text(),
                 optimise_power=selected["power_kw"], optimise_split=selected["split_rich"],
-                candidate_pool_size=int(pool),
+                candidate_pool_size=pool,
                 throughput="bulk_velocity" if selected["bulk_velocity"] else "power",
                 inlet_area_mm2=(finite(self.entries["inlet_area"].text(), "Stage 1 inlet area")
                                 if selected["bulk_velocity"] else self._stored_area))
-
-            def whole(key, name):
-                value = finite(self.entries[key].text(), name)
-                if not value.is_integer():
-                    raise ValueError(f"{name} must be a whole number.")
-                return int(value)
-
             planned = (whole("planned", "Planned completed tests")
                        if self.entries["planned"].text().strip() else None)
             min_tests = whole("min_tests", "Minimum completed tests before convergence")
@@ -1210,26 +1204,15 @@ class OptimiserPane(QWidget):
 
         layout.addWidget(divider())
         self._section("Pressure record", layout)
-        self.pressure_label = note("No pressure summary attached.")
-        self.pressure_label.setObjectName("")
-        self.pressure_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout.addWidget(self.pressure_label)
-        self.photo_label = note("")
-        self.photo_label.setObjectName("")
-        self.photo_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout.addWidget(self.photo_label)
-        self.labview_ids = note("")
-        self.labview_ids.setObjectName("")
-        self.labview_ids.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout.addWidget(self.labview_ids)
+        self.pressure_label = _plain_note("No pressure summary attached.", selectable=True)
+        self.photo_label = _plain_note("", selectable=True)
+        self.labview_ids = _plain_note("", selectable=True)
         self.labview_ids.hide()
-        self.tdms_source_label = note("TDMS source not configured.")
-        self.tdms_source_label.setObjectName("")
-        self.tdms_source_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout.addWidget(self.tdms_source_label)
-        self.labview_status = note("Arm LabVIEW, then use LabVIEW's existing log/stop controls.")
-        self.labview_status.setObjectName("")
-        layout.addWidget(self.labview_status)
+        self.tdms_source_label = _plain_note("TDMS source not configured.", selectable=True)
+        self.labview_status = _plain_note("Arm LabVIEW, then use LabVIEW's existing log/stop controls.")
+        for widget in (self.pressure_label, self.photo_label, self.labview_ids,
+                       self.tdms_source_label, self.labview_status):
+            layout.addWidget(widget)
         line = QHBoxLayout()
         self.disarm_button = self._button("Disarm", lambda: self.controller.disarm_labview(), line, compact=True)
         self.disarm_button.setToolTip("Disable new LabVIEW start triggers. An active measurement continues; use Discard window to cancel it.")
@@ -1768,8 +1751,7 @@ class OptimiserPane(QWidget):
         row.addWidget(QLabel("Pressure response"))
         row.addWidget(self.map_metric, 1)
         layout.addLayout(row)
-        self.map_slice_label = note("")
-        self.map_slice_label.setObjectName("")
+        self.map_slice_label = _plain_note("")
         layout.addWidget(self.map_slice_label)
         # On a row of its own, so the tab needs no more width than before.
         row = QHBoxLayout()

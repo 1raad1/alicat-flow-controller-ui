@@ -1274,12 +1274,6 @@ class OperationTab(QWidget):
                                size=8, bold=True))
 
         for scope, caption in scopes:
-            geometry = QWidget()
-            geometry.setObjectName('Row')
-            line = QHBoxLayout(geometry)
-            line.setContentsMargins(0, 0, 0, 0)
-            line.setSpacing(theme.PAD_SM)
-            line.addWidget(label(caption, color=theme.TEXT_MUTED, size=8))
             geometry_mode = QComboBox()
             geometry_mode.setObjectName('CombustionGeometryMode')
             geometry_mode.addItem('Diameter', GEOMETRY_DIAMETER)
@@ -1291,10 +1285,7 @@ class OperationTab(QWidget):
             geometry_mode.currentIndexChanged.connect(
                 lambda _index, scope=scope, combo=geometry_mode:
                 self._on_combustion_geometry(scope, combo.currentData()))
-            self._combustion_geometry_combos.setdefault(
-                scope, []).append(geometry_mode)
-            line.addWidget(geometry_mode)
-            line.addStretch(1)
+            self._combustion_geometry_combos.setdefault(scope, []).append(geometry_mode)
             entry = QLineEdit()
             entry.setObjectName('CombustionGeometryInput')
             entry.setProperty('scope', scope)
@@ -1308,21 +1299,12 @@ class OperationTab(QWidget):
                 lambda scope=scope, entry=entry:
                 self._on_combustion_geometry_value(scope, entry.text()))
             self._combustion_geometry_entries.setdefault(scope, []).append(entry)
-            line.addWidget(entry)
             units = label('mm', color=theme.TEXT_MUTED, size=8)
             units.setFixedWidth(theme.scale(30))
             self._combustion_geometry_units.setdefault(scope, []).append(units)
-            line.addWidget(units)
-            layout.addWidget(geometry)
+            layout.addWidget(row(label(caption, color=theme.TEXT_MUTED, size=8),
+                                 geometry_mode, None, entry, units))
             if scope == SCOPE_STAGE2:
-                count_row = QWidget()
-                count_row.setObjectName('Row')
-                count_line = QHBoxLayout(count_row)
-                count_line.setContentsMargins(0, 0, 0, 0)
-                count_line.setSpacing(theme.PAD_SM)
-                count_line.addWidget(label('Number of Stage 2 inlets',
-                                           color=theme.TEXT_MUTED, size=8))
-                count_line.addStretch(1)
                 count = QSpinBox()
                 count.setObjectName('CombustionInletCountInput')
                 count.setRange(1, MAX_INLET_COUNT)
@@ -1336,28 +1318,21 @@ class OperationTab(QWidget):
                     lambda value, scope=scope:
                     self.session.set_combustion_inlets(scope, value))
                 self._combustion_inlet_spins.setdefault(scope, []).append(count)
-                count_line.addWidget(count)
-                layout.addWidget(count_row)
-            area = label('AREA  — mm²', color=theme.TEXT_MUTED, size=7,
-                         monospace=True)
+                layout.addWidget(row(
+                    label('Number of Stage 2 inlets', color=theme.TEXT_MUTED, size=8),
+                    None, count))
+            area = label('AREA  — mm²', color=theme.TEXT_MUTED, size=7, monospace=True)
             area.setAlignment(Qt.AlignmentFlag.AlignRight)
             self._combustion_area_labels.setdefault(scope, []).append(area)
             layout.addWidget(area)
 
         layout.addWidget(divider())
-        estimate = QWidget()
-        estimate.setObjectName('Row')
-        estimate_line = QHBoxLayout(estimate)
-        estimate_line.setContentsMargins(0, 0, 0, 0)
-        estimate_line.setSpacing(theme.PAD_SM)
         live = QCheckBox('Compute live')
         live.setToolTip(
             'Uncheck to stop recomputing and redrawing this card.\n'
             'Acquisition, logging, ramps and the sequence are unaffected.')
         live.toggled.connect(self._on_combustion_live)
         self._combustion_live_boxes.append(live)
-        estimate_line.addWidget(live)
-        estimate_line.addStretch(1)
 
         combo = QComboBox()
         for caption, passes in COMBUSTION_RATES:
@@ -1368,8 +1343,7 @@ class OperationTab(QWidget):
             lambda _index, combo=combo:
             self.session.set_combustion_interval(combo.currentData()))
         self._combustion_rate_combos.append(combo)
-        estimate_line.addWidget(combo)
-        layout.addWidget(estimate)
+        layout.addWidget(row(live, None, combo))
 
         action = QWidgetAction(menu)
         action.setDefaultWidget(panel)

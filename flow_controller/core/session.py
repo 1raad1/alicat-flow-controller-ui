@@ -1757,6 +1757,21 @@ class FlowSession(QObject):
         total_area = float(area) * self.combustion_inlets(scope)
         return math.sqrt(4.0 * total_area / math.pi)
 
+    def _set_combustion_dimension(self, scope, value, fields, cleaner, name, unit):
+        field = fields.get(scope)
+        if field is None:
+            return None
+        cleaned = cleaner(value)
+        if self.combustion_prefs.get(field) == cleaned:
+            return cleaned
+        self.combustion_prefs[field] = cleaned
+        self._log(
+            f"Combustion: {scope} inlet {name} cleared (bulk velocity not shown)"
+            if cleaned is None else
+            f"Combustion: {scope} inlet {name} → {cleaned:.2f} {unit}")
+        self._save_combustion_prefs()
+        return cleaned
+
     def set_combustion_diameter(self, scope, millimetres):
         """Declare -- or with ``None``/0 withdraw -- one inlet bore, in mm.
 
@@ -1764,39 +1779,15 @@ class FlowSession(QObject):
         input to an on-screen estimate only, so it is safe to correct mid-run.
         Withdrawing it blanks the velocity rather than falling back to a guess.
         """
-        field = combustion_prefs.DIAMETER_FIELDS.get(scope)
-        if field is None:
-            return None
-        cleaned = combustion_prefs.clean_diameter(millimetres)
-        if self.combustion_prefs.get(field) == cleaned:
-            return cleaned
-        self.combustion_prefs[field] = cleaned
-        if cleaned is None:
-            self._log(f"Combustion: {scope} inlet diameter cleared "
-                      f"(bulk velocity not shown)")
-        else:
-            self._log(f"Combustion: {scope} inlet diameter → "
-                      f"{cleaned:.2f} mm")
-        self._save_combustion_prefs()
-        return cleaned
+        return self._set_combustion_dimension(
+            scope, millimetres, combustion_prefs.DIAMETER_FIELDS,
+            combustion_prefs.clean_diameter, 'diameter', 'mm')
 
     def set_combustion_area(self, scope, square_millimetres):
         """Declare one inlet's cross-sectional area in square millimetres."""
-        field = combustion_prefs.AREA_FIELDS.get(scope)
-        if field is None:
-            return None
-        cleaned = combustion_prefs.clean_area(square_millimetres)
-        if self.combustion_prefs.get(field) == cleaned:
-            return cleaned
-        self.combustion_prefs[field] = cleaned
-        if cleaned is None:
-            self._log(f'Combustion: {scope} inlet area cleared '
-                      '(bulk velocity not shown)')
-        else:
-            self._log(f'Combustion: {scope} inlet area → '
-                      f'{cleaned:.2f} mm²')
-        self._save_combustion_prefs()
-        return cleaned
+        return self._set_combustion_dimension(
+            scope, square_millimetres, combustion_prefs.AREA_FIELDS,
+            combustion_prefs.clean_area, 'area', 'mm²')
 
     def set_combustion_geometry(self, scope, mode):
         """Choose the inlet input representation without changing its area."""

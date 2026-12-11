@@ -27,9 +27,9 @@ was, so losing this file costs presentation and pacing, not control.
 
 from __future__ import annotations
 
-import json
-import os
-from pathlib import Path
+from .prefs_io import (
+    clean_positive_float, load_json_pref, pref_path, save_json_pref,
+)
 
 ENV_VAR = 'FLOW_CONTROLLER_UNIT_PREFS'
 FILENAME = 'unit_prefs.json'
@@ -63,10 +63,7 @@ FALSES = frozenset({'0', 'false', 'no', 'off'})
 
 def path():
     """Where the file lives; ``FLOW_CONTROLLER_UNIT_PREFS`` overrides it."""
-    override = os.environ.get(ENV_VAR)
-    if override:
-        return Path(override)
-    return Path(__file__).resolve().parents[2] / FILENAME
+    return pref_path(ENV_VAR, FILENAME)
 
 
 def clean(value, ceiling=MAX_FULL_SCALE):
@@ -77,13 +74,7 @@ def clean(value, ceiling=MAX_FULL_SCALE):
     all, and a ramp rate of nothing would never arrive -- in both cases the
     absent declaration is the safe reading of the number.
     """
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    if not number > 0.0 or number != number or number == float('inf'):
-        return None
-    return min(number, float(ceiling))
+    return clean_positive_float(value, ceiling)
 
 
 def clean_flag(value):
@@ -138,37 +129,21 @@ def clean_record(raw):
 
 def load(store_path=None):
     """``{unit: {field: value}}`` for whatever the file holds that makes sense."""
-    target = Path(store_path) if store_path else path()
-    try:
-        with target.open('r', encoding='utf-8') as handle:
-            raw = json.load(handle)
-    except (OSError, ValueError):
-        return {}
+    raw = load_json_pref(store_path, path)
     if not isinstance(raw, dict):
         return {}
-    prefs = {}
-    for unit, value in raw.items():
-        record = clean_record(value)
-        if record:
-            prefs[str(unit)] = record
-    return prefs
+    return {str(unit): record for unit, value in raw.items()
+            if (record := clean_record(value))}
 
 
 def save(prefs, store_path=None):
     """Write the map back out.  Returns an error string, or ``None``."""
-    target = Path(store_path) if store_path else path()
-    payload = {}
-    for unit, record in prefs.items():
-        cleaned = clean_record(record)
-        if cleaned:
-            payload[str(unit)] = {
-                field: (value if field in FLAGS else round(value, 4))
-                for field, value in cleaned.items()}
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with target.open('w', encoding='utf-8') as handle:
-            json.dump(payload, handle, indent=2, sort_keys=True)
-            handle.write('\n')
-    except OSError as exc:
-        return f'{target}: {exc}'
-    return None
+    payload = {
+        str(unit): {
+            field: (value if field in FLAGS else round(value, 4))
+            for field, value in cleaned.items()
+        }
+        for unit, record in prefs.items()
+        if (cleaned := clean_record(record))
+    }
+    return save_json_pref(payload, store_path, path)

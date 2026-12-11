@@ -773,173 +773,107 @@ class Experiment:
         trial["condition_log"] = build_condition_log(trial, data, self.config)
         self._commit(data)
 
+    def _csv_row(self, t, velocity_mode):
+        t = t or {}
+        result, window = t.get("result") or {}, t.get("window") or {}
+        mexa, condition = window.get("mexa") or {}, t.get("condition_log") or {}
+        origin, pressure, photo = t.get("imported_from") or {}, t.get("pressure") or {}, t.get("photo") or {}
+        channels = {item.get("id"): item for item in pressure.get("transducers", []) if isinstance(item, dict)}
+        p1, p2 = channels.get("pressure_1", {}), channels.get("pressure_2", {})
+        p1m, p2m = p1.get("metrics", {}), p2.get("metrics", {})
+        observed = window.get("observed_point", [None] * 3)
+        request = self.config.request(t["point"]) if "point" in t else None
+        return {
+            "test": t.get("number"), "status": t.get("status"),
+            "h2_fraction": getattr(request, "h2_fraction", None),
+            "phi_stage1": getattr(request, "phi_stage1", None),
+            "phi_overall": getattr(request, "phi_global", None),
+            "power_kw": getattr(request, "power_kw", None),
+            "split_rich": getattr(request, "split_rich", None),
+            "reference_o2": self.config.reference_o2,
+            "no_ppm_dry": result.get("no_ppm"), "o2_percent_dry": result.get("o2_percent"),
+            "corrected_no_ppm": result.get("corrected_no"), "corrected_no_sem": result.get("corrected_sem"),
+            "observed_h2_fraction": observed[0], "observed_phi_stage1": observed[1],
+            "observed_phi_overall": observed[2], "observed_power_kw": window.get("power_kw"),
+            "observed_split_rich": window.get("split_rich"),
+            "window_start": window.get("start"), "window_end": window.get("end"),
+            "notes": csv_text(result.get("notes", t.get("reason", ""))),
+            "pre_window_delay_s": window.get("pre_window_delay_s", 0),
+            "response_run_id": window.get("response_run_id"),
+            "total_observation_s": window.get("total_observation_s", window.get("duration_s")),
+            "measurement_source": result.get("source", "manual"),
+            **{col: mexa.get(k) for col, k in (
+                ("mexa_source_id", "source_id"), ("mexa_first_seq", "first_seq"),
+                ("mexa_last_seq", "last_seq"), ("mexa_sample_count", "samples"),
+                ("mexa_no_sd", "no_sd"), ("mexa_o2_sd", "o2_sd"), ("mexa_audit_log", "log_path"))},
+            "trial_id": t.get("id"), "trial_created_at": t.get("created_at"),
+            "method": t.get("method"), "repeat_of": t.get("repeat_of"),
+            "result_recorded_at": result.get("recorded_at"),
+            "invalidated_at": t.get("invalidated_at"),
+            "condition_logged_at": condition.get("logged_at"),
+            "suggested_predicted_no_ppm": t.get("predicted_no"),
+            "suggested_latent_sd_ppm": t.get("latent_sd"),
+            "suggested_expected_improvement_ppm": t.get("expected_improvement"),
+            "suggestion_seed": t.get("seed"), "suggestion_algorithm_version": t.get("algorithm_version"),
+            "flow_ceilings_slpm_json": compact_json(t.get("flow_ceilings_slpm")),
+            **{k: t.get(k) for k in (
+                "candidate_pool_requested", "sobol_candidate_count", "candidate_pool_generated",
+                "candidate_count_feasible", "training_trial_count", "training_data_sha256",
+                "fitted_kernel", "signal_variance")},
+            "matern_length_scales_json": compact_json(t.get("matern_length_scales")),
+            **{k: t.get(k) for k in (
+                "white_noise_level", "response_centre_ppm", "response_scale_ppm", "monte_carlo_draws")},
+            "flow_window_duration_s": window.get("duration_s"), "flow_window_samples": window.get("samples"),
+            **{f"{k}_json": compact_json(window.get(k)) for k in (
+                "target_flows", "mean_setpoints", "setpoint_statistics", "mean_flows",
+                "flow_statistics", "assignments")},
+            "flow_audit_log": window.get("flow_audit_log"),
+            "rig_start_json": compact_json(window.get("rig_start")),
+            "rig_end_json": compact_json(window.get("rig_end")),
+            "mexa_channel_statistics_json": compact_json(mexa.get("channel_statistics")),
+            "mexa_cycle_statistics_json": compact_json(mexa.get("cycle_statistics_s")),
+            "mexa_received_start": mexa.get("received_start"), "mexa_received_end": mexa.get("received_end"),
+            **{f"mexa_{k}_json": compact_json(mexa.get(k)) for k in ("states_seen", "alarms_seen", "warnings_seen")},
+            "response_calibration_json": compact_json(condition.get("response_calibration")),
+            "condition_log_json": compact_json(condition),
+            "capture_id": t.get("capture_id"),
+            **{f"pressure_{k}": pressure.get(k) for k in (
+                "rms_pa", "dominant_amplitude_pa", "dominant_frequency_hz",
+                "rms_window_sd_pa", "start", "end")},
+            "pressure_1_label": p1.get("label"),
+            "pressure_1_dominant_amplitude_pa": p1m.get("dominant_amplitude_pa"),
+            "pressure_1_dominant_frequency_hz": p1m.get("dominant_frequency_hz"),
+            "pressure_2_label": p2.get("label"),
+            "pressure_2_dominant_amplitude_pa": p2m.get("dominant_amplitude_pa"),
+            "pressure_2_dominant_frequency_hz": p2m.get("dominant_frequency_hz"),
+            "pressure_raw_file": csv_text(pressure.get("raw_file", "")),
+            "pressure_recording_file": csv_text((t.get("pressure_recording") or {}).get("path", "")),
+            "pressure_summary_json": compact_json(pressure or None),
+            "throughput": self.config.throughput, "inlet_area_mm2": self.config.inlet_area_mm2,
+            "bulk_velocity_m_s": (self.config.values(t["point"])["bulk_velocity"] if velocity_mode else None),
+            "observed_bulk_velocity_m_s": (
+                stage1_bulk_velocity(window["mean_flows"], self.config.inlet_area_mm2)
+                if velocity_mode and window.get("mean_flows") else None),
+            "pressure_1_rms_pa": p1m.get("rms_pa"), "pressure_2_rms_pa": p2m.get("rms_pa"),
+            "imported_from_file": origin.get("file"), "imported_from_test": origin.get("trial_number"),
+            "imported_from_experiment_id": origin.get("experiment_id"),
+            "imported_from_trial_id": origin.get("trial_id"),
+            "photo_file": photo.get("path"), "photo_requested_at": photo.get("requested_at"),
+            "photo_saved_at": photo.get("saved_at"),
+        }
+
     def export_csv(self, path, trials=None):
         """One row per test, or per test of ``trials``."""
         if Path(path).resolve() == self.path.resolve():
             raise ValueError("CSV export cannot overwrite the experiment file.")
         trials = self.trials if trials is None else trials
+        velocity_mode = self.config.throughput == "bulk_velocity"
+        rows = [self._csv_row(t, velocity_mode) for t in trials]
+        fields = list(rows[0]) if rows else list(self._csv_row(None, False))
         with Path(path).open("w", newline="", encoding="utf-8-sig") as handle:
-            fields = ["test", "status", "h2_fraction", "phi_stage1", "phi_overall",
-                      "power_kw", "split_rich", "reference_o2", "no_ppm_dry",
-                      "o2_percent_dry", "corrected_no_ppm", "corrected_no_sem",
-                      "observed_h2_fraction", "observed_phi_stage1", "observed_phi_overall",
-                      "observed_power_kw", "observed_split_rich",
-                      "window_start", "window_end", "notes",
-                      "pre_window_delay_s", "response_run_id", "total_observation_s",
-                      "measurement_source", "mexa_source_id", "mexa_first_seq", "mexa_last_seq",
-                      "mexa_sample_count", "mexa_no_sd", "mexa_o2_sd", "mexa_audit_log",
-                      "trial_id", "trial_created_at", "method", "repeat_of",
-                      "result_recorded_at", "invalidated_at", "condition_logged_at",
-                      "suggested_predicted_no_ppm", "suggested_latent_sd_ppm",
-                      "suggested_expected_improvement_ppm", "suggestion_seed",
-                      "suggestion_algorithm_version", "flow_ceilings_slpm_json",
-                      "candidate_pool_requested", "sobol_candidate_count", "candidate_pool_generated",
-                      "candidate_count_feasible", "training_trial_count",
-                      "training_data_sha256", "fitted_kernel", "signal_variance",
-                      "matern_length_scales_json", "white_noise_level",
-                      "response_centre_ppm", "response_scale_ppm", "monte_carlo_draws",
-                      "flow_window_duration_s", "flow_window_samples",
-                      "target_flows_json", "mean_setpoints_json", "setpoint_statistics_json",
-                      "mean_flows_json", "flow_statistics_json",
-                      "assignments_json", "flow_audit_log", "rig_start_json", "rig_end_json",
-                      "mexa_channel_statistics_json", "mexa_cycle_statistics_json",
-                      "mexa_received_start", "mexa_received_end", "mexa_states_seen_json",
-                      "mexa_alarms_seen_json", "mexa_warnings_seen_json",
-                      "response_calibration_json", "condition_log_json",
-                      "capture_id", "pressure_rms_pa",
-                      "pressure_dominant_amplitude_pa", "pressure_dominant_frequency_hz",
-                      "pressure_rms_window_sd_pa", "pressure_start", "pressure_end",
-                      "pressure_1_label", "pressure_1_dominant_amplitude_pa", "pressure_1_dominant_frequency_hz",
-                      "pressure_2_label", "pressure_2_dominant_amplitude_pa", "pressure_2_dominant_frequency_hz",
-                      "pressure_raw_file", "pressure_recording_file", "pressure_summary_json",
-                      "throughput", "inlet_area_mm2", "bulk_velocity_m_s",
-                      "observed_bulk_velocity_m_s",
-                      "pressure_1_rms_pa", "pressure_2_rms_pa",
-                      "imported_from_file", "imported_from_test",
-                      "imported_from_experiment_id", "imported_from_trial_id",
-                      "photo_file", "photo_requested_at", "photo_saved_at"]
-            velocity_mode = self.config.throughput == "bulk_velocity"
             writer = csv.DictWriter(handle, fieldnames=fields)
             writer.writeheader()
-            for t in trials:
-                result, window = t.get("result") or {}, t.get("window") or {}
-                mexa = window.get("mexa") or {}
-                condition = t.get("condition_log") or {}
-                origin = t.get("imported_from") or {}
-                pressure = t.get("pressure") or {}
-                photo = t.get("photo") or {}
-                pressure_channels = {item.get("id"): item for item in pressure.get("transducers", [])
-                                     if isinstance(item, dict)}
-                pressure_1 = pressure_channels.get("pressure_1", {})
-                pressure_2 = pressure_channels.get("pressure_2", {})
-                pressure_1_metrics = pressure_1.get("metrics", {})
-                pressure_2_metrics = pressure_2.get("metrics", {})
-                observed = window.get("observed_point", [None] * 3)
-                request = self.config.request(t["point"])
-                note = csv_text(result.get("notes", t.get("reason", "")))
-                writer.writerow({
-                    "test": t["number"], "status": t["status"],
-                    "h2_fraction": request.h2_fraction,
-                    "phi_stage1": request.phi_stage1,
-                    "phi_overall": request.phi_global,
-                    "power_kw": request.power_kw, "split_rich": request.split_rich,
-                    "reference_o2": self.config.reference_o2,
-                    "no_ppm_dry": result.get("no_ppm"),
-                    "o2_percent_dry": result.get("o2_percent"),
-                    "corrected_no_ppm": result.get("corrected_no"),
-                    "corrected_no_sem": result.get("corrected_sem"),
-                    "observed_h2_fraction": observed[0],
-                    "observed_phi_stage1": observed[1],
-                    "observed_phi_overall": observed[2],
-                    "observed_power_kw": window.get("power_kw"),
-                    "observed_split_rich": window.get("split_rich"),
-                    "window_start": window.get("start"), "window_end": window.get("end"),
-                    "pre_window_delay_s": window.get("pre_window_delay_s", 0),
-                    "response_run_id": window.get("response_run_id"),
-                    "total_observation_s": window.get("total_observation_s", window.get("duration_s")),
-                    "notes": note, "measurement_source": result.get("source", "manual"),
-                    "mexa_source_id": mexa.get("source_id"),
-                    "mexa_first_seq": mexa.get("first_seq"), "mexa_last_seq": mexa.get("last_seq"),
-                    "mexa_sample_count": mexa.get("samples"), "mexa_no_sd": mexa.get("no_sd"),
-                    "mexa_o2_sd": mexa.get("o2_sd"), "mexa_audit_log": mexa.get("log_path"),
-                    "trial_id": t.get("id"), "trial_created_at": t.get("created_at"),
-                    "method": t.get("method"), "repeat_of": t.get("repeat_of"),
-                    "result_recorded_at": result.get("recorded_at"),
-                    "invalidated_at": t.get("invalidated_at"),
-                    "condition_logged_at": condition.get("logged_at"),
-                    "suggested_predicted_no_ppm": t.get("predicted_no"),
-                    "suggested_latent_sd_ppm": t.get("latent_sd"),
-                    "suggested_expected_improvement_ppm": t.get("expected_improvement"),
-                    "suggestion_seed": t.get("seed"),
-                    "suggestion_algorithm_version": t.get("algorithm_version"),
-                    "flow_ceilings_slpm_json": compact_json(t.get("flow_ceilings_slpm")),
-                    "candidate_pool_requested": t.get("candidate_pool_requested"),
-                    "sobol_candidate_count": t.get("sobol_candidate_count"),
-                    "candidate_pool_generated": t.get("candidate_pool_generated"),
-                    "candidate_count_feasible": t.get("candidate_count_feasible"),
-                    "training_trial_count": t.get("training_trial_count"),
-                    "training_data_sha256": t.get("training_data_sha256"),
-                    "fitted_kernel": t.get("fitted_kernel"),
-                    "signal_variance": t.get("signal_variance"),
-                    "matern_length_scales_json": compact_json(t.get("matern_length_scales")),
-                    "white_noise_level": t.get("white_noise_level"),
-                    "response_centre_ppm": t.get("response_centre_ppm"),
-                    "response_scale_ppm": t.get("response_scale_ppm"),
-                    "monte_carlo_draws": t.get("monte_carlo_draws"),
-                    "flow_window_duration_s": window.get("duration_s"),
-                    "flow_window_samples": window.get("samples"),
-                    "target_flows_json": compact_json(window.get("target_flows")),
-                    "mean_setpoints_json": compact_json(window.get("mean_setpoints")),
-                    "setpoint_statistics_json": compact_json(window.get("setpoint_statistics")),
-                    "mean_flows_json": compact_json(window.get("mean_flows")),
-                    "flow_statistics_json": compact_json(window.get("flow_statistics")),
-                    "assignments_json": compact_json(window.get("assignments")),
-                    "flow_audit_log": window.get("flow_audit_log"),
-                    "rig_start_json": compact_json(window.get("rig_start")),
-                    "rig_end_json": compact_json(window.get("rig_end")),
-                    "mexa_channel_statistics_json": compact_json(mexa.get("channel_statistics")),
-                    "mexa_cycle_statistics_json": compact_json(mexa.get("cycle_statistics_s")),
-                    "mexa_received_start": mexa.get("received_start"),
-                    "mexa_received_end": mexa.get("received_end"),
-                    "mexa_states_seen_json": compact_json(mexa.get("states_seen")),
-                    "mexa_alarms_seen_json": compact_json(mexa.get("alarms_seen")),
-                    "mexa_warnings_seen_json": compact_json(mexa.get("warnings_seen")),
-                    "response_calibration_json": compact_json(
-                        condition.get("response_calibration")),
-                    "condition_log_json": compact_json(condition),
-                    "capture_id": t.get("capture_id"),
-                    "pressure_rms_pa": pressure.get("rms_pa"),
-                    "pressure_dominant_amplitude_pa": pressure.get("dominant_amplitude_pa"),
-                    "pressure_dominant_frequency_hz": pressure.get("dominant_frequency_hz"),
-                    "pressure_rms_window_sd_pa": pressure.get("rms_window_sd_pa"),
-                    "pressure_start": pressure.get("start"),
-                    "pressure_end": pressure.get("end"),
-                    "pressure_1_label": pressure_1.get("label"),
-                    "pressure_1_dominant_amplitude_pa": pressure_1_metrics.get("dominant_amplitude_pa"),
-                    "pressure_1_dominant_frequency_hz": pressure_1_metrics.get("dominant_frequency_hz"),
-                    "pressure_2_label": pressure_2.get("label"),
-                    "pressure_2_dominant_amplitude_pa": pressure_2_metrics.get("dominant_amplitude_pa"),
-                    "pressure_2_dominant_frequency_hz": pressure_2_metrics.get("dominant_frequency_hz"),
-                    "pressure_raw_file": csv_text(pressure.get("raw_file", "")),
-                    "pressure_recording_file": csv_text((t.get("pressure_recording") or {}).get("path", "")),
-                    "pressure_summary_json": compact_json(pressure or None),
-                    "throughput": self.config.throughput,
-                    "inlet_area_mm2": self.config.inlet_area_mm2,
-                    "bulk_velocity_m_s": (
-                        self.config.values(t["point"])["bulk_velocity"] if velocity_mode else None),
-                    "observed_bulk_velocity_m_s": (
-                        stage1_bulk_velocity(window["mean_flows"], self.config.inlet_area_mm2)
-                        if velocity_mode and window.get("mean_flows") else None),
-                    "pressure_1_rms_pa": pressure_1_metrics.get("rms_pa"),
-                    "pressure_2_rms_pa": pressure_2_metrics.get("rms_pa"),
-                    "imported_from_file": origin.get("file"),
-                    "imported_from_test": origin.get("trial_number"),
-                    "imported_from_experiment_id": origin.get("experiment_id"),
-                    "imported_from_trial_id": origin.get("trial_id"),
-                    "photo_file": photo.get("path"),
-                    "photo_requested_at": photo.get("requested_at"),
-                    "photo_saved_at": photo.get("saved_at"),
-                })
+            writer.writerows(rows)
 
 
 def csv_text(value):
