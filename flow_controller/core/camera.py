@@ -219,289 +219,316 @@ class DirectCamera(QObject):
             self._timer.stop()
 
 
-def _camera_worker(control, factory):
-    engine = None
-    live = False
-    last_output = None
-    workflow = None
-    capture_waiting = False
-    next_frame = last_good = last_error = 0.0
-    initialised_com = False
+class _CameraWorker:
+    """State machine owning the camera engine on its dedicated COM thread."""
 
-    def snapshot():
-        state = engine.snapshot() if engine is not None else empty_state()
-        state['workflow'] = workflow['kind'] if workflow else ''
-        control.emit('state', state)
+    def __init__(self, control, factory):
+        self.control = control
+        self.factory = factory
+        self.engine = None
+        self.live = False
+        self.last_output = None
+        self.workflow = None
+        self.capture_waiting = False
+        self.next_frame = 0.0
+        self.last_good = 0.0
+        self.last_error = 0.0
+
+    def _snapshot(self):
+        state = self.engine.snapshot() if self.engine is not None else empty_state()
+        state['workflow'] = self.workflow['kind'] if self.workflow else ''
+        self.control.emit('state', state)
         return state
 
-    def end_workflow():
-        nonlocal workflow
-        old, workflow = workflow, None
-        if old and old.get('restore') is not None and engine is not None:
+    def _sync_output(self):
+        if self.last_output != self.control.output:
+            self.engine.execute('set_output', {'path': self.control.output})
+            self.last_output = self.control.output
+
+    def _end_workflow(self):
+        old, self.workflow = self.workflow, None
+        if old and old.get('restore') is not None and self.engine is not None:
             try:
-                engine.execute('set_property', {'name': old['property'], 'value': old['restore']})
+                self.engine.execute('set_property', {'name': old['property'], 'value': old['restore']})
             except Exception as exc:
-                control.emit('error', f'Could not restore bracket setting: {exc}')
-        control.cancel_workflow.clear()
-        snapshot()
+                self.control.emit('error', f'Could not restore bracket setting: {exc}')
+        self.control.cancel_workflow.clear()
+        self._snapshot()
 
-    def stop_live():
-        nonlocal live
-        if live and engine is not None:
-            try:
-                engine.execute('live_stop', {})
-            finally:
-                live = False
-                control.clear_frame()
-                control.emit('preview', (control.generation, False))
-                control.emit('status', 'Live view stopped')
-            return
-        live = False
-        control.clear_frame()
-        control.emit('preview', (control.generation, False))
-        control.emit('status', 'Live view stopped')
+    def _stop_live(self):
+        try:
+            if self.live and self.engine is not None:
+                self.engine.execute('live_stop', {})
+        finally:
+            self.live = False
+            self.control.clear_frame()
+            self.control.emit('preview', (self.control.generation, False))
+            self.control.emit('status', 'Live view stopped')
 
-    def trigger_capture(name, params):
-        nonlocal live, capture_waiting
+    def _trigger_capture(self, name, params):
         # Canon has a dedicated live-view shutter path. Suspend frame reads,
         # but leave that mode active when the selected image format supports it.
-        if live:
-            keep_live = (engine.capture_preserves_live_view()
-                         if hasattr(engine, 'capture_preserves_live_view')
-                         else engine.snapshot().get('capture_preserves_live_view', False))
+        if self.live:
+            keep_live = (self.engine.capture_preserves_live_view()
+                         if hasattr(self.engine, 'capture_preserves_live_view')
+                         else self.engine.snapshot().get('capture_preserves_live_view', False))
         else:
             keep_live = False
         params = dict(params)
         if keep_live:
             params['live_view_capture'] = True
-        if live and not keep_live:
-            engine.execute('live_stop', {})
-            live = False
-            control.emit('preview', (control.generation, False))
-        capture_waiting = True
-        control.emit('status', 'Capturing photo…')
+        elif self.live:
+            self.engine.execute('live_stop', {})
+            self.live = False
+            self.control.emit('preview', (self.control.generation, False))
+        self.capture_waiting = True
+        self.control.emit('status', 'Capturing photo…')
         try:
-            return engine.execute(name, params)
+            return self.engine.execute(name, params)
         except Exception:
-            capture_waiting = False
-            control.desired_preview = False
+            self.capture_waiting = False
+            self.control.desired_preview = False
             raise
 
-    try:
-        if os.name == 'nt':
-            result = ctypes.windll.ole32.CoInitializeEx(None, 2)
-            if result not in (0, 1):
-                raise RuntimeError(f'Could not initialise the USB camera thread (COM {result}).')
-            initialised_com = True
-        while not control.stop.is_set():
-            if control.cancel_workflow.is_set():
-                end_workflow()
-                control.emit('status', 'Capture sequence stopped')
-            try:
-                name, params = control.commands.get_nowait()
-            except queue.Empty:
-                name = None
-            if name is not None:
-                result = None
-                succeeded = False
-                try:
-                    if name == 'connect':
-                        if engine is None:
-                            engine = factory()
-                            engine.open()
-                            last_output = None
-                        else:
-                            engine.scan()
-                        result = snapshot()
-                        control.emit('status', f"{len(result['cameras'])} USB camera(s) found")
-                    elif name == 'disconnect':
-                        end_workflow()
-                        stop_live()
-                        engine.close()
-                        engine = None
-                        capture_waiting = False
-                        result = snapshot()
-                        control.emit('status', 'USB camera disconnected')
-                    elif engine is None:
-                        raise RuntimeError('Discover a USB camera first.')
-                    elif name == 'select':
-                        stop_live()
-                        engine.select(params['id'])
-                        result = snapshot()
-                    elif name == 'refresh':
-                        result = snapshot()
-                    elif name in ('timelapse_start', 'bracket_start'):
-                        state = engine.snapshot()
-                        if not state.get('selected'):
-                            raise ValueError('Select a camera before starting a capture sequence.')
-                        workflow = _new_workflow(name, params, state)
-                        result = snapshot()
-                    else:
-                        if last_output != control.output:
-                            engine.execute('set_output', {'path': control.output})
-                            last_output = control.output
-                        if name in ('capture', 'capture_no_af'):
-                            result = trigger_capture(name, params)
-                        else:
-                            result = engine.execute(name, params)
-                        if isinstance(result, dict) and isinstance(result.get('snapshot'), dict):
-                            state = dict(result['snapshot'])
-                            state['workflow'] = workflow['kind'] if workflow else ''
-                            control.emit('state', state)
-                        else:
-                            snapshot()
-                    succeeded = True
-                except Exception as exc:
-                    control.emit('error', str(exc))
-                    if name == 'connect' and engine is not None:
-                        try:
-                            engine.close()
-                        except Exception:
-                            pass
-                        engine = None
-                        snapshot()
-                finally:
-                    control.emit('finished' if succeeded else 'failed', (name, result))
-                if engine is None and name in ('connect', 'disconnect'):
-                    break
-            if engine is not None:
-                try:
-                    # Keep camera timers serviced even if the output folder
-                    # remains unavailable and its setup fails on every retry.
-                    engine.pump()
-                    # Physical shutter presses also produce transfer events, so
-                    # apply the destination before draining those events.
-                    if last_output != control.output:
-                        engine.execute('set_output', {'path': control.output})
-                        last_output = control.output
-                    capture_changed = False
-                    for event in engine.poll_events():
-                        if event['type'] == 'captured':
-                            control.emit('captured', event['path'])
-                            control.emit('status', f"Photo saved: {event['path']}")
-                            capture_changed = True
-                            if workflow and workflow.get('waiting'):
-                                workflow['received'] = True
-                        elif event['type'] == 'capture_completed':
-                            capture_changed = True
-                            if workflow and workflow.get('waiting'):
-                                workflow['received'] = True
-                        elif event['type'] == 'keepalive_error':
-                            control.emit('error', event['message'])
-                        elif event['type'] == 'error':
-                            control.emit('error', event['message'])
-                            capture_changed = True
-                            if capture_waiting:
-                                capture_waiting = False
-                                control.desired_preview = False
-                            if workflow:
-                                end_workflow()
-                        elif event['type'] == 'connection':
-                            state = snapshot()
-                            if not state.get('selected'):
-                                capture_waiting = False
-                                control.desired_preview = False
-                                control.generation += 1
-                                live = False
-                                control.clear_frame()
-                                control.emit('preview', (control.generation, False))
-                                if workflow:
-                                    end_workflow()
-                    if capture_changed:
-                        state = snapshot()
-                        if not state.get('busy', False):
-                            if capture_waiting:
-                                last_good = time.monotonic()
-                            capture_waiting = False
-                    if control.desired_preview and not live and not capture_waiting:
-                        generation = control.generation
-                        engine.execute('live_start', {})
-                        live = True
-                        last_good = time.monotonic()
-                        control.emit('preview', (generation, True))
-                        if control.desired_preview and generation == control.generation:
-                            control.emit('status', 'Live view started')
-                    if not control.desired_preview and live:
-                        stop_live()
-                    now = time.monotonic()
-                    if workflow and workflow.get('waiting'):
-                        busy_now = (engine.is_busy() if hasattr(engine, 'is_busy')
-                                    else engine.snapshot().get('busy', False))
-                        if workflow.get('received') and not busy_now:
-                            workflow['waiting'] = False
-                            if workflow['done'] >= workflow['count']:
-                                end_workflow()
-                            else:
-                                workflow['next'] = now + workflow['interval']
-                        elif now - workflow['triggered_at'] > 60:
-                            raise RuntimeError('Capture sequence stopped: camera did not complete the shot within 60 seconds.')
-                    if workflow and not workflow.get('waiting') and now >= workflow['next']:
-                        if last_output != control.output:
-                            engine.execute('set_output', {'path': control.output})
-                            last_output = control.output
-                        if workflow['kind'] == 'bracket':
-                            engine.execute('set_property', {
-                                'name': workflow['property'],
-                                'value': workflow['values'][workflow['done']]})
-                        trigger_capture('capture' if workflow['autofocus'] else 'capture_no_af',
-                                        {'autofocus_before_capture': workflow['autofocus']})
-                        workflow['done'] += 1
-                        workflow['waiting'] = True
-                        workflow['received'] = False
-                        workflow['triggered_at'] = time.monotonic()
-                        control.emit('status', f"Capture sequence: {workflow['done']}/{workflow['count']} shots triggered")
-                    if live and control.desired_preview and not capture_waiting and now >= next_frame:
-                        generation = control.generation
-                        data = engine.frame()
-                        if data:
-                            if len(data) > 12 * 1024 * 1024:
-                                raise ValueError('Camera preview exceeded the 12 MB frame limit.')
-                            image = QImage.fromData(data)
-                            if image.isNull():
-                                raise ValueError('Camera returned an invalid preview image.')
-                            with control.image_lock:
-                                control.image = (generation, image)
-                            last_good = time.monotonic()
-                        elif now - last_good > 3:
-                            control.clear_frame()
-                            control.emit('clear', None)
-                            if now - last_error > 3:
-                                last_error = now
-                                control.emit('status', 'No live frame received for 3 seconds')
-                        next_frame = time.monotonic() + 1.0 / control.fps
-                except Exception as exc:
-                    if workflow:
-                        end_workflow()
-                    control.clear_frame()
-                    control.emit('clear', None)
-                    now = time.monotonic()
-                    if now - last_error > 2:
-                        last_error = now
-                        control.emit('error', str(exc))
-                    if control.desired_preview and not live:
-                        control.desired_preview = False
-                    next_frame = now + 1
-            if engine is None:
-                wait_s = 0.2
-            elif live or capture_waiting or workflow or not control.commands.empty():
-                wait_s = 0.02
+    def _handle_command(self, name, params):
+        c = self.control
+        result = None
+        succeeded = False
+        try:
+            if name == 'connect':
+                if self.engine is None:
+                    self.engine = self.factory()
+                    self.engine.open()
+                    self.last_output = None
+                else:
+                    self.engine.scan()
+                result = self._snapshot()
+                c.emit('status', f"{len(result['cameras'])} USB camera(s) found")
+            elif name == 'disconnect':
+                self._end_workflow()
+                self._stop_live()
+                self.engine.close()
+                self.engine = None
+                self.capture_waiting = False
+                result = self._snapshot()
+                c.emit('status', 'USB camera disconnected')
+            elif self.engine is None:
+                raise RuntimeError('Discover a USB camera first.')
+            elif name == 'select':
+                self._stop_live()
+                self.engine.select(params['id'])
+                result = self._snapshot()
+            elif name == 'refresh':
+                result = self._snapshot()
+            elif name in ('timelapse_start', 'bracket_start'):
+                state = self.engine.snapshot()
+                if not state.get('selected'):
+                    raise ValueError('Select a camera before starting a capture sequence.')
+                self.workflow = _new_workflow(name, params, state)
+                result = self._snapshot()
             else:
-                wait_s = 0.1
-            control.wake.wait(wait_s)
-            control.wake.clear()
-    except Exception as exc:
-        control.emit('error', str(exc))
-        control.emit('failed', ('connect', None))
-    finally:
-        if engine is not None:
-            for cleanup in (end_workflow, stop_live, engine.close):
+                self._sync_output()
+                result = (self._trigger_capture(name, params)
+                          if name in ('capture', 'capture_no_af')
+                          else self.engine.execute(name, params))
+                if isinstance(result, dict) and isinstance(result.get('snapshot'), dict):
+                    state = dict(result['snapshot'])
+                    state['workflow'] = self.workflow['kind'] if self.workflow else ''
+                    c.emit('state', state)
+                else:
+                    self._snapshot()
+            succeeded = True
+        except Exception as exc:
+            c.emit('error', str(exc))
+            if name == 'connect' and self.engine is not None:
                 try:
-                    cleanup()
-                except Exception as exc:
-                    control.emit('error', f'Camera cleanup failed: {exc}')
-        control.emit('state', empty_state())
-        if initialised_com:
-            ctypes.windll.ole32.CoUninitialize()
+                    self.engine.close()
+                except Exception:
+                    pass
+                self.engine = None
+                self._snapshot()
+        finally:
+            c.emit('finished' if succeeded else 'failed', (name, result))
+        return self.engine is None and name in ('connect', 'disconnect')
+
+    def _poll_events(self):
+        c = self.control
+        capture_changed = False
+        for event in self.engine.poll_events():
+            etype = event['type']
+            if etype == 'captured':
+                c.emit('captured', event['path'])
+                c.emit('status', f"Photo saved: {event['path']}")
+                capture_changed = True
+                if self.workflow and self.workflow.get('waiting'):
+                    self.workflow['received'] = True
+            elif etype == 'capture_completed':
+                capture_changed = True
+                if self.workflow and self.workflow.get('waiting'):
+                    self.workflow['received'] = True
+            elif etype == 'keepalive_error':
+                c.emit('error', event['message'])
+            elif etype == 'error':
+                c.emit('error', event['message'])
+                capture_changed = True
+                if self.capture_waiting:
+                    self.capture_waiting = False
+                    c.desired_preview = False
+                if self.workflow:
+                    self._end_workflow()
+            elif etype == 'connection':
+                state = self._snapshot()
+                if not state.get('selected'):
+                    self.capture_waiting = False
+                    c.desired_preview = False
+                    c.generation += 1
+                    self.live = False
+                    c.clear_frame()
+                    c.emit('preview', (c.generation, False))
+                    if self.workflow:
+                        self._end_workflow()
+        if capture_changed:
+            state = self._snapshot()
+            if not state.get('busy', False):
+                if self.capture_waiting:
+                    self.last_good = time.monotonic()
+                self.capture_waiting = False
+
+    def _step_workflow(self, now):
+        wf = self.workflow
+        if not wf:
+            return
+        if wf.get('waiting'):
+            busy_now = (self.engine.is_busy() if hasattr(self.engine, 'is_busy')
+                        else self.engine.snapshot().get('busy', False))
+            if wf.get('received') and not busy_now:
+                wf['waiting'] = False
+                if wf['done'] >= wf['count']:
+                    self._end_workflow()
+                    return
+                wf['next'] = now + wf['interval']
+            elif now - wf['triggered_at'] > 60:
+                raise RuntimeError('Capture sequence stopped: camera did not complete the shot within 60 seconds.')
+        if self.workflow and not self.workflow.get('waiting') and now >= self.workflow['next']:
+            wf = self.workflow
+            self._sync_output()
+            if wf['kind'] == 'bracket':
+                self.engine.execute('set_property', {
+                    'name': wf['property'], 'value': wf['values'][wf['done']]})
+            self._trigger_capture('capture' if wf['autofocus'] else 'capture_no_af',
+                                  {'autofocus_before_capture': wf['autofocus']})
+            wf['done'] += 1
+            wf['waiting'] = True
+            wf['received'] = False
+            wf['triggered_at'] = time.monotonic()
+            self.control.emit('status', f"Capture sequence: {wf['done']}/{wf['count']} shots triggered")
+
+    def _sync_live_view(self):
+        c = self.control
+        if c.desired_preview and not self.live and not self.capture_waiting:
+            generation = c.generation
+            self.engine.execute('live_start', {})
+            self.live = True
+            self.last_good = time.monotonic()
+            c.emit('preview', (generation, True))
+            if c.desired_preview and generation == c.generation:
+                c.emit('status', 'Live view started')
+        if not c.desired_preview and self.live:
+            self._stop_live()
+
+    def _read_preview_frame(self, now):
+        c = self.control
+        if not (self.live and c.desired_preview and not self.capture_waiting and now >= self.next_frame):
+            return
+        generation = c.generation
+        data = self.engine.frame()
+        if data:
+            if len(data) > 12 * 1024 * 1024:
+                raise ValueError('Camera preview exceeded the 12 MB frame limit.')
+            image = QImage.fromData(data)
+            if image.isNull():
+                raise ValueError('Camera returned an invalid preview image.')
+            with c.image_lock:
+                c.image = (generation, image)
+            self.last_good = time.monotonic()
+        elif now - self.last_good > 3:
+            c.clear_frame()
+            c.emit('clear', None)
+            if now - self.last_error > 3:
+                self.last_error = now
+                c.emit('status', 'No live frame received for 3 seconds')
+        self.next_frame = time.monotonic() + 1.0 / c.fps
+
+    def _tick_engine(self):
+        c = self.control
+        try:
+            # Keep camera timers serviced even if the output folder remains
+            # unavailable and its setup fails on every retry.
+            self.engine.pump()
+            # Physical shutter presses also produce transfer events, so apply
+            # the destination before draining those events.
+            self._sync_output()
+            self._poll_events()
+            self._sync_live_view()
+            now = time.monotonic()
+            self._step_workflow(now)
+            self._read_preview_frame(now)
+        except Exception as exc:
+            if self.workflow:
+                self._end_workflow()
+            c.clear_frame()
+            c.emit('clear', None)
+            now = time.monotonic()
+            if now - self.last_error > 2:
+                self.last_error = now
+                c.emit('error', str(exc))
+            if c.desired_preview and not self.live:
+                c.desired_preview = False
+            self.next_frame = now + 1
+
+    def run(self):
+        c = self.control
+        initialised_com = False
+        try:
+            if os.name == 'nt':
+                result = ctypes.windll.ole32.CoInitializeEx(None, 2)
+                if result not in (0, 1):
+                    raise RuntimeError(f'Could not initialise the USB camera thread (COM {result}).')
+                initialised_com = True
+            while not c.stop.is_set():
+                if c.cancel_workflow.is_set():
+                    self._end_workflow()
+                    c.emit('status', 'Capture sequence stopped')
+                try:
+                    name, params = c.commands.get_nowait()
+                except queue.Empty:
+                    name = None
+                if name is not None and self._handle_command(name, params):
+                    break
+                if self.engine is not None:
+                    self._tick_engine()
+                wait_s = (0.2 if self.engine is None else
+                          0.02 if (self.live or self.capture_waiting or self.workflow or not c.commands.empty())
+                          else 0.1)
+                c.wake.wait(wait_s)
+                c.wake.clear()
+        except Exception as exc:
+            c.emit('error', str(exc))
+            c.emit('failed', ('connect', None))
+        finally:
+            if self.engine is not None:
+                for cleanup in (self._end_workflow, self._stop_live, self.engine.close):
+                    try:
+                        cleanup()
+                    except Exception as exc:
+                        c.emit('error', f'Camera cleanup failed: {exc}')
+            c.emit('state', empty_state())
+            if initialised_com:
+                ctypes.windll.ole32.CoUninitialize()
+
+
+def _camera_worker(control, factory):
+    _CameraWorker(control, factory).run()
 
 
 def _new_workflow(name, params, state):

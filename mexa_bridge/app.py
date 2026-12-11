@@ -43,6 +43,7 @@ class BridgeWindow(QWidget):
         self.bridge = None
         self.last_sample = None
         self._copy_timers = {}
+        self._status_style_key = None
         self.signals = BridgeSignals(self)
         self.signals.sample.connect(self._sample)
         self.signals.status.connect(self._status)
@@ -391,35 +392,37 @@ class BridgeWindow(QWidget):
             self.validated.setChecked(False)
         self.validated.setEnabled(not checked)
 
+    _STATUS_PALETTES = {
+        ("idle", True): ("#23272e", "#3d4450", "#e6edf3", "#9da7b3"),
+        ("idle", False): ("#f4f5f7", "#d0d5dd", "#1d2939", "#475467"),
+        ("ok", True): ("#102a20", "#1f8854", "#6ee7b7", "#c6f6d5"),
+        ("ok", False): ("#ecfdf3", "#12b76a", "#027a48", "#344054"),
+        ("bad", True): ("#2d1618", "#c93b37", "#fca5a5", "#f3d0d0"),
+        ("bad", False): ("#fef3f2", "#f04438", "#b42318", "#475467"),
+        ("busy", True): ("#2b2313", "#b87a14", "#fcd34d", "#e5d5b5"),
+        ("busy", False): ("#fffaeb", "#f79009", "#b54708", "#475467"),
+    }
+
     def _apply_status_style(self, text):
         running = bool(self.bridge and self.bridge.running)
         lower = text.lower()
         dark = self.palette().color(self.backgroundRole()).lightness() < 128
         if not running:
-            bg, border, fg, sub = (
-                ("#23272e", "#3d4450", "#e6edf3", "#9da7b3")
-                if dark else ("#f4f5f7", "#d0d5dd", "#1d2939", "#475467")
-            )
-        elif any(word in lower for word in (
-            "streaming new", "client connected",
-        )):
-            bg, border, fg, sub = (
-                ("#102a20", "#1f8854", "#6ee7b7", "#c6f6d5")
-                if dark else ("#ecfdf3", "#12b76a", "#027a48", "#344054")
-            )
-        elif any(word in lower for word in (
+            kind = "idle"
+        elif any(w in lower for w in ("streaming new", "client connected")):
+            kind = "ok"
+        elif any(w in lower for w in (
             "denied", "failed", "stopped", "too many", "cannot reach",
             "already connected", "rejected", "timed out", "interrupted",
         )):
-            bg, border, fg, sub = (
-                ("#2d1618", "#c93b37", "#fca5a5", "#f3d0d0")
-                if dark else ("#fef3f2", "#f04438", "#b42318", "#475467")
-            )
+            kind = "bad"
         else:
-            bg, border, fg, sub = (
-                ("#2b2313", "#b87a14", "#fcd34d", "#e5d5b5")
-                if dark else ("#fffaeb", "#f79009", "#b54708", "#475467")
-            )
+            kind = "busy"
+        key = (kind, dark)
+        if key == self._status_style_key:
+            return
+        self._status_style_key = key
+        bg, border, fg, sub = self._STATUS_PALETTES[key]
         self.status_frame.setStyleSheet(
             f"QFrame {{ background-color: {bg}; border: 1px solid {border}; border-radius: 6px; }}"
         )

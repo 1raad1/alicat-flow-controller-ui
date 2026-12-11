@@ -18,7 +18,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from .records import MAX_AGE, MAX_LINE, epoch, validate_packet
+from .records import MAX_LINE, clock_problem, epoch, validate_packet
 from .transport import signature, validate_key
 
 
@@ -224,6 +224,9 @@ class _RelayClient:
                         detail = str(exc)
                         if "shared key" in detail:
                             wait_min = 3
+                        elif "Stale or future" in detail:
+                            # Reconnecting cannot fix a clock; leave time to read the message.
+                            wait_min = 5
                     elif isinstance(exc, ssl.SSLCertVerificationError):
                         detail = "TLS certificate verification failed; check relay certificate and PC clock. Verification was not bypassed."
                     elif isinstance(exc, ConnectionClosed):
@@ -372,7 +375,9 @@ class RelayReceiver(_RelayClient):
                 raise RelayError("MEXA sequence gap or restart; a new capture window is required")
             if self.last_identity and identity[0] == self.last_identity[0] and identity[1] <= self.last_identity[1]:
                 raise RelayError("Repeated or reordered MEXA sample rejected")
-            if not -1 <= time.time() - epoch(packet["acquired_at"]) <= MAX_AGE:
-                raise RelayError("Stale or future MEXA sample rejected; synchronise both PC clocks")
+            problem = clock_problem(time.time() - epoch(packet["acquired_at"]))
+            if problem:
+                # Only measured numbers go into this text, never anything the peer sent.
+                raise RelayError("Stale or future MEXA sample rejected: " + problem)
             previous = self.last_identity = identity
             self.on_packet(packet)

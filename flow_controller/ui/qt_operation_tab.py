@@ -22,7 +22,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog,
                                QFrame, QGridLayout, QHBoxLayout, QLabel,
                                QLineEdit,
@@ -45,7 +45,8 @@ from ..core.optimiser_controller import OptimiserController
 from .qt_motion_panels import MotionSplitter
 from .qt_sequence_panel import SequencePanel
 from .qt_widgets import (Card, MetricTile, StageHeader, UnitCard,
-                         divider, field_grid, label, mono, row)
+                         divider, field_grid, label, mono, row,
+                         set_text_color, set_variant)
 
 #: Roles the auto-calculation produces a target for, in tile order.
 TARGET_KEYS = ('nh3_rich', 'h2_rich', 'nh3_lean',
@@ -1539,9 +1540,7 @@ class OperationTab(QWidget):
         for view, button in self._cards_view_buttons.items():
             active = view == self._cards_view
             button.setChecked(active)
-            button.setProperty('variant', 'chosen' if active else 'quiet')
-            button.style().unpolish(button)
-            button.style().polish(button)
+            set_variant(button, 'chosen' if active else 'quiet')
 
     def _set_cards_view(self, view):
         """Switch between full-width rows and compact two-column cards."""
@@ -1857,11 +1856,7 @@ class OperationTab(QWidget):
         staged = mode == MODE_STAGED
         for value, button in self._mode_buttons.items():
             button.setChecked(value == mode)
-            button.setProperty('variant', 'chosen' if value == mode else None)
-            # A QSS selector keyed on a property does not re-evaluate on its
-            # own when the property changes.
-            button.style().unpolish(button)
-            button.style().polish(button)
+            set_variant(button, 'chosen' if value == mode else None)
         self._autocalc_card.setVisible(staged)
         self._combustion_card.setVisible(staged)
         self._combustion_std_card.setVisible(not staged)
@@ -1883,21 +1878,14 @@ class OperationTab(QWidget):
     def _on_monitoring(self, monitoring):
         self.monitor_btn.setText('Stop Monitoring' if monitoring
                                  else 'Start Monitoring')
-        self.monitor_btn.setProperty('variant',
-                                     'danger' if monitoring else 'accent')
-        self.monitor_btn.style().unpolish(self.monitor_btn)
-        self.monitor_btn.style().polish(self.monitor_btn)
+        set_variant(self.monitor_btn, 'danger' if monitoring else 'accent')
 
     def _on_logging(self, active, path):
         self._logging_active = bool(active)
         self.logging_btn.setText('Stop Logging' if active else 'Start Logging')
-        self.logging_btn.setProperty('variant', 'danger' if active else 'accent')
-        self.logging_btn.style().unpolish(self.logging_btn)
-        self.logging_btn.style().polish(self.logging_btn)
+        set_variant(self.logging_btn, 'danger' if active else 'accent')
         self.log_state.setText('RECORDING' if active else 'OFF')
-        self.log_state.setStyleSheet(
-            f'color: {theme.OK if active else theme.TEXT_DIM};'
-            ' background: transparent;')
+        set_text_color(self.log_state, theme.OK if active else theme.TEXT_DIM)
         if path:
             self.log_path.setText(str(path))
         self.log_path.setEnabled(not active)
@@ -1909,6 +1897,4 @@ class OperationTab(QWidget):
             self.udp_port.setText(str(self.session._udp.port))
         self.udp_btn.setText('Stop Listener' if active else 'Start Listener')
         self.udp_state.setText(message)
-        self.udp_state.setStyleSheet(
-            f'color: {theme.OK if active else theme.TEXT_DIM};'
-            ' background: transparent;')
+        set_text_color(self.udp_state, theme.OK if active else theme.TEXT_DIM)

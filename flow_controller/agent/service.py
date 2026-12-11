@@ -512,6 +512,84 @@ class AgentDraftService:
             f"{track.key}: needs {wanted:g} SLPM, measured {actual:g} SLPM"
             for track, wanted, actual in mismatches)
 
+    def _handle_submit_sequence_draft(self, arguments, record):
+        record["previous"] = (
+            self.session.sequence.name if self.session.sequence else None)
+        raw_sequence = arguments.get("sequence")
+        self._validate_agent_sequence_payload(raw_sequence)
+        sequence = Sequence.from_dict(raw_sequence)
+        errors = self.session.sequence_validation_errors(sequence)
+        if errors:
+            raise AgentRequestError("\n".join(errors))
+        if not self.session.set_sequence(sequence):
+            raise AgentRequestError("The application refused the sequence draft.")
+        record["new"] = sequence.name
+        return {
+            "accepted": True,
+            "status": "pending_operator_review",
+            "name": sequence.name,
+            "tracks": len(sequence.tracks),
+        }
+
+    def _handle_set_role_setpoint(self, arguments, record):
+        role = str(arguments.get("role", "")).strip()
+        value = arguments.get("value")
+        role_envelope = self.authority.check_role(role, value)
+        unit = role_envelope["unit"]
+        previous = self.session._last_sp.get(unit)
+        if previous is None:
+            previous = (self.session.latest_samples().get(unit, {}) or {}).get("sp")
+        record["previous"] = {"role": role, "unit": unit, "setpoint": previous}
+        record["new"] = {"role": role, "unit": unit, "setpoint": float(value)}
+        record["approval"] = "live_toggle"
+        self._audit_before_live_execution(record, "armed_for_execution")
+        # Audit I/O may block on a synced filesystem. Re-check authority and
+        # all live rig invariants after the durable record exists.
+        self.authority.check_role(role, value)
+        if not self.session.set_role_setpoint(role, value):
+            raise AgentRequestError("The session refused the setpoint.")
+        return {
+            "accepted": True, "status": "queued", "role": role,
+            "unit": unit, "setpoint": float(value),
+        }
+
+    def _handle_run_saved_sequence(self, arguments, record):
+        if self.session.sequence_state != "idle":
+            raise AgentRequestError("A sequence is already recording or replaying.")
+        path, sequence, raw_sequence, fingerprint = (
+            self._load_saved_sequence(arguments.get("name")))
+        self._check_sequence_authority(sequence)
+        mismatches = self._opening_mismatches(sequence)
+        if mismatches:
+            raise AgentRequestError(
+                "The rig does not match the sequence opening: "
+                + self._format_opening_mismatches(mismatches))
+        metadata = self._sequence_summary(path, sequence, fingerprint)
+        record["previous"] = {
+            "sequence": (self.session.sequence.name if self.session.sequence else None),
+            "state": self.session.sequence_state,
+        }
+        record["new"] = {"state": "replaying", "metadata": metadata, "sequence": raw_sequence}
+        record["approval"] = "armed_envelope"
+        self._audit_before_live_execution(record, "armed_for_execution")
+        # Re-read after durable audit I/O so neither a file edit nor a rig
+        # change can slip between validation and dispatch.
+        _path, sequence, _raw, current_fingerprint = self._load_saved_sequence(path.name)
+        if current_fingerprint != fingerprint:
+            raise AgentRequestError("The saved sequence changed before it could start.")
+        self._check_sequence_authority(sequence)
+        mismatches = self._opening_mismatches(sequence)
+        if mismatches:
+            raise AgentRequestError(
+                "The rig moved away from the sequence opening before start: "
+                + self._format_opening_mismatches(mismatches))
+        if not self.session.start_replay(sequence, repeats=1):
+            raise AgentRequestError("The application refused to start the saved sequence.")
+        return {
+            "accepted": True, "status": "running",
+            "name": metadata["name"], "fingerprint": fingerprint,
+        }
+
     def handle(self, agent_id, method, arguments=None):
         agent_id = str(agent_id or "unknown-agent")
         method = str(method)
@@ -559,23 +637,7 @@ class AgentDraftService:
             elif method == "read_sequence":
                 result = self._read_sequence(arguments.get("name"))
             elif method == "submit_sequence_draft":
-                record["previous"] = (
-                    self.session.sequence.name if self.session.sequence else None)
-                raw_sequence = arguments.get("sequence")
-                self._validate_agent_sequence_payload(raw_sequence)
-                sequence = Sequence.from_dict(raw_sequence)
-                errors = self.session.sequence_validation_errors(sequence)
-                if errors:
-                    raise AgentRequestError("\n".join(errors))
-                if not self.session.set_sequence(sequence):
-                    raise AgentRequestError("The application refused the sequence draft.")
-                record["new"] = sequence.name
-                result = {
-                    "accepted": True,
-                    "status": "pending_operator_review",
-                    "name": sequence.name,
-                    "tracks": len(sequence.tracks),
-                }
+                result = self._handle_submit_sequence_draft(arguments, record)
             elif method == "create_sequence_variant":
                 record["previous"] = arguments.get("source_name") or (
                     self.session.sequence.name if self.session.sequence else None)
@@ -588,90 +650,14 @@ class AgentDraftService:
                 result = self._prepare_combustion_condition(arguments)
                 record["new"] = result["condition"]
             elif method == "set_role_setpoint":
-                role = str(arguments.get("role", "")).strip()
-                value = arguments.get("value")
-                role_envelope = self.authority.check_role(role, value)
-                unit = role_envelope["unit"]
-                previous = self.session._last_sp.get(unit)
-                if previous is None:
-                    previous = (self.session.latest_samples().get(unit, {}) or {}).get("sp")
-                record["previous"] = {
-                    "role": role, "unit": unit, "setpoint": previous}
-                record["new"] = {
-                    "role": role, "unit": unit, "setpoint": float(value)}
-                record["approval"] = "live_toggle"
-                self._audit_before_live_execution(
-                    record, "armed_for_execution")
-                # Audit I/O may block on a synced filesystem. Authority and all
-                # live rig invariants therefore get one final check at the
-                # session boundary, after the durable record exists.
-                self.authority.check_role(role, value)
-                if not self.session.set_role_setpoint(role, value):
-                    raise AgentRequestError(
-                        "The session refused the setpoint.")
-                result = {
-                    "accepted": True,
-                    "status": "queued",
-                    "role": role,
-                    "unit": unit,
-                    "setpoint": float(value),
-                }
+                result = self._handle_set_role_setpoint(arguments, record)
             else:  # run_saved_sequence
-                if self.session.sequence_state != "idle":
-                    raise AgentRequestError(
-                        "A sequence is already recording or replaying.")
-                path, sequence, raw_sequence, fingerprint = (
-                    self._load_saved_sequence(arguments.get("name")))
-                self._check_sequence_authority(sequence)
-                mismatches = self._opening_mismatches(sequence)
-                if mismatches:
-                    raise AgentRequestError(
-                        "The rig does not match the sequence opening: "
-                        + self._format_opening_mismatches(mismatches))
-                metadata = self._sequence_summary(path, sequence, fingerprint)
-                record["previous"] = {
-                    "sequence": (self.session.sequence.name
-                                 if self.session.sequence else None),
-                    "state": self.session.sequence_state,
-                }
-                record["new"] = {
-                    "state": "replaying",
-                    "metadata": metadata,
-                    "sequence": raw_sequence,
-                }
-                record["approval"] = "armed_envelope"
-                self._audit_before_live_execution(
-                    record, "armed_for_execution")
-                # Re-read after durable audit I/O, then re-check authority and
-                # the measured opening so neither a file edit nor a rig change
-                # can slip between validation and dispatch.
-                _path, sequence, _raw, current_fingerprint = (
-                    self._load_saved_sequence(path.name))
-                if current_fingerprint != fingerprint:
-                    raise AgentRequestError(
-                        "The saved sequence changed before it could start.")
-                self._check_sequence_authority(sequence)
-                mismatches = self._opening_mismatches(sequence)
-                if mismatches:
-                    raise AgentRequestError(
-                        "The rig moved away from the sequence opening before "
-                        "start: " + self._format_opening_mismatches(mismatches))
-                if not self.session.start_replay(sequence, repeats=1):
-                    raise AgentRequestError(
-                        "The application refused to start the saved sequence.")
-                result = {
-                    "accepted": True,
-                    "status": "running",
-                    "name": metadata["name"],
-                    "fingerprint": fingerprint,
-                }
+                result = self._handle_run_saved_sequence(arguments, record)
             record["result"] = "accepted"
             return result
         except Exception as exc:
             record["error"] = f"{type(exc).__name__}: {exc}"
-            if isinstance(exc, (AgentRequestError, AuthorityError)):
-                if isinstance(exc, AuthorityError):
-                    raise AgentRequestError(str(exc)) from exc
+            if isinstance(exc, AgentRequestError):
                 raise
             raise AgentRequestError(str(exc)) from exc
         finally:

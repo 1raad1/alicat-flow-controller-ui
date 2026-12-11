@@ -32,7 +32,7 @@ import pyte
 
 from . import qt_motion as motion
 from . import qt_theme as theme
-from .qt_widgets import Card, StatusDot, label, mono
+from .qt_widgets import Card, StatusDot, label, mono, set_text_color, set_variant
 
 
 POLL_INTERVAL_MS = 500
@@ -883,7 +883,7 @@ class AgentLauncherPane(Card):
         color = colors.get(kind, theme.TEXT_DIM)
         self._status_dot.set_color(color)
         self._header_status.setText(kind)
-        self._header_status.setStyleSheet(f'color: {color}; background: transparent;')
+        set_text_color(self._header_status, color)
         self._status.setText(text)
         active = self.manager.is_running()
         if not active:
@@ -973,19 +973,14 @@ class AgentLauncherPane(Card):
         self._set_live_checked(enabled)
         self.live_toggle.setText(
             'LIVE CONTROL ON' if enabled else 'LIVE CONTROL OFF')
-        self.live_toggle.setProperty('variant', 'danger' if enabled else 'quiet')
-        self.live_toggle.style().unpolish(self.live_toggle)
-        self.live_toggle.style().polish(self.live_toggle)
+        set_variant(self.live_toggle, 'danger' if enabled else 'quiet')
         if enabled:
             roles = sorted((status.get('envelope') or {}).get('roles', {}))
-            self.authority_status.setText(
-                f"ARMED · {len(roles)} role(s)")
-            self.authority_status.setStyleSheet(
-                f'color: {theme.DANGER}; background: transparent;')
+            self.authority_status.setText(f"ARMED · {len(roles)} role(s)")
+            set_text_color(self.authority_status, theme.DANGER)
         else:
             self.authority_status.setText('No live authority')
-            self.authority_status.setStyleSheet(
-                f'color: {theme.TEXT_DIM}; background: transparent;')
+            set_text_color(self.authority_status, theme.TEXT_DIM)
 
     def _on_authority_changed(self, _enabled, _reason):
         self._sync_authority()

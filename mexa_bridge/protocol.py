@@ -15,6 +15,36 @@ class ProtocolError(ValueError):
     pass
 
 
+class NoReply(ProtocolError):
+    """Nothing at all came back: a different fault from a wrong or partial frame."""
+
+
+def serial_fault(exc, port):
+    """What to check after a failed read cycle, followed by the original error.
+
+    The bare errors ("status: expected 16 bytes, got 0") are accurate but do
+    not tell the person at the analyser which of power, cable, port choice or
+    the HORIBA program to look at.
+    """
+    text = str(exc)
+    if isinstance(exc, NoReply):
+        hint = (f"No reply from the analyser on {port}: check it is switched on, the RS-232 cable, "
+                f"and that {port} is the analyser's port")
+    elif isinstance(exc, ProtocolError):
+        hint = f"Unreadable reply on {port}: check the cable and that only the analyser is on this port"
+    elif "could not open port" in text and ("PermissionError" in text or "Access is denied" in text):
+        hint = f"{port} is in use by another program: close the HORIBA MEXA-584L application"
+    elif "could not open port" in text and "FileNotFoundError" in text:
+        hint = f"{port} was not found: click Refresh ports and choose the analyser's port"
+    elif "could not open port" in text:
+        hint = f"Cannot open {port}"
+    elif isinstance(exc, OSError):
+        hint = f"Serial port {port} failed: check the USB-serial adapter and cable"
+    else:
+        return text[:300]
+    return f"{hint} ({text})"[:300]
+
+
 @dataclass(frozen=True)
 class Query:
     command: bytes
@@ -160,6 +190,8 @@ class SerialReader:
             self.last_pef_raw = bytes(reply).hex()
         else:
             self.last_control_reply = bytes(reply).hex()
+        if not reply:
+            raise NoReply(f"{name}: expected {query.length} bytes, got 0")
         return check_response(query, bytes(reply), name)
 
     def read(self):

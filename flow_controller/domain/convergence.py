@@ -127,6 +127,51 @@ def _check(name, passed, text):
     return {"name": name, "passed": bool(passed), "text": text}
 
 
+def _collect_diagnostics(trials, dimensions):
+    """Extract model suggestions that carry a complete, finite diagnostic set."""
+    considered = []
+    for trial in trials:
+        if not all(key in trial for key in DIAGNOSTIC_KEYS):
+            continue
+        improvement = _gain(trial["expected_improvement"])
+        best = _finite(trial["best_model_no"])
+        point = _point(trial["best_model_point"], dimensions)
+        lcb = trial["lowest_lcb_elsewhere"]
+        if lcb is not None:
+            lcb = _finite(lcb)
+            if lcb is None:
+                continue
+        if improvement is None or best is None or point is None:
+            continue
+        considered.append({"trial": trial, "improvement": improvement, "best": best,
+                           "point": point, "lcb": lcb})
+    return considered
+
+
+def _convergence_warnings(config, latest, labels, ranges, source, converged):
+    warnings = []
+    for label, value, (lower, upper), span in zip(labels, latest["point"], config.bounds, ranges):
+        if (value - lower) / span <= BOUND_TOLERANCE:
+            warnings.append(f"The best point sits at the lower limit of {label}; the true minimum "
+                            "may lie outside the search bounds.")
+        elif (upper - value) / span <= BOUND_TOLERANCE:
+            warnings.append(f"The best point sits at the upper limit of {label}; the true minimum "
+                            "may lie outside the search bounds.")
+    scales = latest["trial"].get("matern_length_scales")
+    if isinstance(scales, (list, tuple)) and len(scales) == len(labels):
+        for label, scale in zip(labels, scales):
+            scale = _finite(scale)
+            if scale is not None and scale >= .999 * LENGTH_SCALE_BOUNDS[1]:
+                warnings.append(f"The model currently treats {label} as having almost no effect, "
+                                "so its uncertainty there may be too small.")
+    if source != "replicates":
+        warnings.append("Measurement noise has not been measured: repeat one completed test 3 to 5 times.")
+    if converged:
+        warnings.append("Before reporting, repeat the best test 2 to 3 times and run a few tests "
+                        "away from it to check the model's predictions.")
+    return warnings
+
+
 def assess_convergence(config, trials, *, min_improvement_ppm=DEFAULT_MIN_IMPROVEMENT_PPM,
                        consecutive=DEFAULT_CONSECUTIVE, min_tests=None):
     """Assess the campaign against the convergence checks; a stopping guide only.
@@ -161,24 +206,7 @@ def assess_convergence(config, trials, *, min_improvement_ppm=DEFAULT_MIN_IMPROV
     several = "suggestion" if consecutive == 1 else f"{consecutive} suggestions"
     last = f"the last {several}"
 
-    # Model suggestions that carry a complete, finite set of diagnostics.
-    dimensions = config.dimensions
-    considered = []
-    for trial in trials:
-        if not all(key in trial for key in DIAGNOSTIC_KEYS):
-            continue
-        improvement = _gain(trial["expected_improvement"])
-        best = _finite(trial["best_model_no"])
-        point = _point(trial["best_model_point"], dimensions)
-        lcb = trial["lowest_lcb_elsewhere"]
-        if lcb is not None:
-            lcb = _finite(lcb)
-            if lcb is None:
-                continue
-        if improvement is None or best is None or point is None:
-            continue
-        considered.append({"trial": trial, "improvement": improvement, "best": best,
-                           "point": point, "lcb": lcb})
+    considered = _collect_diagnostics(trials, config.dimensions)
     if len(considered) < consecutive:
         result.update(
             state="insufficient",
@@ -210,7 +238,6 @@ def assess_convergence(config, trials, *, min_improvement_ppm=DEFAULT_MIN_IMPROV
         f"the threshold is {threshold:.3g} ppm ({reason}).")
 
     # Check 2: no region away from the best point that could still be better.
-
     better = [item for item in recent
               if item["lcb"] is not None and item["lcb"] < item["best"] - threshold]
     if better:
@@ -251,24 +278,5 @@ def assess_convergence(config, trials, *, min_improvement_ppm=DEFAULT_MIN_IMPROV
         result["detail"] = (f"The model's best estimate is {latest['best']:.3g} ppm at {where}; "
                             f"the lowest observed corrected NO is {observed:.3g} ppm.")
 
-    warnings = result["warnings"]
-    for label, value, (lower, upper), span in zip(labels, latest["point"], config.bounds, ranges):
-        if (value - lower) / span <= BOUND_TOLERANCE:
-            warnings.append(f"The best point sits at the lower limit of {label}; the true minimum "
-                            "may lie outside the search bounds.")
-        elif (upper - value) / span <= BOUND_TOLERANCE:
-            warnings.append(f"The best point sits at the upper limit of {label}; the true minimum "
-                            "may lie outside the search bounds.")
-    scales = latest["trial"].get("matern_length_scales")
-    if isinstance(scales, (list, tuple)) and len(scales) == len(labels):
-        for label, scale in zip(labels, scales):
-            scale = _finite(scale)
-            if scale is not None and scale >= .999 * LENGTH_SCALE_BOUNDS[1]:
-                warnings.append(f"The model currently treats {label} as having almost no effect, "
-                                "so its uncertainty there may be too small.")
-    if source != "replicates":
-        warnings.append("Measurement noise has not been measured: repeat one completed test 3 to 5 times.")
-    if converged:
-        warnings.append("Before reporting, repeat the best test 2 to 3 times and run a few tests "
-                        "away from it to check the model's predictions.")
+    result["warnings"] = _convergence_warnings(config, latest, labels, ranges, source, converged)
     return result

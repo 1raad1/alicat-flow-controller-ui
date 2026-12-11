@@ -17,6 +17,7 @@ every range change, so the hysteresis is a performance measure here too.
 
 from __future__ import annotations
 
+import math
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, QTimer
@@ -341,10 +342,10 @@ class QtGraphPanel(QWidget):
                 continue
             xs, ys = times[-count:], ys[-count:]
             # connect='finite' makes Qt build a per-point connection array,
-            # which costs far more than the isfinite scan that detects whether
-            # it is needed at all.  Clean data -- the overwhelmingly common
-            # case -- therefore draws as one polyline.
-            all_finite = bool(np.isfinite(ys).all())
+            # which costs far more than checking whether any value is non-finite.
+            # A float sum returns NaN/inf if any element is NaN/inf without
+            # allocating a temporary boolean array.
+            all_finite = math.isfinite(float(ys.sum()))
             self._curve_all_finite[(unit, metric)] = all_finite
             if self._gap_aware and not all_finite:
                 curve.setData(xs, ys, connect='finite')

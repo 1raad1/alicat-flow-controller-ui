@@ -1319,7 +1319,7 @@ class FlowSession(QObject):
                 # the live display keeps showing the last value that was real.
                 pass_samples = {unit: blank_sample() for unit in controllers}
                 good = set()
-                for unit, controller in list(controllers.items()):
+                for unit, controller in controllers.items():
                     if not self._zero_request_queue.empty():
                         await self._service_zero_requests(controllers)
                     try:

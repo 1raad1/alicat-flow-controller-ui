@@ -160,6 +160,64 @@ class Experiment:
         experiment.refresh_exports()
         return experiment
 
+    def _validate_loaded_trial(self, trial, index, data, identifiers, origins):
+        if (not isinstance(trial.get("id"), str) or not trial["id"]
+                or type(trial.get("number")) is not int or trial["number"] != index
+                or not isinstance(trial.get("method"), str)):
+            raise ValueError("Invalid trial identity, number or method.")
+        if trial["id"] in identifiers:
+            raise ValueError("Duplicate trial ID.")
+        identifiers.add(trial["id"])
+        self.config.request(trial["point"])
+        if trial["status"] not in ("pending", "completed", "invalid"):
+            raise ValueError("Invalid trial status.")
+        if "capture_id" in trial and (not isinstance(trial["capture_id"], str)
+                                       or not 1 <= len(trial["capture_id"]) <= 128):
+            raise ValueError("Invalid pressure capture ID.")
+        origin = trial.get("imported_from")
+        if origin is not None:
+            validate_import_record(origin)
+            key = (origin["experiment_id"], origin["trial_id"])
+            if trial["status"] != "completed" or key in origins:
+                raise ValueError("Invalid or duplicate imported test.")
+            origins.add(key)
+            if not np.allclose(trial["point"], self._imported_point(trial["window"]),
+                               atol=1e-9, rtol=1e-9):
+                raise ValueError("Imported test point does not match its measured flows.")
+        # An imported window keeps its own campaign's targets and
+        # response calibration, so neither is checked against this one.
+        requested = None if origin is not None else trial["point"]
+        window_validated = False
+        if trial.get("window") is not None:
+            validate_window(trial["window"], self.config, requested)
+            window_validated = True
+            run_id = trial["window"].get("response_run_id")
+            response = data.get("analyser_response") or {}
+            if origin is None and run_id is not None and not any(
+                    run.get("id") == run_id for run in response.get("runs", [])):
+                raise ValueError("Measurement window refers to an unknown analyser-response run.")
+        if trial["status"] == "completed":
+            if not window_validated:
+                validate_window(trial["window"], self.config, requested)
+            result = trial["result"]
+            if not isinstance(result.get("notes", ""), str):
+                raise ValueError("Invalid result notes.")
+            value, sem = corrected_no(result["no_ppm"], result["o2_percent"],
+                                      self.config.reference_o2, result.get("no_sem"))
+            if abs(finite(result["corrected_no"], "Corrected NO") - value) > 1e-7:
+                raise ValueError("Stored NO correction does not match raw readings.")
+            if result.get("corrected_sem") != sem:
+                raise ValueError("Stored NO uncertainty does not match raw readings.")
+            validate_mexa_result(trial["window"], result)
+        if trial.get("pressure") is not None:
+            self._validate_pressure(trial["pressure"], trial)
+        if trial.get("pressure_recording") is not None:
+            validate_recording(trial["pressure_recording"])
+        if trial.get("photo") is not None:
+            validate_photo(trial["photo"])
+        if trial.get("condition_log") is not None:
+            validate_condition_log(trial, data, self.config)
+
     @classmethod
     def load(cls, path):
         path = Path(path)
@@ -178,68 +236,10 @@ class Experiment:
             trials = data["trials"]
             if not isinstance(trials, list) or len(trials) > MAX_TRIALS:
                 raise ValueError("Invalid trial list.")
-            identifiers = set()
-            origins = set()
-            pending = 0
+            identifiers, origins, pending = set(), set(), 0
             for index, trial in enumerate(trials, 1):
-                if (not isinstance(trial.get("id"), str) or not trial["id"]
-                        or type(trial.get("number")) is not int or trial["number"] != index
-                        or not isinstance(trial.get("method"), str)):
-                    raise ValueError("Invalid trial identity, number or method.")
-                if trial["id"] in identifiers:
-                    raise ValueError("Duplicate trial ID.")
-                identifiers.add(trial["id"])
-                experiment.config.request(trial["point"])
-                if trial["status"] not in ("pending", "completed", "invalid"):
-                    raise ValueError("Invalid trial status.")
-                if "capture_id" in trial and (not isinstance(trial["capture_id"], str)
-                                               or not 1 <= len(trial["capture_id"]) <= 128):
-                    raise ValueError("Invalid pressure capture ID.")
+                experiment._validate_loaded_trial(trial, index, data, identifiers, origins)
                 pending += trial["status"] == "pending"
-                origin = trial.get("imported_from")
-                if origin is not None:
-                    validate_import_record(origin)
-                    key = (origin["experiment_id"], origin["trial_id"])
-                    if trial["status"] != "completed" or key in origins:
-                        raise ValueError("Invalid or duplicate imported test.")
-                    origins.add(key)
-                    if not np.allclose(trial["point"], experiment._imported_point(trial["window"]),
-                                       atol=1e-9, rtol=1e-9):
-                        raise ValueError("Imported test point does not match its measured flows.")
-                # An imported window keeps its own campaign's targets and
-                # response calibration, so neither is checked against this one.
-                requested = None if origin is not None else trial["point"]
-                window_validated = False
-                if trial.get("window") is not None:
-                    validate_window(trial["window"], experiment.config, requested)
-                    window_validated = True
-                    run_id = trial["window"].get("response_run_id")
-                    response = data.get("analyser_response") or {}
-                    if origin is None and run_id is not None and not any(
-                            run.get("id") == run_id for run in response.get("runs", [])):
-                        raise ValueError("Measurement window refers to an unknown analyser-response run.")
-                if trial["status"] == "completed":
-                    if not window_validated:
-                        validate_window(trial["window"], experiment.config, requested)
-                    result = trial["result"]
-                    if not isinstance(result.get("notes", ""), str):
-                        raise ValueError("Invalid result notes.")
-                    value, sem = corrected_no(result["no_ppm"], result["o2_percent"],
-                                              experiment.config.reference_o2,
-                                              result.get("no_sem"))
-                    if abs(finite(result["corrected_no"], "Corrected NO") - value) > 1e-7:
-                        raise ValueError("Stored NO correction does not match raw readings.")
-                    if result.get("corrected_sem") != sem:
-                        raise ValueError("Stored NO uncertainty does not match raw readings.")
-                    validate_mexa_result(trial["window"], result)
-                if trial.get("pressure") is not None:
-                    experiment._validate_pressure(trial["pressure"], trial)
-                if trial.get("pressure_recording") is not None:
-                    validate_recording(trial["pressure_recording"])
-                if trial.get("photo") is not None:
-                    validate_photo(trial["photo"])
-                if trial.get("condition_log") is not None:
-                    validate_condition_log(trial, data, experiment.config)
             if pending > 1:
                 raise ValueError("Only one pending experiment is supported.")
             return experiment
@@ -1210,6 +1210,46 @@ def validate_response_condition(snapshot):
                       max_depth=3, max_items=100, max_bytes=16_000)
 
 
+def _validate_response_raw_samples(samples):
+    if not isinstance(samples, list) or not 3 <= len(samples) <= MAX_RESPONSE_SAMPLES:
+        raise ValueError("Analyser-response run must contain 3 to 4000 raw samples.")
+    previous = None
+    saw_baseline = saw_response = False
+    allowed_sample = {"timestamp", "elapsed_s", "no_ppm", "seq", "phase", "flow_stable"}
+    required_sample = {"timestamp", "elapsed_s", "no_ppm", "seq", "phase"}
+    for sample in samples:
+        if not isinstance(sample, dict) or set(sample) - allowed_sample:
+            raise ValueError("Invalid analyser-response raw sample shape.")
+        if not required_sample <= set(sample):
+            raise ValueError("Analyser-response raw sample is incomplete.")
+        stamp = _stored_number(sample["timestamp"], "Sample timestamp")
+        elapsed = _stored_number(sample["elapsed_s"], "Sample elapsed time")
+        no_ppm = _stored_number(sample["no_ppm"], "Sample NO")
+        seq = sample["seq"]
+        if (not 0 <= stamp <= 100_000_000_000 or not -3600 <= elapsed <= 3600
+                or not 0 <= no_ppm <= 5000 or type(seq) is not int or seq < 1):
+            raise ValueError("Analyser-response raw sample is outside its valid range.")
+        phase = sample["phase"]
+        if phase == "baseline":
+            if saw_response or elapsed > 0:
+                raise ValueError("Baseline response samples must precede the command.")
+            saw_baseline = True
+        elif phase == "response":
+            if elapsed < 0:
+                raise ValueError("Response samples cannot precede the command.")
+            saw_response = True
+        else:
+            raise ValueError("Analyser-response sample phase must be baseline or response.")
+        if "flow_stable" in sample and type(sample["flow_stable"]) is not bool:
+            raise ValueError("Analyser-response flow_stable must be Boolean.")
+        current = (stamp, elapsed, seq)
+        if previous is not None and any(a <= b for a, b in zip(current, previous)):
+            raise ValueError("Analyser-response sample timestamps and sequence must advance.")
+        previous = current
+    if not saw_baseline or not saw_response:
+        raise ValueError("Analyser-response samples must cover baseline and response phases.")
+
+
 def validate_response_run(run):
     if not isinstance(run, dict):
         raise ValueError("Analyser-response run must be an object.")
@@ -1237,10 +1277,8 @@ def validate_response_run(run):
         if key in run and run[key] is not None and not 0 <= _stored_number(run[key], key) <= 3600:
             raise ValueError(f"{key} is outside 0 to 3600 seconds.")
     for key in ("baseline_no_ppm", "final_no_ppm", "baseline_sd_ppm", "final_sd_ppm"):
-        if key in run:
-            value = _stored_number(run[key], key)
-            if not 0 <= value <= 5000:
-                raise ValueError(f"{key} is outside the analyser range.")
+        if key in run and not 0 <= _stored_number(run[key], key) <= 5000:
+            raise ValueError(f"{key} is outside the analyser range.")
     if "criteria" in run and not isinstance(run["criteria"], dict):
         raise ValueError("Analyser-response criteria must be an object.")
     if "caveat" in run and (not isinstance(run["caveat"], str) or len(run["caveat"]) > 4000):
@@ -1251,43 +1289,7 @@ def validate_response_run(run):
             raise ValueError("Analyser-response run has invalid condition snapshots.")
         for snapshot in conditions.values():
             validate_response_condition(snapshot)
-    samples = run.get("raw_samples")
-    if not isinstance(samples, list) or not 3 <= len(samples) <= MAX_RESPONSE_SAMPLES:
-        raise ValueError("Analyser-response run must contain 3 to 4000 raw samples.")
-    previous_stamp = previous_elapsed = None
-    previous_seq = None
-    saw_baseline = saw_response = False
-    allowed_sample = {"timestamp", "elapsed_s", "no_ppm", "seq", "phase", "flow_stable"}
-    for sample in samples:
-        if not isinstance(sample, dict) or set(sample) - allowed_sample:
-            raise ValueError("Invalid analyser-response raw sample shape.")
-        if not {"timestamp", "elapsed_s", "no_ppm", "seq", "phase"} <= set(sample):
-            raise ValueError("Analyser-response raw sample is incomplete.")
-        stamp = _stored_number(sample["timestamp"], "Sample timestamp")
-        elapsed = _stored_number(sample["elapsed_s"], "Sample elapsed time")
-        no_ppm = _stored_number(sample["no_ppm"], "Sample NO")
-        seq = sample["seq"]
-        if (not 0 <= stamp <= 100_000_000_000 or not -3600 <= elapsed <= 3600
-                or not 0 <= no_ppm <= 5000 or type(seq) is not int or seq < 1):
-            raise ValueError("Analyser-response raw sample is outside its valid range.")
-        if sample["phase"] not in ("baseline", "response"):
-            raise ValueError("Analyser-response sample phase must be baseline or response.")
-        if sample["phase"] == "baseline":
-            if saw_response or elapsed > 0:
-                raise ValueError("Baseline response samples must precede the command.")
-            saw_baseline = True
-        else:
-            if elapsed < 0:
-                raise ValueError("Response samples cannot precede the command.")
-            saw_response = True
-        if "flow_stable" in sample and type(sample["flow_stable"]) is not bool:
-            raise ValueError("Analyser-response flow_stable must be Boolean.")
-        if (previous_stamp is not None
-                and (stamp <= previous_stamp or elapsed <= previous_elapsed or seq <= previous_seq)):
-            raise ValueError("Analyser-response sample timestamps and sequence must advance.")
-        previous_stamp, previous_elapsed, previous_seq = stamp, elapsed, seq
-    if not saw_baseline or not saw_response:
-        raise ValueError("Analyser-response samples must cover baseline and response phases.")
+    _validate_response_raw_samples(run.get("raw_samples"))
 
 
 def validate_analyser_response(response):
@@ -1317,8 +1319,11 @@ def validate_analyser_response(response):
             raise ValueError("Selected analyser-response run is missing or unsuccessful.")
 
 
+_COMBUSTION_CALC = CombustionCalculator()
+
+
 def observed_condition(flows):
-    calc = CombustionCalculator()
+    calc = _COMBUSTION_CALC
     flows = {key: max(0.0, finite(value, "Measured flow")) for key, value in flows.items()}
     nh3 = flows.get("nh3_rich", 0) + flows.get("nh3_lean", 0)
     h2 = flows.get("h2_rich", 0) + flows.get("h2_lean", 0)
@@ -1366,6 +1371,38 @@ def _validate_role_statistics(statistics, means, targets, samples, kind):
             raise ValueError(f"Per-role {kind} statistics are inconsistent.")
 
 
+def _validate_window_targets(window, config, requested_point):
+    targets = window.get("target_flows")
+    statistics = window.get("flow_statistics")
+    if (targets is None) != (statistics is None):
+        raise ValueError("Target flows and flow statistics must be saved together.")
+    if targets is not None:
+        if not isinstance(targets, dict) or set(targets) != set(window["mean_flows"]):
+            raise ValueError("Saved target-flow roles do not match the measured roles.")
+        if requested_point is not None:
+            expected_targets = config.targets(requested_point)
+            if set(targets) != set(expected_targets) or any(
+                    abs(_stored_number(targets[role], "Target flow") - expected_targets[role]) > 1e-8
+                    for role in targets):
+                raise ValueError("Saved target flows do not match the requested condition.")
+        if not isinstance(statistics, dict) or set(statistics) != set(targets):
+            raise ValueError("Flow statistics do not cover every target role.")
+        _validate_role_statistics(
+            statistics, window["mean_flows"], targets, window["samples"], "flow")
+    mean_setpoints = window.get("mean_setpoints")
+    setpoint_statistics = window.get("setpoint_statistics")
+    if (mean_setpoints is None) != (setpoint_statistics is None):
+        raise ValueError("Mean setpoints and setpoint statistics must be saved together.")
+    if mean_setpoints is not None:
+        if (targets is None or not isinstance(mean_setpoints, dict)
+                or set(mean_setpoints) != set(targets)
+                or not isinstance(setpoint_statistics, dict)
+                or set(setpoint_statistics) != set(targets)):
+            raise ValueError("Setpoint statistics do not match the target-flow roles.")
+        _validate_role_statistics(
+            setpoint_statistics, mean_setpoints, targets, window["samples"], "setpoint")
+
+
 def validate_window(window, config, requested_point=None):
     if not isinstance(window, dict):
         raise ValueError("Capture and finish a valid flow-measurement window first.")
@@ -1405,35 +1442,7 @@ def validate_window(window, config, requested_point=None):
     for name, value, (lower, upper) in zip(config.variable_names, observed, config.bounds):
         if not lower - 1e-10 <= value <= upper + 1e-10:
             raise ValueError(f"Measured {name} is outside the campaign bounds.")
-    targets = window.get("target_flows")
-    statistics = window.get("flow_statistics")
-    if (targets is None) != (statistics is None):
-        raise ValueError("Target flows and flow statistics must be saved together.")
-    if targets is not None:
-        if not isinstance(targets, dict) or set(targets) != set(window["mean_flows"]):
-            raise ValueError("Saved target-flow roles do not match the measured roles.")
-        if requested_point is not None:
-            expected_targets = config.targets(requested_point)
-            if set(targets) != set(expected_targets) or any(
-                    abs(_stored_number(targets[role], "Target flow") - expected_targets[role]) > 1e-8
-                    for role in targets):
-                raise ValueError("Saved target flows do not match the requested condition.")
-        if not isinstance(statistics, dict) or set(statistics) != set(targets):
-            raise ValueError("Flow statistics do not cover every target role.")
-        _validate_role_statistics(
-            statistics, window["mean_flows"], targets, window["samples"], "flow")
-    mean_setpoints = window.get("mean_setpoints")
-    setpoint_statistics = window.get("setpoint_statistics")
-    if (mean_setpoints is None) != (setpoint_statistics is None):
-        raise ValueError("Mean setpoints and setpoint statistics must be saved together.")
-    if mean_setpoints is not None:
-        if (targets is None or not isinstance(mean_setpoints, dict)
-                or set(mean_setpoints) != set(targets)
-                or not isinstance(setpoint_statistics, dict)
-                or set(setpoint_statistics) != set(targets)):
-            raise ValueError("Setpoint statistics do not match the target-flow roles.")
-        _validate_role_statistics(
-            setpoint_statistics, mean_setpoints, targets, window["samples"], "setpoint")
+    _validate_window_targets(window, config, requested_point)
     assignments = window.get("assignments")
     if not isinstance(assignments, dict):
         raise ValueError("Measurement assignments must be an object.")
@@ -1488,6 +1497,61 @@ def validate_labview_capture(window, config):
             raise ValueError("NO samples lie outside the delay-compensated averaging interval.")
 
 
+_STAT_KEYS = frozenset({"count", "mean", "sd", "min", "max"})
+
+
+def _validate_mexa_summary(item, label, *, max_count, exact_count=None, bounds=None):
+    if not isinstance(item, dict) or set(item) != _STAT_KEYS:
+        raise ValueError(f"Invalid MEXA {label} statistics.")
+    count = item["count"]
+    if exact_count is not None:
+        if type(count) is not int or count != exact_count:
+            raise ValueError(f"MEXA {label} sample count disagrees with the window.")
+    elif type(count) is not int or not 1 <= count <= max_count:
+        raise ValueError(f"Invalid MEXA {label} sample count.")
+    mean = _stored_number(item["mean"], f"MEXA {label} mean")
+    minimum = _stored_number(item["min"], f"MEXA {label} minimum")
+    maximum = _stored_number(item["max"], f"MEXA {label} maximum")
+    sd = item["sd"]
+    if sd is not None:
+        sd = _stored_number(sd, f"MEXA {label} standard deviation")
+    elif exact_count is not None:
+        raise ValueError(f"MEXA {label} standard deviation must be a number.")
+    in_bounds = bounds is None or (bounds[0] <= minimum and maximum <= bounds[1])
+    if (not minimum <= mean <= maximum or not in_bounds
+            or (exact_count is None and (count == 1) != (sd is None))
+            or (sd is not None and sd < 0)):
+        raise ValueError(f"Inconsistent MEXA {label} statistics.")
+
+
+def _validate_mexa_channel_stats(data):
+    channel_statistics = data.get("channel_statistics")
+    if channel_statistics is None:
+        return
+    if not isinstance(channel_statistics, dict) or not set(channel_statistics) <= set(CHANNEL_FIELDS):
+        raise ValueError("MEXA channel statistics contain an unknown channel.")
+    for key, item in channel_statistics.items():
+        _validate_mexa_summary(item, "channel", max_count=data["samples"])
+    for channel, mean_key, sd_key, range_key in (
+            ("no_ppm", "no_ppm", "no_sd", "no_range"),
+            ("o2_percent", "o2_percent", "o2_sd", "o2_range")):
+        item = channel_statistics.get(channel)
+        if (item is None or item["count"] != data["samples"]
+                or item["mean"] != data[mean_key] or item["sd"] != data[sd_key]
+                or [item["min"], item["max"]] != data[range_key]):
+            raise ValueError("MEXA channel statistics disagree with the captured means.")
+    _validate_mexa_summary(
+        data.get("cycle_statistics_s"), "cycle", max_count=data["samples"],
+        exact_count=data["samples"], bounds=(0, 10))
+    for key in ("received_start", "received_end"):
+        _iso_timestamp(data[key], f"MEXA {key}")
+    for key in ("states_seen", "alarms_seen", "warnings_seen"):
+        values = data.get(key)
+        if not isinstance(values, list) or len(values) > 100 or any(
+                not isinstance(value, str) or len(value) > 300 for value in values):
+            raise ValueError(f"Invalid MEXA {key}.")
+
+
 def validate_mexa_window(window, config):
     data = window["mexa"]
     if (not isinstance(data, dict) or data["protocol"] != PROTOCOL or data["validated"] is not True
@@ -1508,60 +1572,15 @@ def validate_mexa_window(window, config):
             or start < coverage_start or start - coverage_start > 5 or flow_end - end > 5):
         raise ValueError("MEXA measurement does not cover the saved flow window")
     corrected_no(data["no_ppm"], data["o2_percent"], config.reference_o2)
-    for key in ("no", "o2"):
+    for key, mean_key, ceiling in (("no", "no_ppm", 5000), ("o2", "o2_percent", O2_CORRECTION_AIR_PERCENT)):
         if number(data[key + "_sd"], "MEXA standard deviation") < 0:
             raise ValueError("Negative MEXA standard deviation")
         limits = data[key + "_range"]
-        mean = data["no_ppm" if key == "no" else "o2_percent"]
-        ceiling = 5000 if key == "no" else O2_CORRECTION_AIR_PERCENT
-        if len(limits) != 2 or not 0 <= number(limits[0], "minimum") <= mean <= number(limits[1], "maximum") <= ceiling:
+        if len(limits) != 2 or not 0 <= number(limits[0], "minimum") <= data[mean_key] <= number(limits[1], "maximum") <= ceiling:
             raise ValueError("Invalid MEXA measurement range")
     if not isinstance(data["log_path"], str) or not data["log_path"]:
         raise ValueError("MEXA audit-log reference is missing")
-    channel_statistics = data.get("channel_statistics")
-    if channel_statistics is not None:
-        if not isinstance(channel_statistics, dict) or not set(channel_statistics) <= set(CHANNEL_FIELDS):
-            raise ValueError("MEXA channel statistics contain an unknown channel.")
-        for key, item in channel_statistics.items():
-            if not isinstance(item, dict) or set(item) != {"count", "mean", "sd", "min", "max"}:
-                raise ValueError("Invalid MEXA channel statistics.")
-            count = item["count"]
-            if type(count) is not int or not 1 <= count <= data["samples"]:
-                raise ValueError("Invalid MEXA channel sample count.")
-            mean = _stored_number(item["mean"], f"MEXA {key} mean")
-            minimum = _stored_number(item["min"], f"MEXA {key} minimum")
-            maximum = _stored_number(item["max"], f"MEXA {key} maximum")
-            sd = item["sd"]
-            if sd is not None:
-                sd = _stored_number(sd, f"MEXA {key} standard deviation")
-            if not minimum <= mean <= maximum or (count == 1) != (sd is None) or (sd is not None and sd < 0):
-                raise ValueError("Inconsistent MEXA channel statistics.")
-        for channel, mean_key, sd_key, range_key in (
-                ("no_ppm", "no_ppm", "no_sd", "no_range"),
-                ("o2_percent", "o2_percent", "o2_sd", "o2_range")):
-            item = channel_statistics.get(channel)
-            if (item is None or item["count"] != data["samples"]
-                    or item["mean"] != data[mean_key] or item["sd"] != data[sd_key]
-                    or [item["min"], item["max"]] != data[range_key]):
-                raise ValueError("MEXA channel statistics disagree with the captured means.")
-        cycles = data.get("cycle_statistics_s")
-        if not isinstance(cycles, dict) or set(cycles) != {"count", "mean", "sd", "min", "max"}:
-            raise ValueError("Invalid MEXA cycle statistics.")
-        if type(cycles["count"]) is not int or cycles["count"] != data["samples"]:
-            raise ValueError("MEXA cycle sample count disagrees with the window.")
-        cycle_mean = _stored_number(cycles["mean"], "MEXA mean cycle time")
-        cycle_sd = _stored_number(cycles["sd"], "MEXA cycle-time standard deviation")
-        cycle_min = _stored_number(cycles["min"], "MEXA minimum cycle time")
-        cycle_max = _stored_number(cycles["max"], "MEXA maximum cycle time")
-        if not 0 <= cycle_min <= cycle_mean <= cycle_max <= 10 or cycle_sd < 0:
-            raise ValueError("Inconsistent MEXA cycle statistics.")
-        for key in ("received_start", "received_end"):
-            _iso_timestamp(data[key], f"MEXA {key}")
-        for key in ("states_seen", "alarms_seen", "warnings_seen"):
-            values = data.get(key)
-            if not isinstance(values, list) or len(values) > 100 or any(
-                    not isinstance(value, str) or len(value) > 300 for value in values):
-                raise ValueError(f"Invalid MEXA {key}.")
+    _validate_mexa_channel_stats(data)
 
 
 def validate_mexa_result(window, result):

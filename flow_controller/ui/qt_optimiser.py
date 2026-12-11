@@ -26,7 +26,7 @@ from ..domain.gas_properties import O2_CORRECTION_AIR_PERCENT
 from ..domain.roles import ROLE_LABELS
 from . import qt_motion as motion
 from . import qt_theme as theme
-from .qt_widgets import divider, label, paint_glass
+from .qt_widgets import divider, label, paint_glass, set_variant
 
 
 SUFFIX = ".fcbo.json"
@@ -767,9 +767,7 @@ class ExperimentDialog(QDialog):
             searched = toggle.isChecked()
             for entry in pair:
                 entry.setVisible(searched)
-            toggle.setProperty("variant", "chosen" if searched else "")
-            toggle.style().unpolish(toggle)
-            toggle.style().polish(toggle)
+            set_variant(toggle, "chosen" if searched else "")
         fixed = {"power": not velocity and not power_toggle.isChecked(),
                  "split": not self.optional["split_rich"][0].isChecked()}
         for key, shown in fixed.items():
@@ -1010,6 +1008,7 @@ class OptimiserPane(QWidget):
         self._stats_shown = None
         self._dirty = False
         self._history_key = None
+        self._convergence_cache = (None, None)
         self._entries = {}          # trial id -> (what it was drawn from, its entry)
         self._lane_state = None     # what the lane last scrolled to the end for
         self._shown_pending = None
@@ -1343,11 +1342,7 @@ class OptimiserPane(QWidget):
     def _mark_next(self, button):
         """Draw the one button that moves the test on in the accent colour."""
         for candidate in (self.new_button, self.ask_button, self.start_button, self.save_button):
-            wanted = "accent" if candidate is button else None
-            if candidate.property("variant") != wanted:
-                candidate.setProperty("variant", wanted)
-                candidate.style().unpolish(candidate)
-                candidate.style().polish(candidate)
+            set_variant(candidate, "accent" if candidate is button else None)
 
     def _trial_entry(self, experiment, trial, best):
         """One finished test as an entry on the lane."""
@@ -2233,41 +2228,21 @@ class OptimiserPane(QWidget):
         if self._map_result and self._map_result[1]["signature"] != self._current_map_signature():
             self._invalidate_maps()
 
-    def refresh(self):
-        win = self.window()
-        if win is not self and win.isVisible() and not self.isVisible():
-            self._dirty = True
-            return
-        self._dirty = False
-        c = self.controller
-        experiment = c.experiment
-        pending = experiment.pending if experiment else None
-        trial_id = pending["id"] if pending else None
-        if trial_id != self._trial_id:
-            self._trial_id = trial_id
-            for key, entry in self.inputs.items():
-                entry.setText(str(c.draft.get(key, "")))
-            for box in (self.settled, self.basis):
-                box.setChecked(False)
-        response_active = c.response.active
-        busy = c.busy or response_active
-        armed = bool(getattr(c, "labview_armed", False))
-        capturing = c.capture is not None or c.settle_wait is not None
-        window = pending.get("window") if pending else None
-        labview_capture = (window or {}).get("labview_capture")
-        trigger_capture_active = bool(getattr(c, "trigger_capture_active", False))
-        tail = bool(getattr(c, "trigger_collecting_after_stop", False))
-        auto_pending = bool(getattr(c, "tdms_auto_pending", False))
-        pressure = pending.get("pressure") if pending else None
-        mexa = (window or {}).get("mexa")
-        self.live.setEnabled(bool(pending and not capturing and not window and not busy and not armed))
+    def _refresh_plan_and_actions(self, c, experiment, pending, window, capturing, busy, armed,
+                                  trigger_capture_active, pressure, labview_capture, history_key):
+        can_start = bool(pending and not busy and not capturing and not window and not armed)
+        self.live.setEnabled(can_start)
+        self.load_button.setEnabled(can_start)
+        self.start_button.setEnabled(can_start)
         self.settled.setEnabled(not capturing and not window and not armed)
+        self.labview.setEnabled(not capturing and not window and not armed)
         self.new_button.setEnabled(not busy and not capturing)
         self.open_button.setEnabled(not busy and not capturing)
-        self.import_trials_button.setEnabled(bool(
-            experiment and not pending and not busy and not capturing and not armed))
-        self.initial_tests_button.setEnabled(self.import_trials_button.isEnabled())
+        can_import = bool(experiment and not pending and not busy and not capturing and not armed)
+        self.import_trials_button.setEnabled(can_import)
+        self.initial_tests_button.setEnabled(can_import)
         self.folder_button.setEnabled(bool(experiment))
+
         plan_reached = bool(experiment and experiment.plan_reached)
         self.ask_button.setEnabled(bool(experiment and not pending and not busy and not plan_reached))
         self.ask_button.setToolTip(
@@ -2278,7 +2253,12 @@ class OptimiserPane(QWidget):
         else:
             planned = experiment.planned_tests
             completed = experiment.completed_count
-            assessment = experiment.convergence()
+            conv_key = (history_key, planned)
+            if history_key is not None and self._convergence_cache[0] == conv_key:
+                assessment = self._convergence_cache[1]
+            else:
+                assessment = experiment.convergence()
+                self._convergence_cache = (conv_key, assessment)
             text = (f"Plan: {completed} of {planned} tests completed" if planned is not None else
                     f"No planned test count: {completed} tests completed")
             if experiment.imported_count:
@@ -2292,14 +2272,11 @@ class OptimiserPane(QWidget):
             lines.extend(f"Note: {warning}" for warning in assessment["warnings"])
             self.plan_status.setText("\n".join(lines))
             self.extend_button.setText("Set plan" if planned is None else "Extend plan")
+
         extend_enabled = bool(experiment and not c.busy)
         self.extend_count.setEnabled(extend_enabled)
         self.extend_button.setEnabled(extend_enabled)
-        self.load_button.setEnabled(bool(pending and not busy and not capturing and not window and not armed))
-        self.start_button.setEnabled(bool(pending and not busy and not capturing and not window
-                                          and not armed))
         by_labview = self.labview.isChecked()
-        self.labview.setEnabled(not capturing and not window and not armed)
         self.start_button.setText("Arm LabVIEW" if by_labview else "Start window")
         self.start_button.setToolTip(
             "Arm this test for LabVIEW: its log command starts the measurement window and its "
@@ -2316,39 +2293,41 @@ class OptimiserPane(QWidget):
         self.tdms_source_button.setEnabled(bool(experiment and not armed and not capturing
                                                and not busy and not pressure))
         self.labview_export_button.setEnabled(bool(pending and not busy))
-        def pressure_value(key):
-            value = (pressure or {}).get(key)
-            return "—" if value is None else f"{value:.5g}"
+        self.invalid_button.setEnabled(bool(pending and not capturing and not busy))
+        self.export_button.setEnabled(bool(experiment and not busy))
+        return by_labview
+
+    @staticmethod
+    def _format_pressure_line(prefix, getter):
+        shown = lambda key: "—" if getter(key) is None else f"{getter(key):.5g}"
+        return (f"{prefix}: RMS {shown('rms_pa')} Pa · dominant frequency "
+                f"{shown('dominant_frequency_hz')} Hz · spectral amplitude "
+                f"{shown('dominant_amplitude_pa')} Pa RMS")
+
+    def _refresh_pressure_and_photo(self, c, pending, capturing, window, pressure):
         measured = _dual_transducers(pressure)
-        if measured:
-            lines = []
-            for item in measured:
-                metric = lambda key, current=item: (_transducer_metric(current, key))
-                shown = lambda key: "—" if metric(key) is None else f"{metric(key):.5g}"
-                lines.append(
-                    f"{item['label']}: RMS {shown('rms_pa')} Pa · "
-                    f"dominant frequency {shown('dominant_frequency_hz')} Hz · spectral amplitude "
-                    f"{shown('dominant_amplitude_pa')} Pa RMS")
-            self.pressure_label.setText("\n".join(lines))
-        else:
-            self.pressure_label.setText(
-                "Pressure: RMS " + pressure_value("rms_pa")
-                + " Pa · dominant frequency "
-                + pressure_value("dominant_frequency_hz") + " Hz · spectral amplitude "
-                + pressure_value("dominant_amplitude_pa") + " Pa RMS" if pressure else
-                "No pressure recording for this test. Pressure is optional and does not affect the search.")
+        activity = getattr(c, "pressure_activity", None)
         recording = pending.get("pressure_recording") if pending else None
-        if recording and not pressure:
-            self.pressure_label.setText(
+        if activity:
+            pressure_text = {
+                "checking": "Checking that the TDMS recording was saved…",
+                "reading": "Reading the pressure recordings of saved tests in the background…",
+            }.get(activity, "Processing pressure data in the background…")
+        elif recording and not pressure:
+            pressure_text = (
                 f"Pressure recording found: {Path(recording['path']).name}, "
                 f"{recording['duration_s']:.4g} s. It is read after the test is saved, with "
                 "Read pressure recordings on the Maps tab.")
-        activity = getattr(c, "pressure_activity", None)
-        if activity:
-            self.pressure_label.setText({
-                "checking": "Checking that the TDMS recording was saved…",
-                "reading": "Reading the pressure recordings of saved tests in the background…",
-            }.get(activity, "Processing pressure data in the background…"))
+        elif measured:
+            pressure_text = "\n".join(
+                self._format_pressure_line(item["label"], lambda k, cur=item: _transducer_metric(cur, k))
+                for item in measured)
+        elif pressure:
+            pressure_text = self._format_pressure_line("Pressure", pressure.get)
+        else:
+            pressure_text = "No pressure recording for this test. Pressure is optional and does not affect the search."
+        self.pressure_label.setText(pressure_text)
+
         photo = pending.get("photo") if pending else None
         photo_mode = bool(getattr(c, "photo_mode", False))
         self.photo_label.setText(
@@ -2360,51 +2339,51 @@ class OptimiserPane(QWidget):
             self.photo.blockSignals(True)
             self.photo.setChecked(photo_mode)
             self.photo.blockSignals(False)
+
         source = getattr(c, "tdms_source", None)
         source_transducers = _dual_transducers(source)
         if source_transducers:
-            waveforms = "\n".join(
-                f"{item['label']}: {item['group']} / {item['channel']}"
-                for item in source_transducers)
+            waveforms = "\n".join(f"{item['label']}: {item['group']} / {item['channel']}"
+                                  for item in source_transducers)
             self.tdms_source_label.setText(f"TDMS folder: {source['folder']}\n{waveforms}")
         else:
             self.tdms_source_label.setText(
                 f"TDMS folder: {source['folder']}\nWaveform: {source['group']} / {source['channel']}"
                 if source else "TDMS source not configured. Choose a folder and calibrated waveform channel.")
+
+    def _refresh_labview_section(self, c, pending, armed, by_labview, trigger_capture_active, tail, auto_pending):
         if tail:
             remaining = max(0, float(getattr(c, "labview_tail_remaining_s", 0)))
-            self.labview_status.setText(
-                f"LabVIEW has stopped. At least {remaining:.1f} s remaining; waiting for full fresh "
-                "NO/flow coverage after the analyser delay and minimum NO window. Keep this condition steady. "
-                "The app will then check that the TDMS recording was saved.")
+            status = (f"LabVIEW has stopped. At least {remaining:.1f} s remaining; waiting for full fresh "
+                      "NO/flow coverage after the analyser delay and minimum NO window. Keep this condition steady. "
+                      "The app will then check that the TDMS recording was saved.")
         elif trigger_capture_active:
-            self.labview_status.setText(
-                "LabVIEW recording active. Use its existing stop control; NO collection may "
-                "continue afterwards. Keep the burner and flows steady.")
+            status = ("LabVIEW recording active. Use its existing stop control; NO collection may "
+                      "continue afterwards. Keep the burner and flows steady.")
         elif auto_pending:
-            self.labview_status.setText(
-                "NO window saved. Waiting for a matching TDMS recording in the configured folder. "
-                "You can choose the recording manually if needed.")
+            status = ("NO window saved. Waiting for a matching TDMS recording in the configured folder. "
+                      "You can choose the recording manually if needed.")
+        elif armed:
+            status = ("Armed for LabVIEW's existing log/stop controls. Keep this condition steady through "
+                      "the extra NO collection after stop.")
+        elif by_labview:
+            status = ("Arm LabVIEW, then use LabVIEW's existing log/stop controls. No LabVIEW changes "
+                      "are needed.")
         else:
-            self.labview_status.setText(
-                "Armed for LabVIEW's existing log/stop controls. Keep this condition steady through "
-                "the extra NO collection after stop." if armed else
-                "Arm LabVIEW, then use LabVIEW's existing log/stop controls. No LabVIEW changes "
-                "are needed." if by_labview else
-                "LabVIEW trigger is off: windows are started by hand, and LabVIEW's log and stop "
-                "commands only start and stop the flow log.")
-        if pending:
-            try:
-                request = c.labview_request()
-                self.labview_ids.setText(("LabVIEW armed" if armed else "LabVIEW disarmed") + "\n"
-                    + "\n".join(f"{key}: {request[key]}" for key in
-                                ("experiment_id", "trial_id", "capture_id")))
-            except (ValueError, AttributeError) as exc:
-                self.labview_ids.setText(str(exc))
-        else:
+            status = ("LabVIEW trigger is off: windows are started by hand, and LabVIEW's log and stop "
+                      "commands only start and stop the flow log.")
+        self.labview_status.setText(status)
+        if not pending:
             self.labview_ids.setText("")
-        self.invalid_button.setEnabled(bool(pending and not capturing and not busy))
-        self.export_button.setEnabled(bool(experiment and not busy))
+            return
+        try:
+            request = c.labview_request()
+            ids = "\n".join(f"{k}: {request[k]}" for k in ("experiment_id", "trial_id", "capture_id"))
+            self.labview_ids.setText(("LabVIEW armed" if armed else "LabVIEW disarmed") + "\n" + ids)
+        except (ValueError, AttributeError) as exc:
+            self.labview_ids.setText(str(exc))
+
+    def _refresh_summary_and_response(self, c, experiment, pending, window, mexa, capturing, busy, response_active):
         for entry in self.inputs.values():
             entry.setEnabled(bool(pending))
         for key in ("no", "o2", "sem"):
@@ -2413,20 +2392,19 @@ class OptimiserPane(QWidget):
             self.inputs["no"].setText(f"{mexa['no_ppm']:.8g}")
             self.inputs["o2"].setText(f"{mexa['o2_percent']:.8g}")
             self.inputs["sem"].setText("")
-        self.summary.setText("Create a campaign with approved variable bounds and O2 reference."
-                             if not experiment else
-                             f"{experiment.path.name}\n{experiment.config.dimensions} variables · "
-                             f"{experiment.config.initial_points} initial points · "
-                             f"NO @ {experiment.config.reference_o2:g}% O2"
-                             + (f" · inlet velocity over {experiment.config.inlet_area_mm2:g} mm²"
-                                if experiment.config.throughput == "bulk_velocity" else ""))
+        self.summary.setText(
+            "Create a campaign with approved variable bounds and O2 reference." if not experiment else
+            f"{experiment.path.name}\n{experiment.config.dimensions} variables · "
+            f"{experiment.config.initial_points} initial points · "
+            f"NO @ {experiment.config.reference_o2:g}% O2"
+            + (f" · inlet velocity over {experiment.config.inlet_area_mm2:g} mm²"
+               if experiment.config.throughput == "bulk_velocity" else ""))
         if experiment:
             names = ", ".join(experiment.config.variable_names)
-            self.summary.setToolTip(str(experiment.path) + f"\nVariables: {names}\nBounds: "
-                                    + str(experiment.config.bounds))
-        self.candidate.setText("No pending test." if not pending else
-                               f"Test {pending['number']} · {pending['method']}\n"
-                               + point_text(experiment.config, pending["point"]))
+            self.summary.setToolTip(f"{experiment.path}\nVariables: {names}\nBounds: {experiment.config.bounds}")
+        self.candidate.setText(
+            "No pending test." if not pending else
+            f"Test {pending['number']} · {pending['method']}\n{point_text(experiment.config, pending['point'])}")
         self.window_label.setText(
             f"Saved window: {window['duration_s']:.1f} s, {window['samples']} passes\n"
             f"{window['start']} → {window['end']}"
@@ -2435,22 +2413,18 @@ class OptimiserPane(QWidget):
             ("Waiting through the calibrated analyser-response delay before averaging."
              if c.settle_wait else
              ("Window capture in progress." if c.capture else "No measurement window saved.")))
+
         can_store_response = bool(experiment and not busy and not capturing)
         for button in self.response_store_buttons.values():
             button.setEnabled(can_store_response)
-        conditions = {}
-        for label_name in ("A", "B"):
-            condition = c.response.condition(label_name)
-            conditions[label_name] = condition
+        conditions = {name: c.response.condition(name) for name in ("A", "B")}
+        for label_name, condition in conditions.items():
             if condition:
-                flows = " · ".join(
-                    f"{key} {value:g}" for key, value in condition["target_flows"].items())
-                self.response_labels[label_name].setText(
-                    f"{condition['captured_at']}\n{flows} SLPM")
+                flows = " · ".join(f"{k} {v:g}" for k, v in condition["target_flows"].items())
+                self.response_labels[label_name].setText(f"{condition['captured_at']}\n{flows} SLPM")
             else:
                 self.response_labels[label_name].setText("Not stored.")
-        self.response_start_button.setEnabled(bool(
-            all(conditions.values()) and not busy and not capturing))
+        self.response_start_button.setEnabled(bool(all(conditions.values()) and not busy and not capturing))
         self.response_cancel_button.setEnabled(response_active)
         run = experiment.selected_response_run if experiment else None
         self.response_result.setText(
@@ -2461,100 +2435,89 @@ class OptimiserPane(QWidget):
             f"Pre-averaging delay {run['recommended_delay_s']:g} s · averaging "
             f"{experiment.config.window_seconds:g} s · total live observation "
             f"{experiment.total_live_logging_seconds:g} s")
-        history_key = self._trials_fingerprint(experiment)
-        if history_key is None or history_key != self._history_key:
-            self._history_key = history_key
-            selected = self.history.currentItem()
-            selected_id = selected.data(Qt.ItemDataRole.UserRole) if selected else None
-            self.history.blockSignals(True)
-            self.history.clear()
-            completed = []
-            for t in experiment.trials if experiment else []:
-                outcome = f"{t['result']['corrected_no']:.3f} ppm" if t["status"] == "completed" else t["status"]
-                metric = HISTORY_PRESSURE_METRIC
-                trial_transducers = _dual_transducers(t.get("pressure"))
-                if trial_transducers:
-                    for transducer in trial_transducers:
-                        value = _transducer_metric(transducer, metric)
-                        if value is not None:
-                            outcome += f" · {transducer['label']} {value:.4g} {PRESSURE_UNITS[metric]}"
-                elif metric in (t.get("pressure") or {}):
-                    outcome += f" · {PRESSURE_LABELS[metric]} {t['pressure'][metric]:.4g} {PRESSURE_UNITS[metric]}"
-                elif t.get("pressure_recording"):
-                    outcome += " · pressure not read yet"
-                if t.get("imported_from"):
-                    outcome += " · imported"
-                item = QListWidgetItem(f"#{t['number']}  {outcome}  ·  "
-                                       + point_text(experiment.config, t["point"]))
-                item.setData(Qt.ItemDataRole.UserRole, t["id"])
-                item.setToolTip(str(t))
-                self.history.addItem(item)
-                if t["id"] == selected_id:
-                    self.history.setCurrentItem(item)
-                if t["status"] == "completed":
-                    completed.append(t)
-            self.history.blockSignals(False)
-            self.plot.clear()
-            self.outcome_plot.clear()
-            self.outcome_plot.setVisible(any(t.get("pressure") for t in completed))
-            if experiment:
-                metric = dual_metric = HISTORY_PRESSURE_METRIC
-                dual_trials = [t for t in completed if _dual_transducers(t.get("pressure"))]
-                if dual_trials:
-                    self.outcome_plot.setLabel("left", PRESSURE_LABELS[dual_metric],
-                                               units=PRESSURE_UNITS[dual_metric])
-                    for index, sensor_id in enumerate(TdmsSourceDialog.TRANSDUCER_IDS):
-                        paired = []
-                        for trial in dual_trials:
-                            item = next((entry for entry in _dual_transducers(trial["pressure"])
-                                         if entry["id"] == sensor_id), None)
-                            value = _transducer_metric(item, dual_metric)
-                            if value is not None:
-                                paired.append((trial, item, value))
-                        if paired:
-                            self.outcome_plot.plot(
-                                [trial["result"]["corrected_no"] for trial, _item, _value in paired],
-                                [value for _trial, _item, value in paired], pen=None,
-                                symbol="o" if index == 0 else "t", symbolSize=8,
-                                symbolBrush=theme.TEXT_BRIGHT, name=paired[0][1]["label"])
-                else:
-                    self.outcome_plot.setLabel("left", "Pressure " + PRESSURE_LABELS[metric], units=PRESSURE_UNITS[metric])
-                    paired = [t for t in completed if metric in (t.get("pressure") or {})]
-                    self.outcome_plot.plot([t["result"]["corrected_no"] for t in paired],
-                                           [t["pressure"][metric] for t in paired], pen=None,
-                                           symbol="o", symbolSize=8, symbolBrush=theme.TEXT_BRIGHT)
-            if completed:
-                best = min(completed, key=lambda t: t["result"]["corrected_no"])
-                self.best_label.setText(f"Lowest observed: {best['result']['corrected_no']:.3f} ppm "
-                                       f"at {experiment.config.reference_o2:g}% O2 · test {best['number']}")
-                ordered = sorted(completed, key=lambda t: t["number"])
-                numbers = [t["number"] for t in ordered]
-                values = [t["result"]["corrected_no"] for t in ordered]
-                running = np.minimum.accumulate(values)
-                # The lowest so far holds until the test that beats it, so the line
-                # is drawn as steps and carried one test past the last.
-                steps_x = np.repeat(numbers + [numbers[-1] + 1], 2)[1:-1]
-                self.plot.plot(steps_x, np.repeat(running, 2), pen=pg.mkPen(theme.OK, width=2))
-                self.plot.plot(numbers, values, pen=None, symbol="o", symbolSize=7,
-                               symbolPen=None, symbolBrush=theme.TEXT_BRIGHT)
-            else:
-                self.best_label.setText("No completed tests.")
-            self._cached_completed_count = len(completed)
-            self._cached_best = best if completed else None
-        completed_count = getattr(self, "_cached_completed_count", 0)
-        best = getattr(self, "_cached_best", None)
-        stats = None
+
+    def _refresh_history_and_plots(self, experiment, history_key):
+        if history_key is not None and history_key == self._history_key:
+            return
+        self._history_key = history_key
+        selected = self.history.currentItem()
+        selected_id = selected.data(Qt.ItemDataRole.UserRole) if selected else None
+        self.history.blockSignals(True)
+        self.history.clear()
+        completed = []
+        metric = HISTORY_PRESSURE_METRIC
+        for t in experiment.trials if experiment else []:
+            outcome = f"{t['result']['corrected_no']:.3f} ppm" if t["status"] == "completed" else t["status"]
+            trial_transducers = _dual_transducers(t.get("pressure"))
+            if trial_transducers:
+                for transducer in trial_transducers:
+                    value = _transducer_metric(transducer, metric)
+                    if value is not None:
+                        outcome += f" · {transducer['label']} {value:.4g} {PRESSURE_UNITS[metric]}"
+            elif metric in (t.get("pressure") or {}):
+                outcome += f" · {PRESSURE_LABELS[metric]} {t['pressure'][metric]:.4g} {PRESSURE_UNITS[metric]}"
+            elif t.get("pressure_recording"):
+                outcome += " · pressure not read yet"
+            if t.get("imported_from"):
+                outcome += " · imported"
+            item = QListWidgetItem(f"#{t['number']}  {outcome}  ·  {point_text(experiment.config, t['point'])}")
+            item.setData(Qt.ItemDataRole.UserRole, t["id"])
+            item.setToolTip(str(t))
+            self.history.addItem(item)
+            if t["id"] == selected_id:
+                self.history.setCurrentItem(item)
+            if t["status"] == "completed":
+                completed.append(t)
+        self.history.blockSignals(False)
+
+        self.plot.clear()
+        self.outcome_plot.clear()
+        self.outcome_plot.setVisible(any(t.get("pressure") for t in completed))
         if experiment:
-            planned = experiment.planned_tests
-            stats = [("Lowest NO", f"{best['result']['corrected_no']:.1f} ppm" if best is not None else "—"),
-                     ("At test", f"{best['number']:02d}" if best is not None else "—"),
-                     ("Tests", f"{completed_count}" + (f" of {planned}" if planned else ""))]
-        if stats != self._stats_shown:
-            self._stats_shown = stats
-            while self.model_stats.count():
-                self._discard(self.model_stats.takeAt(0).widget())
-            if stats:
-                self.model_stats.addWidget(_value_grid(stats))
+            dual_trials = [t for t in completed if _dual_transducers(t.get("pressure"))]
+            if dual_trials:
+                self.outcome_plot.setLabel("left", PRESSURE_LABELS[metric], units=PRESSURE_UNITS[metric])
+                for index, sensor_id in enumerate(TdmsSourceDialog.TRANSDUCER_IDS):
+                    paired = [
+                        (trial, entry, value)
+                        for trial in dual_trials
+                        if (entry := next((e for e in _dual_transducers(trial["pressure"])
+                                           if e["id"] == sensor_id), None)) is not None
+                        and (value := _transducer_metric(entry, metric)) is not None
+                    ]
+                    if paired:
+                        self.outcome_plot.plot(
+                            [tr["result"]["corrected_no"] for tr, _, _ in paired],
+                            [val for _, _, val in paired], pen=None,
+                            symbol="o" if index == 0 else "t", symbolSize=8,
+                            symbolBrush=theme.TEXT_BRIGHT, name=paired[0][1]["label"])
+            else:
+                self.outcome_plot.setLabel("left", "Pressure " + PRESSURE_LABELS[metric], units=PRESSURE_UNITS[metric])
+                paired = [t for t in completed if metric in (t.get("pressure") or {})]
+                self.outcome_plot.plot([t["result"]["corrected_no"] for t in paired],
+                                       [t["pressure"][metric] for t in paired], pen=None,
+                                       symbol="o", symbolSize=8, symbolBrush=theme.TEXT_BRIGHT)
+        best = None
+        if completed:
+            best = min(completed, key=lambda t: t["result"]["corrected_no"])
+            self.best_label.setText(f"Lowest observed: {best['result']['corrected_no']:.3f} ppm "
+                                    f"at {experiment.config.reference_o2:g}% O2 · test {best['number']}")
+            ordered = sorted(completed, key=lambda t: t["number"])
+            numbers = [t["number"] for t in ordered]
+            values = [t["result"]["corrected_no"] for t in ordered]
+            running = np.minimum.accumulate(values)
+            # The lowest so far holds until the test that beats it, so the line
+            # is drawn as steps and carried one test past the last.
+            steps_x = np.repeat(numbers + [numbers[-1] + 1], 2)[1:-1]
+            self.plot.plot(steps_x, np.repeat(running, 2), pen=pg.mkPen(theme.OK, width=2))
+            self.plot.plot(numbers, values, pen=None, symbol="o", symbolSize=7,
+                           symbolPen=None, symbolBrush=theme.TEXT_BRIGHT)
+        else:
+            self.best_label.setText("No completed tests.")
+        self._cached_completed_count = len(completed)
+        self._cached_best = best
+
+    def _refresh_axis_combos(self, experiment):
         names = experiment.config.variable_names if experiment else ()
         if tuple(self.model_axis.itemData(i) for i in range(self.model_axis.count())) != names:
             self.model_axis.blockSignals(True)
@@ -2572,6 +2535,61 @@ class OptimiserPane(QWidget):
             for combo in (self.map_x, self.map_y):
                 combo.blockSignals(False)
             self._invalidate_maps()
+
+    def refresh(self):
+        win = self.window()
+        if win is not self and win.isVisible() and not self.isVisible():
+            self._dirty = True
+            return
+        self._dirty = False
+        c = self.controller
+        experiment = c.experiment
+        pending = experiment.pending if experiment else None
+        trial_id = pending["id"] if pending else None
+        if trial_id != self._trial_id:
+            self._trial_id = trial_id
+            for key, entry in self.inputs.items():
+                entry.setText(str(c.draft.get(key, "")))
+            for box in (self.settled, self.basis):
+                box.setChecked(False)
+
+        response_active = c.response.active
+        busy = c.busy or response_active
+        armed = bool(getattr(c, "labview_armed", False))
+        capturing = c.capture is not None or c.settle_wait is not None
+        window = pending.get("window") if pending else None
+        labview_capture = (window or {}).get("labview_capture")
+        trigger_capture_active = bool(getattr(c, "trigger_capture_active", False))
+        tail = bool(getattr(c, "trigger_collecting_after_stop", False))
+        auto_pending = bool(getattr(c, "tdms_auto_pending", False))
+        pressure = pending.get("pressure") if pending else None
+        mexa = (window or {}).get("mexa")
+        history_key = self._trials_fingerprint(experiment)
+
+        by_labview = self._refresh_plan_and_actions(
+            c, experiment, pending, window, capturing, busy, armed,
+            trigger_capture_active, pressure, labview_capture, history_key)
+        self._refresh_pressure_and_photo(c, pending, capturing, window, pressure)
+        self._refresh_labview_section(c, pending, armed, by_labview, trigger_capture_active, tail, auto_pending)
+        self._refresh_summary_and_response(c, experiment, pending, window, mexa, capturing, busy, response_active)
+        self._refresh_history_and_plots(experiment, history_key)
+
+        completed_count = getattr(self, "_cached_completed_count", 0)
+        best = getattr(self, "_cached_best", None)
+        stats = None
+        if experiment:
+            planned = experiment.planned_tests
+            stats = [("Lowest NO", f"{best['result']['corrected_no']:.1f} ppm" if best is not None else "—"),
+                     ("At test", f"{best['number']:02d}" if best is not None else "—"),
+                     ("Tests", f"{completed_count}" + (f" of {planned}" if planned else ""))]
+        if stats != self._stats_shown:
+            self._stats_shown = stats
+            while self.model_stats.count():
+                self._discard(self.model_stats.takeAt(0).widget())
+            if stats:
+                self.model_stats.addWidget(_value_grid(stats))
+
+        self._refresh_axis_combos(experiment)
         self._update_map_controls()
         self._selection()
         self._refresh_lane(experiment, pending, window, capturing)

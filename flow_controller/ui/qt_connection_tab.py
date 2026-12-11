@@ -28,8 +28,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout,
     QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
-    QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSplitter,
-    QVBoxLayout, QWidget,
+    QProgressBar, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget,
 )
 
 from ..core import connection_prefs
@@ -39,6 +38,7 @@ from . import qt_motion as motion
 from . import qt_theme as theme
 from .qt_widgets import (
     Card, FlowBar, StageHeader, StatusDot, label, mono, paint_glass,
+    scrolled, set_text_color,
 )
 
 #: Sentinel row at the foot of every gas-type combo.
@@ -97,24 +97,6 @@ def _log_view(height):
     view.setFixedHeight(theme.scale(height))
     view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
     return view
-
-
-def _scrolled(widget):
-    """Wrap a column so a short window scrolls it instead of crushing it.
-
-    Qt box layouts take height from whatever allows it, and a card that has
-    been squeezed clips its own text rather than reporting that it did.  Every
-    tall column in this UI therefore lives in a scroll area with a transparent
-    viewport — opaque by default, which would punch a hole in the glass.
-    """
-    area = QScrollArea()
-    area.setWidgetResizable(True)
-    area.setFrameShape(QFrame.Shape.NoFrame)
-    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-    area.viewport().setAutoFillBackground(False)
-    widget.setAutoFillBackground(False)
-    area.setWidget(widget)
-    return area
 
 
 # ---------------------------------------------------------------------- #
@@ -356,15 +338,9 @@ class AssignRow(QFrame):
 
     def _paint_state(self):
         dimmed = not self.included
-        self._unit_label.setStyleSheet(
-            f"color: {theme.TEXT_DIM if dimmed else theme.SKY};"
-            " background: transparent;")
-        self._gas_label.setStyleSheet(
-            f"color: {theme.TEXT_DIM if dimmed else theme.LEAF};"
-            " background: transparent;")
-        self._flow_label.setStyleSheet(
-            f"color: {theme.TEXT_DIM if dimmed else theme.TEXT_MUTED};"
-            " background: transparent;")
+        set_text_color(self._unit_label, theme.TEXT_DIM if dimmed else theme.SKY)
+        set_text_color(self._gas_label, theme.TEXT_DIM if dimmed else theme.LEAF)
+        set_text_color(self._flow_label, theme.TEXT_DIM if dimmed else theme.TEXT_MUTED)
         self.gas_combo.setEnabled(self.included and not self._locked)
         self.zone_combo.setEnabled(self.included and self._zone_editable())
         self.update()
@@ -564,13 +540,11 @@ class GasTableDialog(QDialog):
         count = self._list.count()
         if count:
             self._status.setText(f"{count} gases found")
-            self._status.setStyleSheet(
-                f"color: {theme.TEXT_DIM}; background: transparent;")
+            set_text_color(self._status, theme.TEXT_DIM)
         else:
             self._status.setText(
                 'No gas table for this unit — type a name below instead.')
-            self._status.setStyleSheet(
-                f"color: {theme.WARN}; background: transparent;")
+            set_text_color(self._status, theme.WARN)
         self._apply_filter(self._filter.text())
 
     def _apply_filter(self, text):
@@ -582,8 +556,7 @@ class GasTableDialog(QDialog):
 
     def _refresh(self):
         self._status.setText('Querying…')
-        self._status.setStyleSheet(
-            f"color: {theme.TEXT_DIM}; background: transparent;")
+        set_text_color(self._status, theme.TEXT_DIM)
         self._session.query_gas_table(self._unit, self._on_table)
 
     def _on_table(self, future):
@@ -591,14 +564,12 @@ class GasTableDialog(QDialog):
             gases = future.result()
         except Exception as exc:
             self._status.setText(f'Could not reach controller: {exc}')
-            self._status.setStyleSheet(
-                f"color: {theme.DANGER_HOVER}; background: transparent;")
+            set_text_color(self._status, theme.DANGER_HOVER)
             return
         if not gases:
             self._status.setText(
                 'Controller returned no gas table — type a name below instead.')
-            self._status.setStyleSheet(
-                f"color: {theme.WARN}; background: transparent;")
+            set_text_color(self._status, theme.WARN)
             return
         self._gases = dict(gases)
         self._populate()
@@ -612,8 +583,7 @@ class GasTableDialog(QDialog):
         item = self._list.currentItem()
         if item is None or item.isHidden():
             self._status.setText('Select a gas, or type a name below.')
-            self._status.setStyleSheet(
-                f"color: {theme.WARN}; background: transparent;")
+            set_text_color(self._status, theme.WARN)
             return
         self._chosen = item.data(Qt.ItemDataRole.UserRole)
         self.accept()
@@ -711,8 +681,8 @@ class ConnectionTab(QWidget):
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setChildrenCollapsible(False)
-        splitter.addWidget(_scrolled(self._build_steps()))
-        splitter.addWidget(_scrolled(self._build_monitor()))
+        splitter.addWidget(scrolled(self._build_steps()))
+        splitter.addWidget(scrolled(self._build_monitor()))
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([theme.scale(STEPS_WIDTH), theme.scale(900)])
@@ -1220,13 +1190,11 @@ class ConnectionTab(QWidget):
             self.autocalc_label.setText('')
         elif problems:
             self.autocalc_label.setText('Auto-calc: unavailable')
-            self.autocalc_label.setStyleSheet(
-                f"color: {theme.WARN}; background: transparent;")
+            set_text_color(self.autocalc_label, theme.WARN)
             self.autocalc_label.setToolTip('\n'.join(problems))
         else:
             self.autocalc_label.setText(f'Auto-calc: {_config_label(config)}')
-            self.autocalc_label.setStyleSheet(
-                f"color: {theme.OK}; background: transparent;")
+            set_text_color(self.autocalc_label, theme.OK)
             self.autocalc_label.setToolTip('')
 
     def _open_gas_dialog(self, unit):
@@ -1304,8 +1272,7 @@ class ConnectionTab(QWidget):
             hint = 'Reconnect to start the live readings again.'
         self.conn_status.setText(text)
         self.conn_status.setToolTip(hint)
-        self.conn_status.setStyleSheet(
-            f"color: {color}; background: transparent;")
+        set_text_color(self.conn_status, color)
         self.conn_dot.set_color(color)
 
     def _on_connection(self, connected):
@@ -1328,8 +1295,7 @@ class ConnectionTab(QWidget):
         if not available:
             return
         self.autocalc_label.setText(f'Auto-calc: {_config_label(config)}')
-        self.autocalc_label.setStyleSheet(
-            f"color: {theme.OK}; background: transparent;")
+        set_text_color(self.autocalc_label, theme.OK)
 
     def _on_monitoring(self, monitoring):
         self._paint_connection()
@@ -1346,8 +1312,7 @@ class ConnectionTab(QWidget):
         color = {'ok': theme.OK, 'warn': theme.WARN,
                  'danger': theme.DANGER_HOVER}.get(kind, theme.TEXT_DIM)
         self.restart_status.setText(text)
-        self.restart_status.setStyleSheet(
-            f"color: {color}; background: transparent;")
+        set_text_color(self.restart_status, color)
         self._restart_timer.start()
 
     def _on_poll_rate(self, hz, ms):

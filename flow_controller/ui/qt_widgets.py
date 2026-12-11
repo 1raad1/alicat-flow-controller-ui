@@ -27,7 +27,8 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-    QMenu, QPushButton, QSizePolicy, QVBoxLayout, QWidget, QWidgetAction,
+    QMenu, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QWidgetAction,
 )
 
 from ..core import unit_prefs
@@ -61,6 +62,37 @@ def ui_font(size=9, bold=False):
     return font
 
 
+def set_variant(widget, variant):
+    """Update a widget's ``variant`` dynamic property only when it changes."""
+    if widget.property('variant') == variant:
+        return
+    widget.setProperty('variant', variant)
+    style = widget.style()
+    style.unpolish(widget)
+    style.polish(widget)
+
+
+def set_text_color(widget, color):
+    """Apply a transparent-background text colour only when it changes."""
+    if getattr(widget, '_cached_text_color', None) == color:
+        return
+    widget._cached_text_color = color
+    widget.setStyleSheet(f"color: {color}; background: transparent;")
+
+
+def scrolled(widget, *, transparent=True):
+    """Wrap ``widget`` in a frameless, vertically-scrolling QScrollArea."""
+    area = QScrollArea()
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.Shape.NoFrame)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    if transparent:
+        area.viewport().setAutoFillBackground(False)
+        widget.setAutoFillBackground(False)
+    area.setWidget(widget)
+    return area
+
+
 def label(text, *, color=None, size=9, bold=False, monospace=False,
           object_name=None):
     widget = QLabel(text)
@@ -75,8 +107,7 @@ def label(text, *, color=None, size=9, bold=False, monospace=False,
     widget.setProperty('pt', int(round(size)))
     if monospace:
         widget.setProperty('face', 'mono')
-    widget.setStyleSheet(
-        f"color: {color or theme.TEXT}; background: transparent;")
+    set_text_color(widget, color or theme.TEXT)
     return widget
 
 
@@ -664,77 +695,53 @@ class UnitCard(QFrame):
         prefs_grid.setVerticalSpacing(2)
         prefs_grid.setContentsMargins(0, 1, 0, 0)
 
-        prefs_grid.addWidget(label('FULL SCALE', color=theme.TEXT_DIM, size=7),
-                             0, 0)
-        self.scale_spin = QDoubleSpinBox()
-        # Same ceiling as the store applies, so a value the box accepts is
-        # never quietly clamped on its way to disk.
-        self.scale_spin.setRange(0.0, unit_prefs.MAX_FULL_SCALE)
-        self.scale_spin.setDecimals(1)
-        self.scale_spin.setSingleStep(1.0)
-        # Zero is not a scale, so it is the way to ask for the old behaviour:
-        # the bar spanning the largest thing the line has been asked for.
-        self.scale_spin.setSpecialValueText('auto')
-        self.scale_spin.setAlignment(Qt.AlignmentFlag.AlignRight)
-        self.scale_spin.setValue(float(declared_scale or 0.0))
-        self.scale_spin.setToolTip(
+        def _pref_spin(row_idx, title_text, unit_text, ceiling, decimals, step,
+                       special, initial, tip, slot):
+            prefs_grid.addWidget(label(title_text, color=theme.TEXT_DIM, size=7),
+                                 row_idx, 0)
+            spin = QDoubleSpinBox()
+            spin.setRange(0.0, ceiling)
+            spin.setDecimals(decimals)
+            spin.setSingleStep(step)
+            spin.setSpecialValueText(special)
+            spin.setAlignment(Qt.AlignmentFlag.AlignRight)
+            spin.setValue(float(initial or 0.0))
+            spin.setToolTip(tip)
+            spin.setMinimumWidth(theme.scale(66))
+            spin.setMaximumWidth(theme.scale(84))
+            spin.valueChanged.connect(slot)
+            prefs_grid.addWidget(spin, row_idx, 1)
+            prefs_grid.addWidget(label(unit_text, color=theme.TEXT_DIM, size=7),
+                                 row_idx, 2)
+            return spin
+
+        self.scale_spin = _pref_spin(
+            0, 'FULL SCALE', 'SLPM', unit_prefs.MAX_FULL_SCALE, 1, 1.0, 'auto',
+            declared_scale,
             "This meter's full scale in SLPM, which sets the span of the "
             "tracking bar. The controllers do not report it, so it is "
             "remembered per unit between runs. 'auto' scales the bar from the "
-            "largest flow or setpoint this line has been asked for instead.")
-        self.scale_spin.valueChanged.connect(self._emit_full_scale)
-        prefs_grid.addWidget(self.scale_spin, 0, 1)
-        prefs_grid.addWidget(label('SLPM', color=theme.TEXT_DIM, size=7), 0, 2)
-
-        ramp_caption = label('RAMP', color=theme.TEXT_DIM, size=7)
-        # The gap that separates the two settings.  A spacer column would have
-        # to be given a minimum width, and a fixed column in this grid is what
-        # widened every card the last time this block was laid out.
-        ramp_row, ramp_column = 2, 0
-        prefs_grid.addWidget(ramp_caption, ramp_row, ramp_column)
-        self.ramp_spin = QDoubleSpinBox()
-        self.ramp_spin.setRange(0.0, unit_prefs.MAX_RAMP_RATE)
-        self.ramp_spin.setDecimals(2)
-        self.ramp_spin.setSingleStep(0.5)
-        # No rate is the honest default: the controller is told the setpoint and
-        # goes there at whatever pace its own valve manages.
-        self.ramp_spin.setSpecialValueText('step')
-        self.ramp_spin.setAlignment(Qt.AlignmentFlag.AlignRight)
-        self.ramp_spin.setValue(float(declared_ramp or 0.0))
-        self.ramp_spin.setToolTip(
+            "largest flow or setpoint this line has been asked for instead.",
+            self._emit_full_scale)
+        self.max_flow_spin = _pref_spin(
+            1, 'MAX FLOW', 'SLPM', unit_prefs.MAX_COMMAND_FLOW, 1, 1.0, 'none',
+            declared_max_flow,
+            "Largest setpoint this application may command to this controller, "
+            "in SLPM. This is a safety limit for every control path and is "
+            "separate from FULL SCALE, which only sets the bar display.",
+            self._emit_max_flow)
+        self.ramp_spin = _pref_spin(
+            2, 'RAMP', 'SLPM/s', unit_prefs.MAX_RAMP_RATE, 2, 0.5, 'step',
+            declared_ramp,
             "How fast this line may move, in SLPM per second. Every setpoint "
             "this application writes to the unit is walked at this rate -- "
             "typed here, driven by the ignition sequence, or replayed from a "
             "recording. 'step' writes the setpoint in one go and lets the "
-            "controller travel at its own pace.")
-        self.ramp_spin.valueChanged.connect(self._emit_ramp_rate)
-        prefs_grid.addWidget(self.ramp_spin, ramp_row, ramp_column + 1)
-        prefs_grid.addWidget(label('SLPM/s', color=theme.TEXT_DIM, size=7),
-                             ramp_row, ramp_column + 2)
+            "controller travel at its own pace.",
+            self._emit_ramp_rate)
 
-        prefs_grid.addWidget(label('MAX FLOW', color=theme.TEXT_DIM, size=7),
-                             1, 0)
-        self.max_flow_spin = QDoubleSpinBox()
-        self.max_flow_spin.setRange(0.0, unit_prefs.MAX_COMMAND_FLOW)
-        self.max_flow_spin.setDecimals(1)
-        self.max_flow_spin.setSingleStep(1.0)
-        self.max_flow_spin.setSpecialValueText('none')
-        self.max_flow_spin.setAlignment(Qt.AlignmentFlag.AlignRight)
-        self.max_flow_spin.setValue(float(declared_max_flow or 0.0))
-        self.max_flow_spin.setToolTip(
-            "Largest setpoint this application may command to this controller, "
-            "in SLPM. This is a safety limit for every control path and is "
-            "separate from FULL SCALE, which only sets the bar display.")
-        self.max_flow_spin.valueChanged.connect(self._emit_max_flow)
-        prefs_grid.addWidget(self.max_flow_spin, 1, 1)
-        prefs_grid.addWidget(label('SLPM', color=theme.TEXT_DIM, size=7), 1, 2)
-
-        # Ramping off outright, which is not the same as no rate: with no rate
-        # this application still walks the pilot and the two air lines over a
-        # minimum move time, because a step edge on those is a flame risk.  Off
-        # defeats that as well, so it is a latch that goes red rather than
-        # another number, and the rate box greys out beside it to say plainly
-        # that whatever figure is in it is not in force.
+        # Ramping off outright defeats the pilot/air minimum move-time safety
+        # walk as well, so it is a red latch rather than another number.
         self.ramp_off_btn = QPushButton('OFF')
         self.ramp_off_btn.setCheckable(True)
         self.ramp_off_btn.setProperty('density', 'compact')
@@ -745,17 +752,8 @@ class UnitCard(QFrame):
             "including on the pilot and the two air lines, which are never "
             "otherwise stepped. Remembered between runs.")
         self.ramp_off_btn.toggled.connect(self._on_ramp_off_toggled)
-        prefs_grid.addWidget(self.ramp_off_btn, ramp_row, ramp_column + 3)
+        prefs_grid.addWidget(self.ramp_off_btn, 2, 3)
         self.set_ramp_disabled(declared_ramp_off)
-
-        # Left to their own hints the two boxes are wide enough to push the
-        # card past the width of the column it lives in, and neither operation
-        # column scrolls sideways.  A minimum they may shrink to, a maximum
-        # they may not grow past, and the stretch beyond the last column, so
-        # spare width goes to the empty space rather than into the controls.
-        for spin in (self.scale_spin, self.ramp_spin, self.max_flow_spin):
-            spin.setMinimumWidth(theme.scale(66))
-            spin.setMaximumWidth(theme.scale(84))
         prefs_grid.setColumnStretch(4, 1)
 
         self.settings_button = QPushButton('☰')
@@ -1046,9 +1044,7 @@ class UnitCard(QFrame):
             return
         self._unsent = unsent
         self._entry_caption.setText('NOT SENT' if unsent else 'SETPOINT')
-        self._entry_caption.setStyleSheet(
-            f"color: {theme.WARN if unsent else theme.TEXT_DIM};"
-            ' background: transparent;')
+        set_text_color(self._entry_caption, theme.WARN if unsent else theme.TEXT_DIM)
         self.unsent_changed.emit()
 
     def _emit_full_scale(self, value):
@@ -1076,61 +1072,42 @@ class UnitCard(QFrame):
 
     def _apply_ramp_off(self, off):
         """Dress the ramp controls for the state they are actually in."""
-        # Keep the stored rate editable while ramping is off. A disabled spin
-        # box lets clicks fall through to its QMenu and dismiss the settings
-        # popup, and it prevents an operator preparing the rate before turning
-        # pacing back on. The red OFF latch remains the source of truth about
-        # whether this value is currently active.
+        # Keep the stored rate editable while ramping is off so clicks do not
+        # dismiss the QMenu and operators can prepare a rate beforehand.
         self.ramp_spin.setEnabled(True)
         self.ramp_spin.setToolTip(
             "How fast this line may move, in SLPM per second. The value can be "
             "edited while ramping is OFF, but it takes effect only after the "
             "red OFF latch is cleared. 'step' means no declared rate.")
-        # Red while ramping is off: this is the one control on the card that
-        # takes a protection away rather than changing a number, and it should
-        # not look like the rest of the settings while it is doing that.
-        self.ramp_off_btn.setProperty('variant', 'danger' if off else 'quiet')
-        # A property a stylesheet selects on is read at polish time, so the
-        # widget has to be told to look again.
-        self.ramp_off_btn.style().unpolish(self.ramp_off_btn)
-        self.ramp_off_btn.style().polish(self.ramp_off_btn)
+        set_variant(self.ramp_off_btn, 'danger' if off else 'quiet')
 
     def set_caption(self, text):
         """Replace the line under the gas name."""
         self._caption.setText(text)
 
+    def _set_guarded(self, guard_attr, setter, value):
+        setattr(self, guard_attr, True)
+        try:
+            setter(value)
+        finally:
+            setattr(self, guard_attr, False)
+
     def set_declared_scale(self, scale):
         """Show a full scale that was set elsewhere, without re-announcing it."""
         self._declared_scale = None if not scale else float(scale)
-        self._scale_guard = True
-        try:
-            self.scale_spin.setValue(float(scale or 0.0))
-        finally:
-            self._scale_guard = False
+        self._set_guarded('_scale_guard', self.scale_spin.setValue, float(scale or 0.0))
 
     def set_declared_ramp(self, rate):
         """Show a ramp rate that was set elsewhere, without re-announcing it."""
-        self._ramp_guard = True
-        try:
-            self.ramp_spin.setValue(float(rate or 0.0))
-        finally:
-            self._ramp_guard = False
+        self._set_guarded('_ramp_guard', self.ramp_spin.setValue, float(rate or 0.0))
 
     def set_declared_max_flow(self, maximum):
         """Show a command ceiling set elsewhere, without re-announcing it."""
-        self._max_flow_guard = True
-        try:
-            self.max_flow_spin.setValue(float(maximum or 0.0))
-        finally:
-            self._max_flow_guard = False
+        self._set_guarded('_max_flow_guard', self.max_flow_spin.setValue, float(maximum or 0.0))
 
     def set_ramp_disabled(self, off):
         """Show a ramp-off state set elsewhere, without re-announcing it."""
-        self._ramp_guard = True
-        try:
-            self.ramp_off_btn.setChecked(bool(off))
-        finally:
-            self._ramp_guard = False
+        self._set_guarded('_ramp_guard', self.ramp_off_btn.setChecked, bool(off))
         # ``setChecked`` only fires when the state actually changes, and this
         # is also the call that dresses a card built already off.
         self._apply_ramp_off(bool(off))
@@ -1246,8 +1223,8 @@ class StateBanner(QFrame):
         layout.addWidget(self._text)
         layout.addStretch(1)
         self._color = QColor(theme.TEXT_MUTED)
-        self._state = ('idle', 'IDLE — calculate targets first')
-        self.set_state(*self._state)
+        self._state = None
+        self.set_state('idle', 'IDLE — calculate targets first')
 
     def state(self):
         """The current ``(kind, text)`` — so a rebuilt view can be put back
@@ -1267,6 +1244,9 @@ class StateBanner(QFrame):
                     rim_high=(rim.red(), rim.green(), rim.blue(), 165))
 
     def set_state(self, kind, text):
+        new_state = (kind, text)
+        if new_state == self._state:
+            return
         colors = {
             'idle': theme.TEXT_MUTED,
             'ready': theme.WARN,
@@ -1274,9 +1254,9 @@ class StateBanner(QFrame):
             'fault': '#f87171',
         }
         color = colors.get(kind, colors['idle'])
-        self._state = (kind, text)
+        self._state = new_state
         self._color = QColor(color)
         self._dot.set_color(color)
-        self._text.setStyleSheet(f"color: {color}; background: transparent;")
+        set_text_color(self._text, color)
         self._text.setText(text)
         self.update()
