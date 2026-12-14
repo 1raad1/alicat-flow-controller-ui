@@ -10,7 +10,8 @@ from mexa_bridge.records import (AuditLog, CHANNEL_FIELDS, ReceivedSample, RECEI
 from mexa_bridge.transport import StreamClient
 from mexa_bridge.relay import RelayReceiver
 from mexa_bridge.relay import validate_key
-from mexa_bridge.quick_tunnel import HostStatus, QuickTunnelHost
+from mexa_bridge.quick_tunnel import HostError, HostStatus, QuickTunnelHost
+from mexa_bridge import wormhole
 
 
 class MexaController(QObject):
@@ -20,6 +21,7 @@ class MexaController(QObject):
     _incoming = Signal(int, object)
     _status = Signal(int, bool, str)
     _host_update = Signal(int, object)
+    _account_update = Signal(object, str, bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -42,26 +44,82 @@ class MexaController(QObject):
         self._incoming.connect(self._receive, Qt.ConnectionType.QueuedConnection)
         self._status.connect(self._set_status, Qt.ConnectionType.QueuedConnection)
         self._host_update.connect(self._host_changed, Qt.ConnectionType.QueuedConnection)
+        # Wormhole sign-in, needed only for a fixed tunnel name. The account is a
+        # GitHub user name, '' when signed out, or None while it is not known.
+        self.wormhole_account = None
+        self.wormhole_account_message = ""
+        self.wormhole_account_busy = False
+        self._account_stop = threading.Event()
+        self._account_update.connect(self._account_changed, Qt.ConnectionType.QueuedConnection)
         self.timer = QTimer(self)
         self.timer.setInterval(500)
         self.timer.timeout.connect(self._tick)
         self._csv_cache_sample = None
         self._csv_cache_fields = None
 
-    def start_temporary_host(self, token, directory=None, *, save_logs=True, executable=""):
+    def start_temporary_host(self, token, directory=None, *, save_logs=True, executable="", fixed_name=""):
+        """Start the relay; ``fixed_name`` keeps one Wormhole address instead of a random one."""
         if self.client is not None or self.temporary_host is not None:
             raise ValueError("Disconnect MEXA and stop the current temporary relay first")
         validate_key(token)
         if save_logs and not str(directory or "").strip():
             raise ValueError("Choose a received-data log directory or turn off receiver logging")
+        fixed_name = wormhole.fixed_name(fixed_name)  # refuse a bad name before anything starts
         self._host_generation += 1
         generation = self._host_generation
         self._host_pending = (token, directory, save_logs)
         self.host_status = HostStatus("starting", "Preparing temporary relay…")
         self.temporary_host = QuickTunnelHost(lambda status: self._host_update.emit(generation, status), executable,
-                                              avoid=token)
+                                              avoid=token, fixed_name=fixed_name)
         self.changed.emit()
         self.temporary_host.start()
+
+    def check_wormhole_account(self, executable=""):
+        """Ask the helper already on this PC who it is signed in as; downloads nothing."""
+        self._account_task(executable, sign_in=False)
+
+    def sign_in_wormhole(self, executable=""):
+        """Run the helper's GitHub sign-in in the browser, fetching the helper first if needed."""
+        self._account_task(executable, sign_in=True)
+
+    def _account_task(self, executable, *, sign_in):
+        if self.wormhole_account_busy:
+            return
+        self.wormhole_account_busy = True
+        if sign_in:
+            self.wormhole_account_message = "Approve access in the browser window that opens (within two minutes)…"
+        stop, known = self._account_stop, self.wormhole_account
+
+        def report(account, message, finished):
+            if not stop.is_set():
+                try:
+                    self._account_update.emit(account, message, finished)
+                except RuntimeError:  # the application closed while the browser was open
+                    pass
+
+        def work():
+            account, message = known, ""
+            try:
+                if sign_in:
+                    helper = wormhole.prepare_helper(executable, stop, lambda text: report(known, text, False))
+                    account = wormhole.sign_in(helper, stop)
+                else:
+                    helper = wormhole.cached_helper(executable)
+                    account = wormhole.account(helper) if helper else None
+            except HostError as exc:
+                message = str(exc)
+            except Exception:
+                message = "Wormhole sign-in could not be completed."
+            report(account, message, True)
+
+        threading.Thread(target=work, name="mexa-wormhole-account", daemon=True).start()
+        self.changed.emit()
+
+    def _account_changed(self, account, message, finished):
+        self.wormhole_account, self.wormhole_account_message = account, message
+        if finished:
+            self.wormhole_account_busy = False
+        self.changed.emit()
 
     def connect_temporary_host(self, token, directory=None, *, save_logs=True):
         if self.temporary_host is None or self.host_status.state != "ready":
@@ -317,6 +375,7 @@ class MexaController(QObject):
         return result
 
     def shutdown(self):
+        self._account_stop.set()  # ends a sign-in that is still waiting for the browser
         self.timer.stop()
         self.disconnect_bridge()
         self._host_pending = None

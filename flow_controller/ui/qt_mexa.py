@@ -13,6 +13,8 @@ from mexa_bridge.records import (
 )
 from mexa_bridge.relay import format_pairing_text, wormhole_code
 from mexa_bridge.transport import validate_key
+from mexa_bridge.wormhole import fixed_name
+from ..core import mexa_prefs
 from . import qt_theme as theme
 from .qt_widgets import (
     Card, StatusDot, divider, label, mono, scrolled, set_text_color,
@@ -200,7 +202,8 @@ class MexaTab(QWidget):
             help_text=(
                 "Hosts a private loopback relay and publishes it via Wormhole. "
                 "Wormhole can see forwarded measurements. Temporary tunnels have no guaranteed uptime; "
-                "keep this PC awake. Each start creates a new URL and publisher key."
+                "keep this PC awake. Each start creates a new publisher key, and a new URL unless a "
+                "fixed address is set."
             ),
         )
         self.host_consent = QCheckBox("Allow temporary publishing through Wormhole")
@@ -210,6 +213,31 @@ class MexaTab(QWidget):
             "Shared key above, then start the relay and copy the pairing details to the analyser PC.",
             muted=True,
         ))
+
+        # A fixed address: the same tunnel name after a dropped link and in the next session.
+        self._prefs = mexa_prefs.load()
+        self._account_checked = False
+        fixed_form = QFormLayout()
+        fixed_form.setSpacing(theme.PAD_XS + 2)
+        fixed_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        self.fixed_name = QLineEdit(self._prefs.get("wormhole_fixed_name", ""))
+        self.fixed_name.setMinimumWidth(0)
+        self.fixed_name.setFont(mono(10))
+        self.fixed_name.setMaxLength(32)
+        self.fixed_name.setPlaceholderText("Optional name, e.g. rig-7k2m9x (blank: new random address)")
+        self.fixed_name.setToolTip(
+            "3–32 lowercase letters, digits or hyphens. The address becomes wss://<name>.wormhole.bar/mexa. "
+            "Anyone who knows the address can try publisher keys, so use a name that is hard to guess."
+        )
+        self.sign_in = QPushButton("Sign in with GitHub…")
+        self.sign_in.setToolTip(
+            "Opens the browser for Wormhole's own GitHub sign-in (read-only profile access). "
+            "Needed once on this PC before a fixed address can be used."
+        )
+        fixed_form.addRow("Fixed address", _field_with_button(self.fixed_name, self.sign_in))
+        self.host_panel.add_layout(fixed_form)
+        self.fixed_hint = note("", muted=True)
+        self.host_panel.add(self.fixed_hint)
 
         host_actions = QHBoxLayout()
         host_actions.setSpacing(theme.PAD_SM)
@@ -388,6 +416,9 @@ class MexaTab(QWidget):
         self._reading_color = None
         self.host_consent.toggled.connect(self.refresh)
         self.start_host.clicked.connect(self._toggle_host)
+        self.sign_in.clicked.connect(
+            lambda: self.controller.sign_in_wormhole(self.helper_path.text().strip()))
+        self.fixed_name.returnPressed.connect(self._submit_primary)
         self.helper_browse.clicked.connect(self._helper_folder)
         self.copy_url.clicked.connect(lambda: self._copy_with_feedback(self.copy_url, "Copy URL", self.public_url.text()))
         self.copy_publisher.clicked.connect(
@@ -414,6 +445,10 @@ class MexaTab(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        if not self._account_checked:
+            # Reads the helper's sign-in state once; contacts nothing and downloads nothing.
+            self._account_checked = True
+            self.controller.check_wormhole_account(self.helper_path.text().strip())
         if self._dirty:
             self._dirty = False
             self.refresh()
@@ -489,13 +524,21 @@ class MexaTab(QWidget):
             self.host_status.setText("Confirm that publishing through Wormhole is permitted before starting.")
             return
         try:
+            # The helper itself says whether this PC is signed in; no guess is made here.
+            name = fixed_name(self.fixed_name.text())
             self.controller.start_temporary_host(
                 self.token.text().strip(), self.directory.text().strip(),
                 save_logs=self.save_logs.isChecked(),
                 executable=self.helper_path.text().strip(),
+                fixed_name=name,
             )
         except (ValueError, OSError) as exc:
             self.host_status.setText(str(exc))
+            return
+        _set_text_if_changed(self.fixed_name, name)
+        if name != self._prefs.get("wormhole_fixed_name", ""):
+            self._prefs = {"wormhole_fixed_name": name} if name else {}
+            mexa_prefs.save(self._prefs)
 
     def _helper_folder(self):
         path, _ = QFileDialog.getOpenFileName(self, "Select official Wormhole executable", self.helper_path.text())
@@ -664,8 +707,19 @@ class MexaTab(QWidget):
             (host_mode and not connected and self.host_consent.isChecked())
         )
         set_variant(self.start_host, "danger" if hosting else ("accent" if self.start_host.isEnabled() else ""))
-        for widget in (self.host_consent, self.helper_path, self.helper_browse):
+        for widget in (self.host_consent, self.helper_path, self.helper_browse, self.fixed_name):
             widget.setEnabled(not hosting and not connected)
+        self.sign_in.setEnabled(not hosting and not connected and not c.wormhole_account_busy)
+        if c.wormhole_account_message:
+            account = c.wormhole_account_message
+        elif c.wormhole_account:
+            account = f"Signed in to Wormhole as {c.wormhole_account}."
+        else:
+            account = "" if c.wormhole_account is None else "Not signed in to Wormhole on this PC yet."
+        _set_text_if_changed(self.fixed_hint, (
+            "With a name, the tunnel keeps one address after a dropped link and between sessions, so the "
+            "analyser bridge reconnects by itself. It needs a one-time GitHub sign-in on this PC. "
+            "A Wormhole account holds 3 names for good, so choose one and keep it. " + account).strip())
 
     def _refresh_pairing(self, host_mode):
         hs = self.controller.host_status

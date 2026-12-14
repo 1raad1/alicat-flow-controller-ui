@@ -8,3 +8,4 @@ Logs/*.csv
 Logs/*.xlsx
 connection_prefs.json
 
+mexa_prefs.json

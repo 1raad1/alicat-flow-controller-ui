@@ -32,6 +32,12 @@ class QtMexaTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
+        # Never the operator's own remembered tunnel name or Wormhole sign-in.
+        isolate = (patch.dict(os.environ, {"FLOW_CONTROLLER_MEXA_PREFS": str(Path(self.directory.name) / "mexa_prefs.json")}),
+                   patch("mexa_bridge.wormhole.cached_helper", return_value=None))
+        for item in isolate:
+            item.start()
+            self.addCleanup(item.stop)
         self.controller = MexaController()
         self.addCleanup(self.controller.shutdown)
 
@@ -176,7 +182,10 @@ class QtMexaTests(unittest.TestCase):
             self.assertTrue(tab.start_host.isEnabled())
             tab._start_host()
             start.assert_called_once_with(tab.token.text(), tab.directory.text(), save_logs=False,
-                                          executable="C:/trusted/wormhole.exe")
+                                          executable="C:/trusted/wormhole.exe", fixed_name="")
+            tab.fixed_name.setText(" Rig-7K2 ")
+            tab._start_host()
+            self.assertEqual(start.call_args.kwargs["fixed_name"], "rig-7k2")
 
     def test_relay_toggle_follows_host_state_and_can_stop_while_starting(self):
         from dataclasses import replace
