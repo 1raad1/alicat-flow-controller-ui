@@ -5,15 +5,48 @@ import os
 from pathlib import Path
 import platform
 import re
+import subprocess
 import tempfile
 import time
 import urllib.request
 import zipfile
 
-from .quick_tunnel import HostError, file_digest
+from .quick_tunnel import HostError, file_digest, helper_environment
 
 
 VERSION = "0.2.1"
+# Names the Wormhole relay never grants (edge/src/tunnel.ts at v0.2.1).
+RESERVED_NAMES = frozenset(("www", "api", "relay", "admin", "mail", "app", "dashboard"))
+SIGN_IN_NEEDED = ("A fixed tunnel name needs a one-time GitHub sign-in to Wormhole on this PC. "
+                  "Click 'Sign in with GitHub', then start the relay again.")
+# What the relay answers when it refuses a name, and the fixed text shown for it.
+# The second field is True when waiting can clear it.
+_REFUSALS = (
+    ("is already in use", True, ""),
+    ("is reserved by another user", False,
+     "That fixed tunnel name belongs to another Wormhole account. Choose a different name."),
+    ("is reserved", False, "That fixed tunnel name is reserved by Wormhole. Choose a different name."),
+    ("Invalid subdomain", False,
+     "Wormhole refused the fixed tunnel name. Use 3–32 lowercase letters, digits or hyphens."),
+    ("Subdomain limit reached", False,
+     "This Wormhole account already holds its 3 fixed names and cannot release one. "
+     "Use one of the names it already holds."),
+    ("Invalid or expired token", False, SIGN_IN_NEEDED),
+    ("Authentication required", False, SIGN_IN_NEEDED),
+)
+
+
+def fixed_name(text):
+    """The operator's fixed tunnel name in the form Wormhole accepts, or '' for none."""
+    name = str(text or "").strip().lower()
+    if not name:
+        return ""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,30}[a-z0-9]", name):
+        raise HostError("A fixed tunnel name is 3–32 lowercase letters, digits or hyphens, "
+                        "starting and ending with a letter or digit.")
+    if name in RESERVED_NAMES:
+        raise HostError("That fixed tunnel name is reserved by Wormhole. Choose a different name.")
+    return name
 ARCHIVE_SIZE = 3645741
 ARCHIVE_SHA256 = "2ce5e4ae45044231d31d42f221bbe1dee4af3b1f434c286d82f15ac540e8e0a7"
 WINDOWS_SIZE = 8969216
@@ -31,6 +64,17 @@ def tunnel_event(line):
     if "x509:" in line or "failed to verify certificate" in line:
         return "error", ("Wormhole TLS certificate verification failed. Check PC time and ask IT about filtering. "
                          "Certificate verification was not bypassed.")
+    if line == "Error: custom subdomains require authentication. Run 'wormhole login' first":
+        return "error", SIGN_IN_NEEDED
+    # A refused fixed name. Anchored on the helper's own warning, so text a
+    # stranger puts in a request cannot be read as a refusal.
+    refused = re.fullmatch(r"(?:\S+ )?WRN (?:disconnected from relay|re-registration failed) "
+                           r"error=.*registration failed: (.*)", line)
+    if refused:
+        for phrase, waiting_helps, message in _REFUSALS:
+            if phrase in refused[1]:
+                return ("name_busy", "") if waiting_helps else ("error", message)
+        return None
     match = re.fullmatch(
         r"(?:\S+ )?INF (?:tunnel established|reconnected) url=https://"
         r"([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.wormhole\.bar)", line)
@@ -43,10 +87,70 @@ def tunnel_event(line):
     return None
 
 
-def helper_command(executable, port):
-    # Anonymous tunnel: no login/config, no inspector, and no helper updater.
+def helper_command(executable, port, name=""):
+    # No inspector and no helper updater. Without a name the tunnel is anonymous
+    # and its address is random; with one the helper uses its own stored sign-in.
     # Wormhole targets localhost; RelayService binds only 127.0.0.1.
-    return [str(executable), "http", str(port), "--headless", "--no-inspect"]
+    command = [str(executable), "http", str(port), "--headless", "--no-inspect"]
+    return command + ["--subdomain", name] if name else command
+
+
+def _hidden():
+    return subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
+
+def account(executable):
+    """GitHub user the helper is signed in as: a name, '' for none, None if it cannot say.
+
+    ``wormhole status`` reads the helper's own file and contacts nothing.
+    """
+    try:
+        result = subprocess.run([str(executable), "status"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=5,
+                                env=helper_environment(), creationflags=_hidden())
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = result.stdout.decode("utf-8", errors="replace")
+    match = re.search(r"^Logged in as: ([A-Za-z0-9-]{1,39})\s*$", text, re.MULTILINE)
+    if match:
+        return match[1]
+    return "" if re.search(r"^Not logged in\.\s*$", text, re.MULTILINE) else None
+
+
+def sign_in(executable, stop):
+    """Run the helper's own GitHub sign-in, which opens the browser; return the user name.
+
+    The helper keeps the resulting token in its own file. This app never reads it.
+    """
+    try:
+        process = subprocess.Popen([str(executable), "login"], stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   env=helper_environment(), creationflags=_hidden())
+    except OSError:
+        raise HostError("Could not start the Wormhole helper for sign-in.") from None
+    deadline = time.monotonic() + 150  # the helper itself gives up after two minutes
+    try:
+        while process.poll() is None:
+            if stop.wait(.2) or time.monotonic() > deadline:
+                raise HostError("Wormhole sign-in was cancelled or timed out.")
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(2)
+    name = account(executable)
+    if not name:
+        raise HostError("Wormhole sign-in did not finish. Approve access in the browser "
+                        "within two minutes, then try again.")
+    return name
+
+
+def cached_helper(selected=""):
+    """The helper that would be used, if it is already on this PC; never downloads."""
+    try:
+        candidate = Path(selected) if selected else default_helper_path()
+        return candidate if candidate.is_absolute() and candidate.is_file() else None
+    except (HostError, OSError):
+        return None
 
 
 def default_helper_path():

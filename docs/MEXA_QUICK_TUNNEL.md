@@ -25,6 +25,8 @@ that measurements are suitable for experimental use.
    on this PC)**.
    Type the shared key. Choose whether to save received logs and select a
    folder if logging is on. Live optimiser capture requires receiver logs.
+   To keep one address through dropped links, also set a
+   [fixed address](#fixed-address-optional).
 4. Confirm UCL permits the service and the transfer of your data. Tick
    **Allow temporary publishing through Wormhole**, then click
    **Start temporary relay**. The app prepares the helper and connects the
@@ -59,11 +61,51 @@ Closing the flow app also stops its host. These actions add no burner commands.
 An interruption invalidates live capture; the operator must restart capture
 after the connection recovers. Stale readings cannot become optimiser inputs.
 
-The sender retries when its connection drops. If the Wormhole helper
-re-registers with a different public address, the flow app displays the new
+The sender retries when its connection drops. Without a fixed address,
+Wormhole gives the helper a new random public address every time its link to
+Wormhole drops and comes back, however briefly. The flow app displays the new
 URL and asks you to copy it to the bridge and reconnect. The publisher key
 stays the same during that host session. Stop/start creates fresh keys and a
 new address, so enter both again. If recovery times out, start a fresh session.
+
+With a [fixed address](#fixed-address-optional) the address does not change,
+so the bridge's own retry reconnects it and nothing has to be copied. Live
+capture still has to be restarted after any interruption.
+
+## Fixed address (optional)
+
+Type a name in **Fixed address** before starting the relay and the tunnel is
+always `wss://<name>.wormhole.bar/mexa`: after a dropped link, and again in
+the next session. The flow app remembers the name (never a key) in
+`mexa_prefs.json`. Leave the box blank for a random address, as before.
+
+1. Click **Sign in with GitHub…** once on the flow PC. The helper opens the
+   browser for Wormhole's own GitHub sign-in, which asks for read-only access
+   to your public profile, and waits two minutes for you to approve it. The
+   helper keeps the resulting token in `%USERPROFILE%\.wormhole\config.json`;
+   the flow app never reads it. The card then shows who is signed in.
+2. Choose a name of 3–32 lowercase letters, digits or hyphens. Wormhole
+   reserves it for your account the first time it is used. **An account holds
+   at most three names and Wormhole offers no way to release one**, so choose
+   one name and keep it. Anyone who knows the address can try publisher keys,
+   so do not use a name that is easy to guess; `rig-7k2m9x` is better than
+   `ucl-burner`.
+3. Start the relay and give the bridge the tunnel code once. The publisher key
+   is still new on every start, so type its four digits into the bridge at the
+   start of each session.
+
+While the relay runs with a fixed address, a dropped link is waited out for as
+long as it lasts instead of failing after 90 seconds. If the helper stays
+offline for 90 seconds or exits, the app replaces it and the new helper
+registers the same address with the same keys. The relay stops with the reason
+if Wormhole refuses the name: not signed in, the name belongs to another
+account, the account already holds three names, or another running tunnel is
+using the name. One name serves one flow PC at a time.
+
+Recovery at a fixed address has been checked against a simulated helper only,
+not yet against the Wormhole service. Version 0.2.1 of the helper registers
+twice after a reconnect, so expect the bridge to connect, drop once and
+connect again a few seconds later.
 
 There is no provider selector or external receiver URL/key setup. Stop the
 current connection before changing between Wormhole and Direct LAN.
@@ -84,8 +126,10 @@ The helper is cached at
 `%USERPROFILE%\.flow-controller-v3\tools\wormhole-0.2.1\wormhole.exe`.
 Each start checks the cached executable. A mismatched existing file is not
 overwritten. The app does not install a service, change PATH, request admin
-rights or configure startup at login. Wormhole runs anonymously, with its
-traffic inspector disabled. Existing Wormhole account configuration is unused.
+rights or configure startup at login. Wormhole runs with its traffic inspector
+disabled. Without a fixed address it runs anonymously. With one, it presents
+the sign-in token the helper stored, so Wormhole can link the tunnel to that
+GitHub account.
 
 On another platform, or if downloads are restricted, obtain the executable
 from the [official Wormhole release](https://github.com/MuhammadHananAsghar/wormhole/releases/tag/v0.2.1)
@@ -161,6 +205,9 @@ flows or resumes an experiment.
   relay does not silently replace an existing connection.
 - **Waiting for the other PC:** confirm the bridge is running with the current
   URL and publisher key. A restarted host has new credentials.
+- **The address keeps changing:** an anonymous tunnel gets a new address after
+  every dropped link. Set a [fixed address](#fixed-address-optional), and keep
+  the flow PC awake and on a wired network where possible.
 - **Shared-key authentication failed:** click **Change key / logging** in the
   flow app, correct the 4-digit shared key from the current bridge window, and
   click **Reconnect MEXA** — there is no need to restart the Wormhole tunnel.

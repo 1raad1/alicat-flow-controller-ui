@@ -46,6 +46,57 @@ class WormholeHelperTests(unittest.TestCase):
         with patch.dict(os.environ, {"WORMHOLE_TOKEN": "secret", "wormhole_key": "secret"}):
             self.assertFalse(any(name.upper().startswith("WORMHOLE_") for name in helper_environment()))
 
+    def test_fixed_name_is_validated_and_passed_to_the_helper(self):
+        self.assertEqual(wormhole.fixed_name("  Rig-7K2 "), "rig-7k2")
+        self.assertEqual(wormhole.fixed_name(""), "")
+        self.assertEqual(wormhole.fixed_name(None), "")
+        for bad in ("ab", "-abc", "abc-", "a_b", "a.b", "a b", "x" * 33, "relay", "www", "dashboard",
+                    "wss://abc.wormhole.bar/mexa", "abc --no-inspect"):
+            with self.subTest(name=bad), self.assertRaises(HostError):
+                wormhole.fixed_name(bad)
+        self.assertEqual(wormhole.helper_command("C:/Program Files/wormhole.exe", 43123, "rig-7k2"),
+                         ["C:/Program Files/wormhole.exe", "http", "43123", "--headless", "--no-inspect",
+                          "--subdomain", "rig-7k2"])
+
+    def test_a_refused_fixed_name_gives_a_fixed_reason_and_cannot_be_faked_by_a_request(self):
+        refusal = ('6:49PM WRN disconnected from relay error="registering tunnel: registration failed: '
+                   'Subdomain \\"private-name\\" {}"')
+        for tail, expected in (("is reserved by another user.", "another Wormhole account"),
+                               ("is reserved.", "reserved by Wormhole")):
+            kind, message = wormhole.tunnel_event(refusal.format(tail))
+            self.assertEqual(kind, "error")
+            self.assertIn(expected, message)
+            self.assertNotIn("private-name", message)
+        kind, message = wormhole.tunnel_event(
+            '6:49PM WRN disconnected from relay error="registering tunnel: registration failed: '
+            'Subdomain limit reached (max 3 per user). Release an existing subdomain first."')
+        self.assertEqual(kind, "error")
+        self.assertIn("already holds its 3 fixed names", message)
+        for line in ("Error: custom subdomains require authentication. Run 'wormhole login' first",
+                     "WRN re-registration failed error=registration failed: Invalid or expired token. Run 'wormhole login'"):
+            kind, message = wormhole.tunnel_event(line)
+            self.assertEqual((kind, message), ("error", wormhole.SIGN_IN_NEEDED))
+        self.assertEqual(wormhole.tunnel_event(refusal.format("is already in use.")), ("name_busy", ""))
+        self.assertIsNone(wormhole.tunnel_event(refusal.format("something this app does not know")))
+        for line in ('6:49PM INF request path="/registration failed: Subdomain limit reached"',
+                     '6:49PM ERR failed to forward request error="registration failed: Subdomain limit reached"',
+                     "GET /Error: custom subdomains require authentication. Run 'wormhole login' first"):
+            self.assertIsNone(wormhole.tunnel_event(line), line)
+
+    def test_account_is_read_from_the_helper_status_and_nothing_else(self):
+        class Result:
+            def __init__(self, text):
+                self.stdout = text.encode()
+        for text, expected in (("Logged in as: some-user\n", "some-user"),
+                               ("Not logged in.\nRun 'wormhole login' to authenticate with GitHub.\n", ""),
+                               ("Error: loading config: private-data\n", None),
+                               ("Logged in as: bad name with spaces\n", None)):
+            with patch.object(wormhole.subprocess, "run", return_value=Result(text)) as run:
+                self.assertEqual(wormhole.account("C:/trusted/wormhole.exe"), expected)
+                self.assertEqual(run.call_args.args[0], ["C:/trusted/wormhole.exe", "status"])
+        with patch.object(wormhole.subprocess, "run", side_effect=OSError("private-data")):
+            self.assertIsNone(wormhole.account("C:/missing/wormhole.exe"))
+
     def test_errors_and_oversized_output_are_sanitized(self):
         for line in ("x509: private-data", "blocked-due-to-malware.ucl.ac.uk private-data"):
             kind, message = wormhole.tunnel_event(line)
@@ -120,15 +171,109 @@ class WormholeLifecycleTests(unittest.TestCase):
     def setUp(self):
         self.mode = "normal"
         self.prepare = patch.object(wormhole, "prepare_helper", return_value=Path(sys.executable)).start()
-        patch.object(wormhole, "helper_command", side_effect=lambda *args: [sys.executable, str(FIXTURE), self.mode]).start()
+        self.command = patch.object(wormhole, "helper_command",
+                                    side_effect=lambda *args: [sys.executable, str(FIXTURE), self.mode]).start()
+        # Never the operator's own remembered tunnel name or Wormhole sign-in.
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.prefs = Path(folder.name) / "mexa_prefs.json"
+        patch.dict(os.environ, {"FLOW_CONTROLLER_MEXA_PREFS": str(self.prefs)}).start()
+        patch.object(wormhole, "cached_helper", return_value=None).start()
         self.addCleanup(patch.stopall)
 
-    def start_host(self, timeout=2):
+    def start_host(self, timeout=2, fixed_name=""):
         statuses = []
-        host = QuickTunnelHost(statuses.append, startup_timeout=timeout)
+        host = QuickTunnelHost(statuses.append, startup_timeout=timeout, fixed_name=fixed_name)
         self.addCleanup(lambda: host.stop(wait=True))
         host.start()
         return host, statuses
+
+    def test_fixed_name_keeps_address_and_keys_through_an_outage_or_a_dead_helper(self):
+        for mode in ("recover", "outage", "crash"):
+            with self.subTest(mode=mode):
+                self.mode = mode
+                host, statuses = self.start_host(timeout=1, fixed_name="Test-One")
+                self.assertTrue(wait_for(lambda: sum(s.state == "ready" for s in statuses) >= 2, seconds=10))
+                self.assertEqual(self.command.call_args.args[2], "test-one")
+                ready = [s for s in statuses if s.state == "ready"]
+                self.assertIn("fixed address", ready[0].message)
+                self.assertIn("reconnecting", [s.state for s in statuses])
+                self.assertNotIn("failed", [s.state for s in statuses])
+                for status in ready:
+                    self.assertEqual(status.public_url, "wss://test-one.wormhole.bar/mexa")
+                    self.assertEqual(status.publisher_key, ready[0].publisher_key)
+                    self.assertEqual(status.local_url, ready[0].local_url)
+                self.assertIn("reconnects by itself", ready[1].message)
+                self.assertNotIn("copy", ready[1].message)
+                host.stop(wait=True)
+                self.assertIsNone(host.process)
+
+    def test_fixed_name_that_cannot_be_held_stops_the_relay_with_the_reason(self):
+        for mode, expected in (("noauth", "Sign in with GitHub"), ("taken", "another Wormhole account"),
+                               ("busy", "in use by another running tunnel"), ("change", "different address")):
+            with self.subTest(mode=mode):
+                self.mode = mode
+                host, statuses = self.start_host(timeout=1, fixed_name="test-one")
+                self.assertTrue(wait_for(lambda: host.status.state == "failed", seconds=6))
+                self.assertIn(expected, host.status.message)
+                self.assertNotIn("secret-value", str(statuses))
+                self.assertEqual(host.status.publisher_key, "")
+                self.assertIsNone(host.process)
+
+    def test_ui_checks_remembers_and_locks_the_fixed_name(self):
+        controller = MexaController()
+        self.addCleanup(controller.shutdown)
+        tab = MexaTab(controller)
+        self.addCleanup(tab.close)
+        self.assertEqual(tab.fixed_name.text(), "")
+        tab.host_consent.setChecked(True)
+        tab.token.setText(SHARED)
+        tab.save_logs.setChecked(False)
+        tab.fixed_name.setText("Bad Name")
+        tab._start_host()
+        self.assertIsNone(controller.temporary_host)
+        self.assertIn("3–32", tab.host_status.text())
+        self.assertFalse(self.prefs.exists())
+        # Not signed in: the helper refuses the name and the relay stops with the remedy.
+        self.mode = "noauth"
+        tab.fixed_name.setText("Test-One")
+        tab._start_host()
+        self.assertTrue(wait_for(lambda: controller.host_status.state == "failed"))
+        self.assertIn("Sign in with GitHub", tab.host_status.text())
+        self.assertIsNone(controller.temporary_host)
+        self.assertIsNone(controller.client)
+        self.assertTrue(tab.fixed_name.isEnabled())
+        self.mode = "normal"
+        controller._account_changed("some-user", "", True)
+        tab._start_host()
+        self.assertTrue(wait_for(lambda: controller.host_status.state == "ready"))
+        self.assertEqual(self.command.call_args.args[2], "test-one")
+        self.assertEqual(tab.public_url.text(), "wss://test-one.wormhole.bar/mexa")
+        self.assertEqual(tab.fixed_name.text(), "test-one")
+        self.assertFalse(tab.fixed_name.isEnabled())
+        self.assertFalse(tab.sign_in.isEnabled())
+        self.assertEqual(json.loads(self.prefs.read_text()), {"wormhole_fixed_name": "test-one"})
+        self.assertNotIn(controller.host_status.publisher_key, self.prefs.read_text())
+        self.assertIn("some-user", tab.fixed_hint.text())
+        again = MexaTab(controller)
+        self.addCleanup(again.close)
+        self.assertEqual(again.fixed_name.text(), "test-one")
+
+    def test_sign_in_runs_the_helper_login_and_reports_the_account(self):
+        controller = MexaController()
+        self.addCleanup(controller.shutdown)
+        with patch.object(wormhole, "sign_in", return_value="some-user") as sign_in:
+            controller.sign_in_wormhole()
+            self.assertTrue(controller.wormhole_account_busy)
+            self.assertTrue(wait_for(lambda: not controller.wormhole_account_busy))
+        sign_in.assert_called_once()
+        self.assertEqual(sign_in.call_args.args[0], Path(sys.executable))
+        self.assertEqual((controller.wormhole_account, controller.wormhole_account_message), ("some-user", ""))
+        with patch.object(wormhole, "sign_in", side_effect=HostError("Wormhole sign-in was cancelled or timed out.")):
+            controller.sign_in_wormhole()
+            self.assertTrue(wait_for(lambda: not controller.wormhole_account_busy))
+        self.assertEqual(controller.wormhole_account, "some-user")
+        self.assertIn("timed out", controller.wormhole_account_message)
 
     def test_start_stop_releases_listener_process_and_keys(self):
         host, _ = self.start_host()

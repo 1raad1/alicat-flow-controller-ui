@@ -71,6 +71,11 @@ class HostLifecycleTests(unittest.TestCase):
         self.command = patch("mexa_bridge.wormhole.helper_command",
                              side_effect=lambda *args: [sys.executable, str(FIXTURE), self.mode]).start()
         self.spawn = patch("mexa_bridge.quick_tunnel.subprocess.Popen", wraps=subprocess.Popen).start()
+        # Never the operator's own remembered tunnel name or Wormhole sign-in.
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        patch.dict(os.environ, {"FLOW_CONTROLLER_MEXA_PREFS": str(Path(folder.name) / "mexa_prefs.json")}).start()
+        patch("mexa_bridge.wormhole.cached_helper", return_value=None).start()
         self.addCleanup(patch.stopall)
 
     def start_host(self, timeout=2, avoid=""):
