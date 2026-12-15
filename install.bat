@@ -11,7 +11,7 @@ rem Nor does it go in LOCALAPPDATA: the Microsoft Store build of Python
 rem redirects writes there into its own package LocalCache, so the venv lands
 rem somewhere other than where it was asked for.  USERPROFILE is not
 rem redirected, is short on every PC, and is not synced by OneDrive.
-set "VENV=%USERPROFILE%\.flow-controller-v3\venv"
+set "VENV=%USERPROFILE%\.flow-controller-v4\venv"
 
 rem The py launcher is not installed by every Python build -- the Microsoft
 rem Store one puts only python.exe on PATH -- so try it and fall back.

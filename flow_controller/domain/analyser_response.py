@@ -192,6 +192,7 @@ class AnalyserResponseDetector:
         self._result: AnalyserResponseResult | None = None
         self._state = "baseline"
         self._failure_reason: str | None = None
+        self._waiting_for = "the first NO readings"
 
     @property
     def state(self) -> str:
@@ -216,6 +217,11 @@ class AnalyserResponseDetector:
     @property
     def command_at(self) -> float | None:
         return self._command_at
+
+    @property
+    def waiting_for(self) -> str:
+        """What the measurement still lacks, with the figures it is judged on."""
+        return self._waiting_for
 
     @property
     def change_detected(self) -> bool:
@@ -257,6 +263,7 @@ class AnalyserResponseDetector:
             raise ValueError("command_time_s cannot precede the latest baseline sample.")
         self._command_at = command
         self._state = "response"
+        self._waiting_for = self._no_change_yet()
 
     def add_sample(
         self,
@@ -283,9 +290,19 @@ class AnalyserResponseDetector:
                 "Post-step sample timestamp cannot precede the command time."))
         self._post_step.append(sample)
         self._update_departure(sample)
-        if self._change_at is not None and allow_stable:
+        if self._change_at is None:
+            self._waiting_for = self._no_change_yet()
+        elif not allow_stable:
+            self._waiting_for = "the condition B flows have not been confirmed settled"
+        else:
             return self._try_complete()
         return None
+
+    def _no_change_yet(self) -> str:
+        assert self._baseline is not None
+        return (f"no sustained NO change yet: {self.criteria.departure_samples} readings in a row "
+                f"must be at least {self.departure_threshold_ppm:.1f} ppm away from the "
+                f"{self._baseline.mean_ppm:.1f} ppm baseline")
 
     def _validated_sample(self, timestamp_s, no_ppm, source_id, sequence):
         timestamp = _finite(timestamp_s, "timestamp_s")
@@ -317,10 +334,11 @@ class AnalyserResponseDetector:
         raise error
 
     def _update_baseline(self, sample: ResponseSample) -> None:
-        cutoff = sample.timestamp_s - self.criteria.baseline_window_s
-        self._baseline_window = [item for item in self._baseline_window
-                                 if item.timestamp_s >= cutoff]
         self._baseline_window.append(sample)
+        end = sample.timestamp_s
+        while (len(self._baseline_window) > 1
+               and end - self._baseline_window[1].timestamp_s >= self.criteria.baseline_window_s):
+            self._baseline_window.pop(0)
         metrics = _metrics(self._baseline_window)
         self._baseline = metrics
         enough = (metrics.sample_count >= self.criteria.baseline_min_samples
@@ -330,8 +348,15 @@ class AnalyserResponseDetector:
             self.criteria.baseline_drift_rel
             * max(abs(metrics.mean_ppm), self.criteria.relative_mean_floor_ppm),
         )
-        stable = abs(metrics.slope_ppm_per_s) * metrics.span_s <= drift_band
+        drift = abs(metrics.slope_ppm_per_s) * metrics.span_s
+        stable = drift <= drift_band
         self._state = "ready" if enough and stable else "baseline"
+        self._waiting_for = (
+            (f"{metrics.sample_count} NO readings over {metrics.span_s:.0f} s so far; the baseline "
+             f"needs {self.criteria.baseline_min_samples} over {self.criteria.baseline_min_span_s:g} s")
+            if not enough else
+            (f"the baseline NO is drifting {drift:.1f} ppm over {metrics.span_s:.0f} s "
+             f"(limit {drift_band:.1f} ppm)") if not stable else "the step command")
 
     def _update_departure(self, sample: ResponseSample) -> None:
         assert self._baseline is not None
@@ -359,20 +384,36 @@ class AnalyserResponseDetector:
     def _try_complete(self) -> AnalyserResponseResult | None:
         assert self._baseline is not None and self._command_at is not None
         end = self._post_step[-1].timestamp_s
-        cutoff = end - self.criteria.stable_window_s
-        start = len(self._post_step)
-        while start > 0 and self._post_step[start - 1].timestamp_s >= cutoff:
+        # The window runs back to the last reading spanning at least
+        # stable_window_s.  Readings arrive at the analyser's own cadence:
+        # counting only those inside end - stable_window_s gives a span that
+        # reaches stable_window_s solely when one lands on it exactly, which
+        # real timestamps never do.
+        start = len(self._post_step) - 1
+        while start > 0 and end - self._post_step[start].timestamp_s < self.criteria.stable_window_s:
             start -= 1
         window = self._post_step[start:]
-        if len(window) < self.criteria.stable_min_samples:
-            return None
         final = _metrics(window)
-        if final.span_s < self.criteria.stable_window_s:
+        if (len(window) < self.criteria.stable_min_samples
+                or final.span_s < self.criteria.stable_window_s):
+            if final.span_s < self.criteria.stable_window_s:
+                self._waiting_for = (
+                    f"the NO plateau has {final.span_s:.0f} of the "
+                    f"{self.criteria.stable_window_s:g} s it must hold")
+            else:
+                self._waiting_for = (
+                    f"the NO plateau has {len(window)} of the "
+                    f"{self.criteria.stable_min_samples} readings it needs over "
+                    f"{final.span_s:.0f} s")
             return None
         amplitude = final.mean_ppm - self._baseline.mean_ppm
         threshold = self.departure_threshold_ppm
         assert threshold is not None and self._departure_sign is not None
         if abs(amplitude) < threshold or amplitude * self._departure_sign <= 0:
+            self._waiting_for = (
+                f"NO averaged {final.mean_ppm:.1f} ppm over the last {final.span_s:.0f} s, which is "
+                f"not {threshold:.1f} ppm {'above' if self._departure_sign > 0 else 'below'} the "
+                f"{self._baseline.mean_ppm:.1f} ppm baseline")
             return None
         drift_band = max(
             self.criteria.stable_drift_abs_ppm,
@@ -382,9 +423,16 @@ class AnalyserResponseDetector:
             self.criteria.stable_sd_abs_ppm,
             self.criteria.stable_sd_rel_amplitude * abs(amplitude),
         )
-        if abs(final.slope_ppm_per_s) * final.span_s > drift_band:
+        drift = abs(final.slope_ppm_per_s) * final.span_s
+        if drift > drift_band:
+            self._waiting_for = (
+                f"the NO plateau is still drifting {drift:.1f} ppm over {final.span_s:.0f} s "
+                f"(limit {drift_band:.1f} ppm for a {abs(amplitude):.1f} ppm step)")
             return None
         if final.sd_ppm > sd_band:
+            self._waiting_for = (
+                f"the NO plateau is too noisy: SD {final.sd_ppm:.1f} ppm over {final.span_s:.0f} s "
+                f"(limit {sd_band:.1f} ppm for a {abs(amplitude):.1f} ppm step)")
             return None
         self._result = self._build_result(window, final, amplitude)
         self._state = "completed"

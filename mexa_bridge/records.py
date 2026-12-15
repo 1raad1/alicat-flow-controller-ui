@@ -27,6 +27,24 @@ CSV_FIELDS = ("source_id", "seq", "acquired_at", "received_at", "no_ppm", "o2_pe
               "validated", "basis", "alarms", "warnings", "afr", "lambda", "rpm",
               "oil_temperature_c", "pef", "options", "cycle_s", "pef_error",
               "raw_status", "raw_subsystem", "raw_channels", "raw_pef")
+# Why a reading is not valid, as shown to the operator. The flags are the
+# legacy parser's; the wording says what was reported, not what caused it.
+STATE_TEXT = {
+    "standby": "the analyser is in standby, not measuring (switch it to MEAS)",
+    "warm_up": "the analyser is still warming up",
+    "error": "the analyser PC could not get a reading from the analyser",
+}
+ALARM_TEXT = {
+    "warm_up": "the analyser is still warming up",
+    "calibration_error": "the analyser reports a calibration error (calibration_error)",
+    "leak": "the analyser reports a leak alarm (leak)",
+    "hang": "the analyser reports a hang-up alarm (hang)",
+    "filter": "the analyser reports a filter alarm (filter)",
+    "temperature": "the oil-temperature option reports an alarm (temperature)",
+    "rpm": "the RPM option reports an alarm (rpm)",
+    "missing_no_or_o2_option": ("the analyser does not report an NO or O2 channel, so that option is "
+                                "missing or was not detected (missing_no_or_o2_option)"),
+}
 
 
 def default_log_dir():
@@ -222,6 +240,30 @@ class ReceivedSample:
             return f"Stale reading: nothing new from the analyser for over {MAX_AGE:g} s"
         return "Stale reading or PC clocks disagree (this PC's clock changed after the reading arrived)"
 
+    def _not_ready_reasons(self):
+        """Why the analyser marked this reading invalid, in the operator's words."""
+        p = self.packet
+        no, o2 = p["no_ppm"], p["o2_percent"]
+        if "control" in p:
+            control = p["control"]
+            return [f"a {control['mode'].upper()} mode change was being made on the analyser PC "
+                    f"({control['phase']}), so no measurement was taken"]
+        reasons = [STATE_TEXT[p["state"]]] if p["state"] in STATE_TEXT else []
+        for alarm in p["alarms"]:
+            if alarm == "warm_up" and p["state"] == "warm_up":
+                continue  # the state already says so
+            if alarm == "no_out_of_range":
+                text = f"NO out of range ({no} ppm; expected 0–5000)"
+                if no is not None and no < 0:
+                    text += ("; a reading below zero is refused, not clipped, and usually means "
+                             "the analyser zero has drifted")
+            elif alarm == "o2_out_of_range":
+                text = f"O2 out of range ({o2}%; expected 0–25)"
+            else:
+                text = ALARM_TEXT.get(alarm, alarm)
+            reasons.append(text)
+        return reasons or ["the analyser flagged this reading invalid without giving a cause"]
+
     def problem(self, *, experimental=False, now=None, mono=None, freshness=None):
         freshness = self.freshness_problem(now=now, mono=mono) if freshness is None else freshness
         if freshness:
@@ -229,10 +271,7 @@ class ReceivedSample:
         if self.packet["cycle_s"] > 3:
             return "Analyser acquisition cycle exceeded 3 seconds"
         if not self.packet["valid"]:
-            messages = {"no_out_of_range": f"NO out of range ({self.packet['no_ppm']} ppm; expected 0–5000)",
-                        "o2_out_of_range": f"O2 out of range ({self.packet['o2_percent']}%; expected 0–25)"}
-            alarms = [messages.get(alarm, alarm) for alarm in self.packet["alarms"]]
-            return "Analyser not ready: " + ", ".join([self.packet["state"], *alarms])
+            return "Analyser not ready: " + "; ".join(self._not_ready_reasons())
         if experimental:
             if self.packet["simulated"]:
                 return "Simulated readings cannot be used in an experiment"

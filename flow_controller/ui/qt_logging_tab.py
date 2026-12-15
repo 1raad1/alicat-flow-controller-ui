@@ -11,13 +11,15 @@ from datetime import datetime
 from importlib.util import find_spec
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QCheckBox, QFileDialog, QGridLayout, QHBoxLayout, QLineEdit,
                                QPushButton, QVBoxLayout, QWidget)
 
 from ..domain.graphing import parse_axis_limits
 from ..core.session import DEFAULT_LOG_DIR
 from . import qt_theme as theme
+from . import qt_toast as toast
 from .qt_graph_panel import GRAPH_METRICS, QtGraphPanel
 from .qt_motion_panels import MotionSplitter
 from .qt_widgets import Card, divider, label, row, scrolled
@@ -42,6 +44,13 @@ AXIS_NAMES = {'x': 'Time axis', 'flow': 'Flow axis', 'pressure': 'Pressure axis'
 
 #: Metric keys in the order their columns appear, from the panel's own table.
 METRIC_KEYS = tuple(GRAPH_METRICS)
+
+#: The one toast a history export keeps from its start to its end.
+EXPORT_TOAST = 'history-export'
+
+
+def _samples(count):
+    return f"{count:,} sample{'' if count == 1 else 's'}"
 
 
 def _wrapped(text, **kwargs):
@@ -484,31 +493,73 @@ class LoggingTab(QWidget):
                 return
             started = self.session.history_export.start(snapshot, path)
         except Exception as exc:
-            self.status.emit(f'Export failed: {exc}')
+            self._export_failed(str(exc))
             return
         if started:
-            self.status.emit(f'Exporting {len(snapshot.times)} samples to {path}…')
+            self._announce_export(
+                f'{_samples(len(snapshot.times))} · {path.name}', str(path))
+
+    def _announce_export(self, detail='', tip=''):
+        """Say an export is being written, with the way to stop it."""
+        toast.post(self, toast.BUSY, 'Exporting history', detail,
+                   key=EXPORT_TOAST, tip=tip, action='Cancel',
+                   on_action=self._cancel_export)
+
+    def restore_toasts(self):
+        """Put back the toast of an export that is still being written.
+
+        For the window to call once this page is in it: a rebuild replaces
+        the stack the toast was on, and the export carries on regardless.
+        """
+        exporter = self.session.history_export
+        if not exporter.active:
+            return
+        if getattr(exporter, 'cancelling', False):
+            toast.post(self, toast.BUSY, 'Cancelling export',
+                       key=EXPORT_TOAST)
+            return
+        path = getattr(exporter, 'active_path', None)
+        count = getattr(exporter, 'active_samples', 0)
+        detail = (f'{_samples(count)} · {Path(path).name}'
+                  if path is not None and count else
+                  Path(path).name if path is not None else '')
+        self._announce_export(detail, str(path) if path is not None else '')
 
     def _export_active_changed(self, active):
+        cancelling = active and getattr(
+            self.session.history_export, 'cancelling', False)
         self._export_button.setEnabled(not active)
         self._export_button.setText('Exporting…' if active else 'Export Data…')
         self._cancel_export_button.setVisible(active)
-        self._cancel_export_button.setEnabled(active)
-        self._cancel_export_button.setText('Cancel export')
+        self._cancel_export_button.setEnabled(active and not cancelling)
+        self._cancel_export_button.setText(
+            'Cancelling…' if cancelling else 'Cancel export')
 
     def _cancel_export(self):
         if self.session.history_export.cancel():
             self._cancel_export_button.setEnabled(False)
             self._cancel_export_button.setText('Cancelling…')
+            toast.post(self, toast.BUSY, 'Cancelling export',
+                       key=EXPORT_TOAST)
 
     def _export_finished(self, path, count):
-        self.status.emit(f'Exported {count} samples to {path}')
+        folder = Path(path).resolve().parent
+        toast.post(self, toast.OK, f'Exported {_samples(count)}',
+                   Path(path).name, key=EXPORT_TOAST, tip=str(path),
+                   action='Open folder',
+                   on_action=lambda: QDesktopServices.openUrl(
+                       QUrl.fromLocalFile(str(folder))))
 
     def _export_failed(self, message):
+        # The line as well as the toast: the toast is seen from any page, and
+        # the line has room for the whole of what went wrong.
+        toast.post(self, toast.ERROR, 'Export failed', str(message),
+                   key=EXPORT_TOAST)
         self.status.emit(f'Export failed: {message}')
 
     def _export_cancelled(self):
-        self.status.emit('History export cancelled.')
+        toast.post(self, toast.INFO, 'Export cancelled',
+                   'Nothing was written.', key=EXPORT_TOAST)
 
     # ------------------------------------------------------------------ #
     #  Right column                                                       #

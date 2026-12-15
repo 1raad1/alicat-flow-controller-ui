@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-set "PY=%USERPROFILE%\.flow-controller-v3\venv\Scripts\python.exe"
+set "PY=%USERPROFILE%\.flow-controller-v4\venv\Scripts\python.exe"
 if not exist "%PY%" set "PY=%CD%\.venv\Scripts\python.exe"
 if not exist "%PY%" (
     echo Run install.bat first to create the application environment.

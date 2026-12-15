@@ -40,6 +40,7 @@ from ..core.camera import DirectCamera
 from ..core.recording_photo import RecordingPhoto
 from .qt_camera import CameraTab
 from .qt_sidebar import DEFAULT_WIDTH as SIDEBAR_WIDTH, Sidebar, hairline
+from .qt_toast import ToastStack
 from .qt_widgets import GlassBackdrop, GlassBar, StatusDot, label
 from . import qt_win_frame
 
@@ -277,10 +278,16 @@ class MainWindow(QMainWindow):
         self._root_layout.addWidget(split, 1)
 
         self._window_buttons = self._build_window_buttons(root)
+        # Confirmations of finished jobs stack above the status bar's
+        # right-hand end.  Pages reach the stack through qt_toast.post.
+        self.toasts = ToastStack(root)
+        self.toasts.anchor_above(self._status_bar)
         # setCentralWidget destroys the previous root and all it held.
         self.setCentralWidget(root)
         self._inset = -1
         self._fit_frame()
+        # The toast of an export still being written went with the old root.
+        self.logging_tab.restore_toasts()
 
         self._paint_link()
         self._paint_status()

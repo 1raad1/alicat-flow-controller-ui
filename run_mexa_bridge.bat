@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0"
 set "MEXA_PY=%USERPROFILE%\.mexa-584l\venv\Scripts\python.exe"
-if not exist "%MEXA_PY%" set "MEXA_PY=%USERPROFILE%\.flow-controller-v3\venv\Scripts\python.exe"
+if not exist "%MEXA_PY%" set "MEXA_PY=%USERPROFILE%\.flow-controller-v4\venv\Scripts\python.exe"
 if not exist "%MEXA_PY%" goto :missing
 "%MEXA_PY%" -m mexa_bridge.app
 if errorlevel 1 pause

@@ -123,7 +123,7 @@ EXE: 7ecd85e1c545871f39ac0a4c64ffc06280f21bd7532aa127c6782c8816ae95ef
 ```
 
 The helper is cached at
-`%USERPROFILE%\.flow-controller-v3\tools\wormhole-0.2.1\wormhole.exe`.
+`%USERPROFILE%\.flow-controller-v4\tools\wormhole-0.2.1\wormhole.exe`.
 Each start checks the cached executable. A mismatched existing file is not
 overwritten. The app does not install a service, change PATH, request admin
 rights or configure startup at login. Wormhole runs with its traffic inspector

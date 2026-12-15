@@ -141,7 +141,7 @@ class MexaPackageTests(unittest.TestCase):
         project = Path(__file__).resolve().parents[1] / "pyproject.toml"
         config = tomllib.loads(project.read_text(encoding="utf-8"))
         self.assertEqual(config["project"]["scripts"], {
-            "flow-controller-v3": "flow_controller.ui.qt_main_window:main",
+            "flow-controller-v4": "flow_controller.ui.qt_main_window:main",
             "mexa-584l-bridge": "mexa_bridge.app:main",
         })
 

@@ -340,11 +340,18 @@ def flash(widget, colour=None, radius=None):
 class BusyMark(QWidget):
     """A ring that turns while something is under way and ends as a tick.
 
-    Hidden until ``start``.  ``succeed`` draws the tick; ``stop`` takes the
-    mark away without one.  The ring turns only while it is on screen.
+    Hidden until ``start``.  ``succeed`` draws the tick and ``fail`` a cross;
+    ``stop`` takes the mark away without either.  The ring turns only while it
+    is on screen.
     """
 
-    IDLE, BUSY, DONE = 'idle', 'busy', 'done'
+    IDLE, BUSY, DONE, FAILED = 'idle', 'busy', 'done', 'failed'
+
+    #: The strokes of each ending, as fractions of the mark's side.
+    STROKES = {
+        DONE: (((0.20, 0.54), (0.42, 0.76), (0.82, 0.28)),),
+        FAILED: (((0.27, 0.27), (0.73, 0.73)), ((0.73, 0.27), (0.27, 0.73))),
+    }
 
     def __init__(self, size=14, parent=None):
         super().__init__(parent)
@@ -380,9 +387,16 @@ class BusyMark(QWidget):
 
     def succeed(self, hold_ms=None):
         """Draw the tick.  With ``hold_ms`` the mark leaves after that long."""
+        self._end(self.DONE, hold_ms)
+
+    def fail(self, hold_ms=None):
+        """Draw a cross: what was under way did not finish."""
+        self._end(self.FAILED, hold_ms)
+
+    def _end(self, state, hold_ms):
         self._turn.stop()
         self._tick.stop()
-        self._state = self.DONE
+        self._state = state
         self.show()
         if enabled() and self.isVisible():
             self._drawn = 0.0
@@ -438,20 +452,25 @@ class BusyMark(QWidget):
             angle = -360.0 * turned if self._turn.isActive() else 0.0
             painter.drawArc(box, int((90 + angle) * 16), int(-100 * 16))
             return
-        # The tick: two strokes, drawn along their length as it arrives.
-        points = [QPointF(side * x, side * y)
-                  for x, y in ((0.20, 0.54), (0.42, 0.76), (0.82, 0.28))]
-        first = math.hypot(*(points[1] - points[0]).toTuple())
-        second = math.hypot(*(points[2] - points[1]).toTuple())
-        reach = self._drawn * (first + second)
-        path = QPainterPath(points[0])
-        if reach <= first:
-            path.lineTo(points[0] + (points[1] - points[0]) * (reach / first))
-        else:
-            path.lineTo(points[1])
-            path.lineTo(points[1] + (points[2] - points[1])
-                        * ((reach - first) / second))
-        pen = QPen(QColor(theme.OK), stroke * 1.15)
+        # The tick or the cross, drawn along its length as it arrives.
+        strokes = [[QPointF(side * x, side * y) for x, y in points]
+                   for points in self.STROKES[self._state]]
+        reach = self._drawn * sum(
+            math.hypot(*(end - start).toTuple())
+            for points in strokes for start, end in zip(points, points[1:]))
+        path = QPainterPath()
+        for points in strokes:
+            if reach <= 0:
+                break
+            path.moveTo(points[0])
+            for start, end in zip(points, points[1:]):
+                length = math.hypot(*(end - start).toTuple())
+                path.lineTo(start + (end - start) * min(1.0, reach / length))
+                reach -= length
+                if reach <= 0:
+                    break
+        colour = theme.OK if self._state == self.DONE else theme.DANGER_TEXT
+        pen = QPen(QColor(colour), stroke * 1.15)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setPen(pen)

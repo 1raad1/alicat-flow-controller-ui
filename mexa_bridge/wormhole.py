@@ -159,7 +159,7 @@ def default_helper_path():
     root = os.environ.get("USERPROFILE", "")
     if not root or not Path(root).is_absolute():
         raise HostError("USERPROFILE is unavailable. Select an official Wormhole executable.")
-    return Path(root) / ".flow-controller-v3" / "tools" / f"wormhole-{VERSION}" / "wormhole.exe"
+    return Path(root) / ".flow-controller-v4" / "tools" / f"wormhole-{VERSION}" / "wormhole.exe"
 
 
 def verify_cached(target):

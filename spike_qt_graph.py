@@ -133,7 +133,7 @@ class SpikeWindow(QMainWindow):
 
     def __init__(self, unit_count=4, metrics=('flow', 'sp', 'press', 'temp')):
         super().__init__()
-        self.setWindowTitle("Flow Controller v3 — Qt graph panel spike")
+        self.setWindowTitle("Flow Controller v4 — Qt graph panel spike")
         self.resize(1280, 860)
         self.setStyleSheet("""
             QMainWindow, QWidget { background-color: #111110; color: #d8d2c3;

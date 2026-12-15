@@ -1,0 +1,2160 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bayesian Optimiser Guide · Alicat Flow Controller v4</title>
+<style>
+:root {
+  --bg: #0f1316;
+  --bg-elev: #161c21;
+  --bg-card: #1b2329;
+  --bg-nested: #141a1f;
+  --bg-deep: #0e1317;
+  --border: #2a3640;
+  --border-strong: #3c4d5b;
+  --text: #eaf0f4;
+  --muted: #98a9b6;
+  --accent: #bbd5da;
+  --accent-ink: #102026;
+  --accent-line: #7eb3be;
+  --blue: #58a6ff;
+  --orange: #f48c42;
+  --green: #3dd68c;
+  --red: #f26457;
+  --amber: #f2c14e;
+  --code-bg: #0c1014;
+  --shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+  --radius: 12px;
+  --mono: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  --sans: 'Segoe UI', system-ui, -apple-system, sans-serif;
+}
+[data-theme="light"] {
+  --bg: #f4f7f8;
+  --bg-elev: #ffffff;
+  --bg-card: #ffffff;
+  --bg-nested: #f7fafb;
+  --bg-deep: #eef3f5;
+  --border: #d4dfe4;
+  --border-strong: #b4c6cf;
+  --text: #152128;
+  --muted: #4f636e;
+  --accent: #bbd5da;
+  --accent-ink: #102026;
+  --accent-line: #3d7582;
+  --blue: #1f6feb;
+  --orange: #d45d14;
+  --green: #178a52;
+  --red: #c9372c;
+  --amber: #a87400;
+  --code-bg: #eef3f6;
+  --shadow: 0 8px 24px rgba(21, 33, 40, 0.07);
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.62 var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--accent-line); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, .mono { font-family: var(--mono); font-size: 0.9em; font-variant-numeric: tabular-nums; }
+code {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 1px 6px;
+}
+pre {
+  margin: 10px 0 0;
+  padding: 12px 14px;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow-x: auto;
+  font: 12.5px/1.5 var(--mono);
+  color: var(--text);
+}
+pre code { background: none; border: 0; padding: 0; font-size: inherit; }
+
+/* Top sticky navigation */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: color-mix(in srgb, var(--bg-elev) 88%, transparent);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--border);
+}
+.topbar-inner {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 10px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 700;
+  font-size: 14px;
+  letter-spacing: -0.01em;
+}
+.brand-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent-line);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-line) 25%, transparent);
+}
+.nav-links {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.nav-links a {
+  font-size: 12.5px;
+  color: var(--muted);
+  padding: 4px 9px;
+  border-radius: 6px;
+  transition: background 0.15s, color 0.15s;
+}
+.nav-links a:hover {
+  background: var(--bg-card);
+  color: var(--text);
+  text-decoration: none;
+}
+.top-actions { display: flex; gap: 8px; align-items: center; }
+
+/* Buttons & inputs */
+button {
+  font: 600 13px/1.2 var(--sans);
+  padding: 8px 13px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+  color: var(--text);
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, transform 0.06s;
+}
+button:hover:not(:disabled) { border-color: var(--accent-line); background: var(--bg-nested); }
+button:active:not(:disabled) { transform: translateY(1px); }
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+button.primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+button.primary:hover:not(:disabled) { filter: brightness(0.95); }
+button.small { font-size: 12px; padding: 5px 10px; font-weight: 600; }
+button.toggle[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+input[type="range"] { accent-color: var(--accent-line); cursor: pointer; }
+
+/* Layout */
+.page {
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 28px 20px 80px;
+}
+.hero {
+  background: linear-gradient(145deg, var(--bg-card), var(--bg-elev));
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 28px 28px 24px;
+  box-shadow: var(--shadow);
+  margin-bottom: 26px;
+}
+.eyebrow {
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--accent-line);
+  font-weight: 700;
+  margin-bottom: 8px;
+}
+h1 {
+  margin: 0 0 10px;
+  font-size: clamp(24px, 3.2vw, 33px);
+  line-height: 1.18;
+  letter-spacing: -0.02em;
+}
+.lead {
+  margin: 0 0 18px;
+  color: var(--muted);
+  font-size: 15.5px;
+  max-width: 78ch;
+}
+.pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pill {
+  font-size: 12.5px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--bg-nested);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+.pill strong { color: var(--accent-line); }
+
+/* Sections */
+section.chapter {
+  margin-top: 30px;
+  scroll-margin-top: 66px;
+}
+.chapter-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.chapter-num {
+  font: 700 12px/1 var(--mono);
+  color: var(--accent-ink);
+  background: var(--accent);
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+h2 {
+  margin: 0;
+  font-size: 22px;
+  letter-spacing: -0.015em;
+}
+h3 { margin: 16px 0 8px; font-size: 16px; }
+p { margin: 0 0 12px; }
+ul, ol { margin: 0 0 12px; padding-left: 22px; }
+li { margin-bottom: 6px; }
+
+.card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px 22px;
+  box-shadow: var(--shadow);
+  margin-bottom: 14px;
+}
+
+.callout {
+  padding: 13px 16px;
+  border-radius: 10px;
+  border-left: 3px solid var(--accent-line);
+  background: var(--bg-nested);
+  margin: 14px 0;
+  font-size: 14px;
+}
+.callout.warn { border-left-color: var(--amber); }
+.callout.safety { border-left-color: var(--orange); }
+.callout strong { color: var(--text); }
+
+/* 3-tier nested progressive disclosure */
+details.tier {
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-nested);
+  overflow: hidden;
+}
+details.tier[open] { border-color: var(--border-strong); }
+details.tier > summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 11px 15px;
+  font-weight: 600;
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  user-select: none;
+}
+details.tier > summary::-webkit-details-marker { display: none; }
+details.tier > summary::before {
+  content: "▸";
+  display: inline-block;
+  width: 14px;
+  color: var(--accent-line);
+  transition: transform 0.16s ease;
+  margin-right: 4px;
+}
+details.tier[open] > summary::before { transform: rotate(90deg); }
+.summary-left { display: flex; align-items: center; gap: 6px; }
+.tier-badge {
+  font: 600 11px/1 var(--mono);
+  padding: 3px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.tier-badge.math { color: var(--blue); border-color: color-mix(in srgb, var(--blue) 40%, var(--border)); }
+.tier-badge.code { color: var(--green); border-color: color-mix(in srgb, var(--green) 40%, var(--border)); }
+.tier-body {
+  padding: 4px 16px 15px;
+  border-top: 1px solid var(--border);
+  font-size: 14px;
+}
+details.tier details.tier {
+  background: var(--bg-deep);
+  margin-top: 10px;
+}
+
+/* Equation block */
+.eq {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 11px 15px;
+  margin: 10px 0 12px;
+  font: 13.5px/1.65 var(--mono);
+  overflow-x: auto;
+  color: var(--text);
+}
+.eq .comment { color: var(--muted); font-size: 12px; }
+
+/* Loop diagram */
+.loop-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+  margin: 14px 0;
+}
+.loop-step {
+  background: var(--bg-nested);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 13px 14px;
+  position: relative;
+}
+.loop-step.human { border-color: color-mix(in srgb, var(--orange) 55%, var(--border)); }
+.loop-step .step-tag {
+  font: 700 11px/1 var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--accent-line);
+  margin-bottom: 5px;
+}
+.loop-step.human .step-tag { color: var(--orange); }
+.loop-step h4 { margin: 0 0 4px; font-size: 14px; }
+.loop-step p { margin: 0; font-size: 12.8px; color: var(--muted); line-height: 1.45; }
+
+/* Tables */
+.table-wrap { overflow-x: auto; margin: 10px 0; }
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+th, td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+th { color: var(--muted); font-weight: 600; font-size: 12.5px; }
+
+/* Interactive widgets */
+.widget-grid {
+  display: grid;
+  grid-template-columns: 1fr 290px;
+  gap: 16px;
+  align-items: start;
+}
+@media (max-width: 860px) {
+  .widget-grid { grid-template-columns: 1fr; }
+}
+.canvas-stack { display: grid; gap: 10px; }
+canvas {
+  width: 100%;
+  display: block;
+  border-radius: 10px;
+  background: var(--bg-deep);
+  border: 1px solid var(--border);
+}
+#gpCanvas { height: 290px; }
+#eiCanvas { height: 145px; }
+#timingCanvas { height: 225px; }
+
+.controls-panel {
+  background: var(--bg-nested);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.btn-group { display: flex; flex-wrap: wrap; gap: 7px; }
+.btn-group button { flex: 1 1 auto; }
+.slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+.slider-row label {
+  display: flex;
+  justify-content: space-between;
+  color: var(--muted);
+}
+.slider-row output { color: var(--text); font-family: var(--mono); font-weight: 600; }
+.toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.toggle-row input { accent-color: var(--accent-line); width: 15px; height: 15px; }
+
+.status-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.stat-box {
+  background: var(--bg-nested);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 10px 12px;
+}
+.stat-box .k { font-size: 11.5px; color: var(--muted); }
+.stat-box .v { font: 700 17px/1.25 var(--mono); margin-top: 2px; }
+
+/* Convergence checks */
+.checks-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+.check-card {
+  background: var(--bg-nested);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 13px;
+  border-top: 3px solid var(--border-strong);
+}
+.check-card.pass { border-top-color: var(--green); }
+.check-card.fail { border-top-color: var(--amber); }
+.check-card .chk-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-weight: 700;
+  font-size: 13px;
+  margin-bottom: 4px;
+}
+.badge-pass { color: var(--green); font-family: var(--mono); font-size: 11.5px; }
+.badge-wait { color: var(--amber); font-family: var(--mono); font-size: 11.5px; }
+.check-card p { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+
+/* O2 calculator */
+.o2-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  align-items: center;
+}
+@media (max-width: 720px) { .o2-grid { grid-template-columns: 1fr; } }
+.o2-result {
+  background: var(--bg-deep);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 16px;
+}
+.o2-big {
+  font: 700 28px/1.2 var(--mono);
+  color: var(--accent-line);
+  margin: 4px 0 8px;
+}
+
+/* Checklist */
+.checklist { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+.checklist li {
+  display: grid;
+  grid-template-columns: 28px 1fr;
+  gap: 10px;
+  align-items: start;
+  background: var(--bg-nested);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin: 0;
+}
+.chk-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font: 700 12px/24px var(--mono);
+  text-align: center;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 8px;
+}
+.legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.swatch { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+.swatch.dot { border-radius: 50%; }
+
+footer {
+  margin-top: 40px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12.5px;
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand"><span class="brand-dot"></span>Bayesian Optimiser Guide · v4</div>
+    <nav class="nav-links" aria-label="Guide sections">
+      <a href="#big-picture">1. Big Picture</a>
+      <a href="#variables-objective">2. Variables &amp; NO</a>
+      <a href="#sandbox">3. Live GP &amp; NEI Sandbox</a>
+      <a href="#convergence">4. Convergence</a>
+      <a href="#timing">5. Window Timing</a>
+      <a href="#pressure-maps">6. Pressure &amp; Maps</a>
+      <a href="#checklist">7. Rig Checklist</a>
+    </nav>
+    <div class="top-actions">
+      <button id="expandAllBtn" class="small" type="button">Expand all details</button>
+      <button id="themeBtn" class="small" type="button">Light mode</button>
+    </div>
+  </div>
+</header>
+
+<main class="page">
+
+  <section class="hero">
+    <div class="eyebrow">Alicat Flow Controller v4 · NH₃ / H₂ Staged (RQL) Combustor</div>
+    <h1>How the Bayesian Optimiser Campaign Works</h1>
+    <p class="lead">
+      A layered guide—start with plain English and interactive visuals, then open any
+      <strong>nested drawer</strong> for the exact equations, engineering tolerances, and source code
+      behind the optimiser.
+    </p>
+    <div class="pill-row">
+      <span class="pill"><strong>Objective:</strong> Minimise dry NO (ppm) at fixed O₂</span>
+      <span class="pill"><strong>Safety boundary:</strong> Never auto-actuates flows</span>
+      <span class="pill"><strong>Surrogate:</strong> ARD Matérn-5/2 GP + Monte Carlo NEI</span>
+      <span class="pill"><strong>Pressure:</strong> Recorded &amp; mapped post-hoc only</span>
+    </div>
+  </section>
+
+  <!-- 1. BIG PICTURE -->
+  <section id="big-picture" class="chapter">
+    <div class="chapter-head">
+      <span class="chapter-num">01</span>
+      <h2>The Big Picture: One Test at a Time</h2>
+    </div>
+    <div class="card">
+      <p>
+        Finding the lowest-NO operating point on a staged NH₃/H₂ burner by grid search is slow: even
+        5 levels across 3 variables is 125 steady-state burns. The Bayesian optimiser instead learns an
+        uncertainty-aware map of corrected NO as you go, choosing each next test to balance
+        <strong>searching promising low-NO valleys</strong> against <strong>checking unexplored gaps</strong>.
+      </p>
+
+      <div class="loop-grid">
+        <div class="loop-step">
+          <div class="step-tag">App · Suggest</div>
+          <h4>1. Propose 1 point</h4>
+          <p>Space-filling at first; GP + Noisy Expected Improvement once initial points finish.</p>
+        </div>
+        <div class="loop-step human">
+          <div class="step-tag">Operator · Actuate</div>
+          <h4>2. Set flows &amp; settle</h4>
+          <p>Load target fields, review transitions, apply with normal controls, switch pilot off.</p>
+        </div>
+        <div class="loop-step">
+          <div class="step-tag">App · Verify</div>
+          <h4>3. Measure window</h4>
+          <p>Check flow tracking (±3% / 0.05 SLPM), average dry NO &amp; O₂, verify TDMS file.</p>
+        </div>
+        <div class="loop-step human">
+          <div class="step-tag">Operator · Approve</div>
+          <h4>4. Save or invalidate</h4>
+          <p>Confirm dry uncorrected basis to save; invalid points are excluded without fake NO.</p>
+        </div>
+        <div class="loop-step">
+          <div class="step-tag">App · Judge</div>
+          <h4>5. Check convergence</h4>
+          <p>Update the 4-check stopping guide and campaign budget; repeat until satisfied.</p>
+        </div>
+      </div>
+
+      <div class="callout safety">
+        <strong>Strict separation of roles:</strong> The optimiser only computes suggestions and
+        pre-fills target boxes. Every flow change goes through your normal controls, MAX FLOW
+        ceilings, and ramp settings. (The sole guarded automated move in the entire tab is the
+        operator-confirmed A → B step during the optional analyser response-time calibration.)
+      </div>
+
+      <details class="tier">
+        <summary>
+          <span class="summary-left">Why this design makes four deliberate choices</span>
+          <span class="tier-badge">Design rationale</span>
+        </summary>
+        <div class="tier-body">
+          <ul>
+            <li><strong>Single objective (NO only):</strong> Pressure fluctuations are recorded with
+              each test and plotted on 2D response maps afterwards, but never steer the search—avoiding
+              arbitrary weighting between ppm and Pascals.</li>
+            <li><strong>Train on measured flows, not setpoints:</strong> Flow controllers settle
+              within 1–3% of targets. Recording the actual mean-flow operating point keeps the GP
+              unbiased.</li>
+            <li><strong>Exclude invalid points cleanly:</strong> If a suggested condition blows out or
+              flashes back, marking it <em>invalid</em> removes that spot from future candidate pools
+              without feeding fabricated high-NO numbers into the GP.</li>
+            <li><strong>Explicit repeats for real noise:</strong> Replicating a completed condition
+              gives a direct, empirical measurement of burner + analyser repeatability.</li>
+          </ul>
+          <details class="tier">
+            <summary>
+              <span class="summary-left">Where each part lives in the codebase</span>
+              <span class="tier-badge code">Code map</span>
+            </summary>
+            <div class="tier-body">
+              <ul>
+                <li><code>flow_controller/domain/bayesian.py</code> — pure math: <code>SearchConfig</code>, <code>corrected_no</code>, <code>fit_gp</code>, <code>_noisy_expected_improvement</code>, <code>suggest</code> (zero hardware or Qt imports).</li>
+                <li><code>flow_controller/domain/convergence.py</code> — pure 4-check stopping guide &amp; pooled replicate noise.</li>
+                <li><code>flow_controller/domain/response_maps.py</code> — post-hoc NO &amp; pressure GP maps and live 1D slice.</li>
+                <li><code>flow_controller/core/optimisation.py</code> — durable <code>.fcbo.json</code> persistence, atomic saves, window validation &amp; imports.</li>
+                <li><code>flow_controller/core/optimiser_controller.py</code> — background workers, LabVIEW UDP triggers, MEXA live capture, burner photos.</li>
+              </ul>
+            </div>
+          </details>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <!-- 2. VARIABLES & OBJECTIVE -->
+  <section id="variables-objective" class="chapter">
+    <div class="chapter-head">
+      <span class="chapter-num">02</span>
+      <h2>Search Variables, Feasibility &amp; Corrected NO</h2>
+    </div>
+    <div class="card">
+      <p>
+        Every campaign searches <strong>3 to 5 variables</strong> inside fixed bounds set when you
+        create the campaign. Internally, every variable is normalised to <code>[0, 1]</code> so fuel
+        fraction, equivalence ratio, and kW or m/s are weighted fairly.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Variable</th>
+              <th>Status</th>
+              <th>Allowed Bounds</th>
+              <th>What it controls</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>H₂ fraction</strong> (<code>h2_fraction</code>)</td>
+              <td>Always searched</td>
+              <td class="mono">0 &lt; l &lt; h &lt; 1</td>
+              <td>Volume share of H₂ in the NH₃/H₂ fuel blend</td>
+            </tr>
+            <tr>
+              <td><strong>Stage-1 φ</strong> (<code>phi_stage1</code>)</td>
+              <td>Always searched</td>
+              <td class="mono">1 ≤ l &lt; h</td>
+              <td>Rich primary-zone equivalence ratio</td>
+            </tr>
+            <tr>
+              <td><strong>Overall φ</strong> (<code>phi_overall</code>)</td>
+              <td>Always searched</td>
+              <td class="mono">0 &lt; l &lt; h &lt; 1</td>
+              <td>Global lean equivalence ratio (sets Stage-2 quench air)</td>
+            </tr>
+            <tr>
+              <td><strong>Throughput</strong> (<code>power_kw</code> <em>or</em> <code>bulk_velocity</code>)</td>
+              <td>Fixed <em>or</em> searched (never both)</td>
+              <td class="mono">0 &lt; l &lt; h</td>
+              <td>Either thermal input (kW) or Stage-1 inlet bulk velocity (m/s, from which kW is derived)</td>
+            </tr>
+            <tr>
+              <td><strong>Stage-1 fuel split</strong> (<code>split_rich</code>)</td>
+              <td>Fixed (default 100%) <em>or</em> searched</td>
+              <td class="mono">0 &lt; l &lt; h ≤ 1</td>
+              <td>Share of total fuel sent to Stage 1</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Try it: Why O₂ Correction Matters</h3>
+      <p>
+        Adding excess air dilutes exhaust NO without reducing actual NO formation. Correcting dry NO
+        to a fixed O₂ reference (default 15%) removes dilution bias—and notice what happens to error
+        amplification when measured O₂ creeps close to ambient air (20.9%):
+      </p>
+      <div class="o2-grid">
+        <div class="controls-panel">
+          <div class="slider-row">
+            <label for="o2RawNo"><span>Raw dry NO</span><output id="o2RawNoVal">120 ppm</output></label>
+            <input id="o2RawNo" type="range" min="10" max="600" step="5" value="120">
+          </div>
+          <div class="slider-row">
+            <label for="o2Meas"><span>Measured dry O₂</span><output id="o2MeasVal">10.0 %</output></label>
+            <input id="o2Meas" type="range" min="1" max="19.8" step="0.2" value="10.0">
+          </div>
+          <div class="slider-row">
+            <label for="o2Ref"><span>Campaign reference O₂</span><output id="o2RefVal">15.0 %</output></label>
+            <input id="o2Ref" type="range" min="0" max="18" step="0.5" value="15.0">
+          </div>
+        </div>
+        <div class="o2-result">
+          <div class="eyebrow" style="margin-bottom:4px">O₂-Corrected Dry NO</div>
+          <div class="o2-big" id="o2CorrOut">65.0 ppm</div>
+          <div class="mono" style="font-size:12.5px; color:var(--muted)" id="o2FactorOut">
+            Correction factor F = 0.541 · A ±1 ppm raw NO error becomes ±0.54 ppm.
+          </div>
+          <div id="o2Warn" style="margin-top:8px; font-size:12.5px; color:var(--amber);"></div>
+        </div>
+      </div>
+
+      <details class="tier">
+        <summary>
+          <span class="summary-left">Go deeper: O₂ correction, bulk-velocity throughput &amp; feasibility math</span>
+          <span class="tier-badge math">Equations</span>
+        </summary>
+        <div class="tier-body">
+          <p><strong>Corrected NO</strong> (EPA 20.9% dry-air convention, NO only—not total NOx):</p>
+          <div class="eq">
+            F = (20.9 − O₂,ref) / (20.9 − O₂,meas)<br>
+            NO_corr = NO_raw × F &nbsp;&nbsp;&nbsp; σ_corr = σ_NO × F
+            <div class="comment">Live MEXA streams omit σ_NO because sequential readings are autocorrelated; O₂ uncertainty is not propagated.</div>
+          </div>
+
+          <p><strong>Bulk-velocity throughput:</strong> When searching Stage-1 inlet velocity <code>U₁</code> (with fixed area <code>A₁</code> in mm²), thermal input <code>P</code> is derived directly:</p>
+          <div class="eq">
+            a₁ = (0.75·x_NH3 + 0.50·x_H2) / (x_O2,air · φ₁) &nbsp;<span class="comment"># Stage-1 air per unit Stage-1 fuel</span><br>
+            V̇_fuel,1 = (60,000 · U₁ · A₁ · 10⁻⁶) / (1 + a₁) &nbsp;&nbsp;<span class="comment"># SLPM</span><br>
+            P = (V̇_fuel,1 / s) · (x_NH3·k_NH3 + x_H2·k_H2) &nbsp;&nbsp;<span class="comment"># kW</span>
+          </div>
+
+          <p><strong>Flow-ceiling feasibility &amp; tracking guard:</strong> Every candidate is converted to six RQL flow targets in batch (<code>SearchConfig.targets_batch</code>) and discarded if any flow is negative, non-finite, or above that controller's <code>MAX FLOW</code>. During capture, every fresh pass must satisfy:</p>
+          <div class="eq">
+            |q_measured − q_target| ≤ max(0.05 SLPM, 0.03 × q_target)
+          </div>
+
+          <details class="tier">
+            <summary>
+              <span class="summary-left">Under the hood: Exact code checks</span>
+              <span class="tier-badge code">bayesian.py · rql.py · optimisation.py</span>
+            </summary>
+            <div class="tier-body">
+              <ul>
+                <li><code>bayesian.py</code> — <code>corrected_no()</code> checks <code>0 ≤ NO ≤ 5000</code> ppm and <code>0 ≤ O₂ &lt; 20.9%</code>; <code>SearchConfig.targets_batch()</code> evaluates feasibility in vectorised <code>float64</code>.</li>
+                <li><code>rql.py</code> — <code>power_for_stage1_velocity()</code> and <code>auto_calc()</code> enforce identical physics for targets, ceilings, records and maps.</li>
+                <li><code>optimisation.py</code> — <code>MeasurementWindow.add()</code> checks <code>FLOW_ABS_TOL = 0.05</code> SLPM and <code>FLOW_REL_TOL = 0.03</code> on every pass; <code>observed_condition()</code> reconstructs the measured coordinates from mean flows.</li>
+              </ul>
+            </div>
+          </details>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <!-- 3. LIVE INTERACTIVE GP + NEI SANDBOX -->
+  <section id="sandbox" class="chapter">
+    <div class="chapter-head">
+      <span class="chapter-num">03</span>
+      <h2>Interactive Sandbox: Space-Filling, GP Model &amp; Noisy EI</h2>
+    </div>
+    <div class="card">
+      <p>
+        Watch the real v4 algorithm work in 1D (exact <strong>Matérn-5/2 GP</strong> +
+        <strong>Monte Carlo Noisy Expected Improvement</strong>). Step through the
+        <strong>4-point space-filling initial design</strong> first, then watch NEI take over.
+        Toggle <strong>Show NEI fantasies</strong> to see how 128 correlated posterior draws stop a
+        single noisy low reading from fooling the optimiser.
+      </p>
+
+      <div class="status-strip">
+        <div class="stat-box"><div class="k">Phase</div><div class="v" id="sbPhase" style="font-size:14px">Initial design</div></div>
+        <div class="stat-box"><div class="k">Completed tests</div><div class="v" id="sbCount">0</div></div>
+        <div class="stat-box"><div class="k">Lowest observed NO</div><div class="v" id="sbBestObs">—</div></div>
+        <div class="stat-box"><div class="k">Next expected gain (NEI)</div><div class="v" id="sbNextEi">—</div></div>
+      </div>
+
+      <div class="widget-grid">
+        <div>
+          <div class="canvas-stack">
+            <canvas id="gpCanvas" aria-label="Gaussian Process model of corrected NO"></canvas>
+            <canvas id="eiCanvas" aria-label="Noisy Expected Improvement score"></canvas>
+          </div>
+          <div class="legend">
+            <span class="legend-item"><span class="swatch" style="background:#58a6ff"></span>GP latent mean</span>
+            <span class="legend-item"><span class="swatch" style="background:rgba(88,166,255,0.38)"></span>Darker band (±2σ latent)</span>
+            <span class="legend-item"><span class="swatch" style="background:rgba(88,166,255,0.16)"></span>Paler band (±2√(σ²+σ_w²) next test)</span>
+            <span class="legend-item"><span class="swatch dot" style="background:#3dd68c"></span>Best completed test</span>
+            <span class="legend-item"><span class="swatch" style="background:#f48c42"></span>NEI score / next test</span>
+          </div>
+          <p id="sbExplain" class="callout" style="margin-top:12px">
+            Click <strong>Run next test</strong> to place Test 1 near the centre of the search box.
+          </p>
+        </div>
+
+        <div class="controls-panel">
+          <div class="btn-group">
+            <button id="sbStep" class="primary" type="button">Run next test</button>
+            <button id="sbStep5" type="button">+5 tests</button>
+          </div>
+          <div class="btn-group">
+            <button id="sbRepeat" type="button" disabled title="Repeat the lowest-NO test to measure replicate noise">Repeat best</button>
+            <button id="sbInvalid" type="button" title="Mark the suggested point invalid (excluded without entering GP)">Mark invalid</button>
+          </div>
+          <button id="sbReset" type="button">Reset campaign</button>
+
+          <hr style="border:0; border-top:1px solid var(--border); width:100%; margin:2px 0">
+
+          <label class="toggle-row">
+            <input id="sbFantasies" type="checkbox" checked>
+            <span>Show NEI baseline fantasies</span>
+          </label>
+          <label class="toggle-row">
+            <input id="sbTruth" type="checkbox">
+            <span>Reveal hidden true NO curve</span>
+          </label>
+
+          <div class="slider-row">
+            <label for="sbNoise"><span>Burner / analyser noise σ</span><output id="sbNoiseVal">3.0 ppm</output></label>
+            <input id="sbNoise" type="range" min="0.5" max="10" step="0.5" value="3.0">
+          </div>
+          <div class="slider-row">
+            <label for="sbLen"><span>Kernel length scale ℓ</span><output id="sbLenVal">0.18</output></label>
+            <input id="sbLen" type="range" min="0.06" max="0.60" step="0.02" value="0.18">
+          </div>
+          <div style="font-size:12px; color:var(--muted); line-height:1.45">
+            In the real app, <code>ℓ</code> (per variable, in <code>[0.03, 3.0]</code>) and white
+            noise <code>σ_w</code> are fitted automatically by maximum marginal likelihood. Adjusting
+            them here shows how they shape uncertainty and NEI.
+          </div>
+        </div>
+      </div>
+
+      <!-- Nested math explanations for Initial Design, GP, and NEI -->
+      <details class="tier">
+        <summary>
+          <span class="summary-left">Go deeper: Step 1 — Initial space-filling design &amp; candidate pool</span>
+          <span class="tier-badge math">Sobol + maximin</span>
+        </summary>
+        <div class="tier-body">
+          <p>
+            Before <code>initial_points</code> (default <code>2d</code>) completed tests exist, the
+            GP has too little data to guide the search. Each suggestion builds a fresh scrambled
+            <strong>Sobol</strong> candidate pool (default <code>max(1024, 256d)</code> points,
+            rounded up to a power of 2, deterministic seed <code>1729 + n_trials</code>), plus
+            <strong>128 local Gaussian points</strong> (<code>σ = 0.08</code> in normalised space)
+            around the best completed test so far.
+          </p>
+          <p>
+            After dropping duplicates (within Euclidean distance <code>10⁻⁴</code> of any tried or
+            invalid point) and points violating controller <code>MAX FLOW</code> ceilings:
+          </p>
+          <div class="eq">
+            Test 1 (no tried points): &nbsp; u* = argmin ||u − 0.5·1||₂ &nbsp;&nbsp;<span class="comment">(nearest to centre)</span><br>
+            Tests 2…n_init: &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; u* = argmax min_{v∈T} ||u − v||₂ &nbsp;<span class="comment">(maximin: farthest from all tried)</span>
+          </div>
+          <p class="mono" style="font-size:12.5px; color:var(--muted)">
+            Note: Maximin ignores the 128 local points during initial design because they lie close
+            to an already-tried point; those local candidates shine once NEI begins refining the minimum.
+          </p>
+          <details class="tier">
+            <summary>
+              <span class="summary-left">Under the hood: Exact code in bayesian.py</span>
+              <span class="tier-badge code">bayesian.py:439–492</span>
+            </summary>
+            <div class="tier-body">
+<pre><code>pool = qmc.Sobol(dimensions, scramble=True, seed=seed).random_base2(
+    int(math.ceil(math.log2(pool_size))))
+if completed:
+    best = min(completed, key=lambda t: t["result"]["corrected_no"])
+    centre = (np.asarray(best["point"]) - lower) / span
+    pool = np.vstack((pool, np.clip(centre + rng.normal(0, .08, (128, dimensions)), 0, 1)))
+...
+if len(completed) &lt; config.initial_points:
+    index = int(np.argmax(pool_distance)) if len(tried) else int(np.argmin(np.linalg.norm(pool - .5, axis=1)))</code></pre>
+            </div>
+          </details>
+        </div>
+      </details>
+
+      <details class="tier">
+        <summary>
+          <span class="summary-left">Go deeper: Step 2 — The ARD Matérn-5/2 Gaussian Process</span>
+          <span class="tier-badge math">GP Surrogate</span>
+        </summary>
+        <div class="tier-body">
+          <p>
+            Completed tests are trained on their <strong>measured</strong> normalised coordinates
+            <code>u</code> and standardised corrected NO <code>ỹ = (y − ȳ) / s_y</code> where
+            <code>s_y = max(std(y), 1 ppm)</code>. The covariance kernel links nearby operating points:
+          </p>
+          <div class="eq">
+            k(u, u') = C · (1 + √5·r + (5/3)r²) · exp(−√5·r) + σ_w² · δ_{uu'}<br>
+            r² = Σ_j (u_j − u'_j)² / ℓ_j²
+            <div class="comment">One length scale ℓ_j ∈ [0.03, 3.0] per search variable (ARD); WhiteKernel σ_w² ∈ [1e-6, 1.0] fits unexplained test-to-test scatter.</div>
+          </div>
+          <p>
+            <strong>Why Matérn-5/2?</strong> It produces smooth, twice-differentiable curves without
+            the unrealistic infinite-smoothness assumption of a Gaussian (RBF) kernel, making it ideal
+            for physical burner emissions. The <strong>latent posterior</strong> excludes white noise
+            when predicting the true mean <code>μ(u)</code> and its uncertainty <code>σ(u)</code>:
+          </p>
+          <div class="eq">
+            Σ = K + σ_w²·I + diag(α) &nbsp;&nbsp;&nbsp; where α_i = (SEM_i / s_y)² + 10⁻⁸<br>
+            μ(u) = k(u)ᵀ Σ⁻¹ ỹ &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; σ²(u) = max(C − k(u)ᵀ Σ⁻¹ k(u), 0)
+          </div>
+          <details class="tier">
+            <summary>
+              <span class="summary-left">Under the hood: Exact code in bayesian.py</span>
+              <span class="tier-badge code">bayesian.py:351–381</span>
+            </summary>
+            <div class="tier-body">
+<pre><code>kernel = ConstantKernel(1.0, (1e-3, 1e3)) * Matern(
+    [.3] * x.shape[1], LENGTH_SCALE_BOUNDS, nu=2.5) + WhiteKernel(.01, (1e-6, 1.0))
+gp = GaussianProcessRegressor(kernel=kernel, alpha=(sem / scale) ** 2 + 1e-8,
+                             n_restarts_optimizer=1, random_state=seed)
+gp.fit(x, (response - centre) / scale)</code></pre>
+            </div>
+          </details>
+        </div>
+      </details>
+
+      <details class="tier">
+        <summary>
+          <span class="summary-left">Go deeper: Step 3 — Monte Carlo Noisy Expected Improvement (NEI)</span>
+          <span class="tier-badge math">Acquisition &amp; Cholesky bridge</span>
+        </summary>
+        <div class="tier-body">
+          <p>
+            If the true best value <code>b</code> were noise-free, Expected Improvement would simply be
+            <code>EI(c) = (b − μ)Φ(z) + σφ(z)</code> with <code>z = (b − μ)/σ</code>—automatically
+            balancing low mean (exploitation) and high <code>σ</code> (exploration) with zero magic
+            tuning knobs.
+          </p>
+          <p>
+            Because burner NO readings are noisy, NEI draws <strong>M = 128 correlated fantasies</strong>
+            <code>f_B^(m)</code> from the joint latent posterior at the unique tested locations
+            <code>B</code>. Each fantasy has its own minimum <code>b^(m) = min_i f_{B,i}^(m)</code>,
+            shifts the candidate prediction conditionally, and evaluates analytic EI—then averages all
+            128 scores:
+          </p>
+          <div class="eq">
+            L Lᵀ = K_BB + ε·I &nbsp;&nbsp;&nbsp; f_B^(m) = μ_B + L·ξ^(m), &nbsp; ξ^(m) ~ N(0, I)<br>
+            U = L⁻¹ K_Bc &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; <span class="comment">(Cholesky shortcut: since W = L⁻ᵀU and f_B^(m)−μ_B = Lξ^(m), Lᵀ cancels L⁻ᵀ!)</span><br>
+            μ_c^(m) = μ_c + (ξ^(m))ᵀ U &nbsp;&nbsp;&nbsp; σ_c² = max(σ²(c) − ||U_c||₂², 10⁻¹²)<br>
+            NEI(c) = max( (1/M) Σ_m EI^(m)(c), 0 ) &nbsp;&nbsp;&nbsp; u_next = argmax_{c∈F} NEI(c)
+          </div>
+          <details class="tier">
+            <summary>
+              <span class="summary-left">Under the hood: Exact vectorised Cholesky code</span>
+              <span class="tier-badge code">bayesian.py:384–413</span>
+            </summary>
+            <div class="tier-body">
+<pre><code>chol = np.linalg.cholesky(cov_b + np.eye(len(baseline)) * jitter)
+z_draws = rng.standard_normal((len(baseline), draws))
+fantasies = mu_b[:, None] + chol @ z_draws
+min_fantasy = fantasies.min(axis=0)[:, None]
+u = solve_triangular(chol, cov_bc, lower=True, check_finite=False)
+...
+means = mu_blk[None, :] + z_draws_t @ u_blk
+sigma = np.sqrt(np.maximum(var_blk - np.einsum("ij,ij->j", u_blk, u_blk), 1e-12))
+improvement = min_fantasy - means
+z = improvement / sigma[None, :]
+ei = improvement * ndtr(z) + sigma[None, :] * np.exp(-0.5 * z * z) * inv_sqrt_2pi</code></pre>
+            </div>
+          </details>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <!-- 4. CONVERGENCE -->
+  <section id="convergence" class="chapter">
+    <div class="chapter-head">
+      <span class="chapter-num">04</span>
+      <h2>When to Stop: The 4-Check Convergence Guide</h2>
+    </div>
+    <div class="card">
+      <p>
+        No finite set of tests can mathematically <em>prove</em> a global minimum. Instead, the
+        convergence readout is a <strong>stopping guide</strong> (it never halts your campaign). It
+        reports <strong>Converged</strong> only when <strong>all four checks below pass simultaneously</strong>
+        over the last <code>m = 3</code> consecutive model suggestions—wired live below to the
+        sandbox campaign above!
+      </p>
+
+      <div class="callout" id="convHeadlineBox" style="margin-bottom:10px">
+        <strong id="convHeadline">Initial design in progress</strong> —
+        <span id="convDetail">Complete 4 initial tests in the sandbox above to start convergence tracking.</span>
+      </div>
+
+      <div class="checks-grid" id="convChecksGrid">
+        <div class="check-card" id="chk1">
+          <div class="chk-head"><span>1. Small expected gain</span><span class="badge-wait" id="chk1State">WAIT</span></div>
+          <p id="chk1Text">NEI ≤ threshold T for the last 3 model suggestions.</p>
+        </div>
+        <div class="check-card" id="chk2">
+          <div class="chk-head"><span>2. No better valley elsewhere</span><span class="badge-wait" id="chk2State">WAIT</span></div>
+          <p id="chk2Text">Lowest μ − 2σ outside ±15% of best point ≥ best − T.</p>
+        </div>
+        <div class="check-card" id="chk3">
+          <div class="chk-head"><span>3. Stable best location</span><span class="badge-wait" id="chk3State">WAIT</span></div>
+          <p id="chk3Text">Model's best tested point moved by ≤ 5% of variable range.</p>
+        </div>
+        <div class="check-card" id="chk4">
+          <div class="chk-head"><span>4. Minimum tests reached</span><span class="badge-wait" id="chk4State">WAIT</span></div>
+          <p id="chk4Text">At least min_tests completed (sandbox: 7; real app: max(5d, n_init)).</p>
+        </div>
+      </div>
+
+      <div id="convWarnings" style="margin-top:12px; font-size:13px; color:var(--amber);"></div>
+
+      <details class="tier">
+        <summary>
+          <span class="summary-left">Go deeper: Noise-aware threshold T, advisory warnings &amp; campaign plan</span>
+          <span class="tier-badge math">convergence.py</span>
+        </summary>
+        <div class="tier-body">
+          <p>
+            <strong>Why threshold <code>T = max(Δ_min, σ̂)</code>?</strong> Asking for 1 ppm
+            precision when the rig's repeatability noise is 4 ppm would chase noise forever. Once
+            you have at least 2 degrees of freedom from repeated tests (<code>ν = Σ(n_r − 1) ≥ 2</code>),
+            the pooled replicate standard deviation <code>σ̂_rep</code> replaces the GP's fitted white
+            noise <code>σ̂_fit</code>:
+          </p>
+          <div class="eq">
+            σ̂_rep = √[ (1/ν) Σ_r Σ_i (y_{r,i} − ȳ_r)² ] &nbsp;&nbsp;&nbsp; T = max(Δ_min, σ̂)
+          </div>
+          <p><strong>Advisory warnings</strong> (shown without altering the state):</p>
+          <ul>
+            <li>Best point sits within <strong>2%</strong> of a search bound (true minimum may lie outside bounds).</li>
+            <li>A Matérn length scale hits its upper cap (<strong>≥ 0.999 × 3.0</strong>)—model treats that variable as flat.</li>
+            <li>No empirical replicate noise yet (<code>ν &lt; 2</code>): repeat one test 3–5 times.</li>
+            <li>Once converged: confirm the winner with 2–3 repeats plus a few check points away from it.</li>
+          </ul>
+          <p>
+            <strong>Campaign plan budget:</strong> Your <code>planned_tests</code> cap (default
+            <code>10d</code> in the dialog) counts only <em>this campaign's own new tests</em>—imported
+            tests warm-start the model without consuming your rig budget. When reached, suggestions
+            pause until you click <strong>Extend plan</strong>.
+          </p>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <!-- 5. WINDOW TIMING EXPLORER -->
+  <section id="timing" class="chapter">
+    <div class="chapter-head">
+      <span class="chapter-num">05</span>
+      <h2>Interactive Window Timing: Analyser Delay &amp; LabVIEW Trigger</h2>
+    </div>
+    <div class="card">
+      <p>
+        Exhaust gas takes time to travel from the burner through the sample line and MEXA-584L
+        analyser. When you calibrate a <strong>response delay <code>d</code></strong> (Response time
+        tab), the app shifts the NO averaging window automatically. Notice why a LabVIEW-triggered
+        test requires you to <strong>keep the burner steady after <code>stop</code></strong>:
+      </p>
+
+      <div class="widget-grid">
+        <div>
+          <canvas id="timingCanvas" aria-label="Interactive window timing diagram"></canvas>
+          <p id="timingSummary" class="callout" style="margin-top:12px"></p>
+        </div>
+        <div class="controls-panel">
+          <div class="btn-group" role="group" aria-label="Start mode">
+            <button id="tmLabview" class="toggle" aria-pressed="true" type="button">LabVIEW trigger</button>
+            <button id="tmManual" class="toggle" aria-pressed="false" type="button">Manual Start</button>
+          </div>
+          <div class="slider-row">
+            <label for="tmDelay"><span>Calibrated response delay d</span><output id="tmDelayVal">15 s</output></label>
+            <input id="tmDelay" type="range" min="0" max="45" step="5" value="15">
+          </div>
+          <div class="slider-row">
+            <label for="tmWin"><span>Minimum NO window W</span><output id="tmWinVal">30 s</output></label>
+            <input id="tmWin" type="range" min="10" max="60" step="5" value="30">
+          </div>
+          <div class="slider-row" id="tmRecRow">
+            <label for="tmRec"><span>LabVIEW pressure recording</span><output id="tmRecVal">10 s</output></label>
+            <input id="tmRec" type="range" min="2" max="50" step="2" value="10">
+          </div>
+        </div>
+      </div>
+
+      <details class="tier">
+        <summary>
+          <span class="summary-left">Go deeper: How the A → B response test computes d &amp; exact LabVIEW finish rule</span>
+          <span class="tier-badge math">analyser_response.py</span>
+        </summary>
+        <div class="tier-body">
+          <p>
+            In the <strong>Response time</strong> tab, you store two settled live conditions A and B,
+            return to A, and confirm the A → B step. After confirming a stable baseline (≥ 15 s, ≥ 6
+            samples, low drift), the app commands B through normal ramp/ceiling limits, waits for B
+            flows to hold in tolerance for 3 s (<code>t_f</code>), and detects the new steady NO
+            plateau (<code>t_s</code>):
+          </p>
+          <div class="eq">
+            d = min(3600, max(5, ceil_5( 1.25 × max(max(0, t_s − t_f), δt) )))
+            <div class="comment">Adds a 25% safety margin and rounds up to the next 5 s multiple.</div>
+          </div>
+          <p>
+            During an armed LabVIEW test, <code>log</code> starts at <code>t₀</code> and
+            <code>stop</code> arrives at <code>t₁</code>. The app automatically finishes the window
+            at the first flow pass <code>t_e</code> once:
+          </p>
+          <div class="eq">
+            t_e ≥ max(t₁ + d, t₀ + d + W) &nbsp;&nbsp;and&nbsp;&nbsp; t_e − t₀ ≥ W &nbsp;&nbsp;and&nbsp;&nbsp; ≥ 3 MEXA samples span W in [t₀ + d, t_e]
+          </div>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <!-- 6. POST-HOC PRESSURE & RESPONSE MAPS -->
+  <section id="pressure-maps" class="chapter">
+    <div class="chapter-head">
+      <span class="chapter-num">06</span>
+      <h2>Pressure Recordings, Post-Hoc Maps &amp; Warm-Start Imports</h2>
+    </div>
+    <div class="card">
+      <p>
+        Two common questions when running multi-day burner campaigns: <em>what happens to LabVIEW
+        pressure data</em>, and <em>can I reuse yesterday's tests?</em>
+      </p>
+      <ul>
+        <li><strong>Fast test loop, deferred pressure math:</strong> Right after a LabVIEW-triggered
+          window finishes, a background check verifies that the matching <code>.tdms</code> file was
+          written (metadata only—no heavy waveform reading while the burner is running). Whenever
+          you want (usually at the end of the campaign), click <strong>Read pressure recordings</strong>
+          on the <strong>Maps</strong> tab to compute broadband RMS and Welch dominant spectral
+          amplitude/frequency for 1 or 2 transducers.</li>
+        <li><strong>2D Response Maps (display only):</strong> Once <code>initial_points</code> tests
+          complete, the <strong>Maps</strong> tab fits separate Matérn-5/2 GPs for corrected NO and
+          pressure (<code>pressure_1</code>, <code>pressure_2</code>, and <code>pressure_larger</code>
+          for dual transducers) on a 20 × 20 slice, with a toggle for latent uncertainty. Maps never
+          alter which point is suggested.</li>
+        <li><strong>Warm-starting with earlier tests:</strong> Import completed tests from earlier
+          <code>.fcbo.json</code> files or drop copied test folders into <code>initial tests/</code>.
+          Compatible tests are re-corrected to the new campaign's reference O₂ and teach the GP
+          <strong>without counting against your planned new-test budget</strong>.</li>
+      </ul>
+
+      <details class="tier">
+        <summary>
+          <span class="summary-left">Go deeper: On-disk campaign folder layout &amp; provenance</span>
+          <span class="tier-badge code">campaign_export.py</span>
+        </summary>
+        <div class="tier-body">
+<pre><code>burner/
+  burner.fcbo.json         # Authoritative campaign record (atomic save-or-rollback)
+  processed.csv            # One summary row per test (full GP &amp; measurement provenance)
+  initial tests/           # Paste earlier test folders here to warm-start
+  burner test 001/
+    raw.csv                # Every MEXA sample (tagged 'response delay' vs 'window')
+    flow_log.csv           # Every flow-controller polling pass
+    processed.csv          # This test's summary row
+    test.json              # Self-contained test record for re-importing</code></pre>
+          <p style="margin-top:10px; color:var(--muted); font-size:13px">
+            Every test is saved atomically (temp file → <code>fsync</code> → rename). If Excel holds
+            a CSV open, the campaign JSON still commits safely and the CSV swap retries on the next save.
+          </p>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <!-- 7. AT-THE-RIG CHECKLIST -->
+  <section id="checklist" class="chapter">
+    <div class="chapter-head">
+      <span class="chapter-num">07</span>
+      <h2>At-the-Rig Operator Checklist</h2>
+    </div>
+    <div class="card">
+      <ol class="checklist">
+        <li>
+          <span class="chk-num">1</span>
+          <div><strong>Configure once:</strong> Switch to <strong>Staged (RQL)</strong> mode, check
+            <strong>MAX FLOW</strong> ceilings and ramps, create your campaign (bounds, fixed settings,
+            O₂ reference, plan), and optionally run the <strong>Response time</strong> calibration and
+            set <strong>TDMS source…</strong>.</div>
+        </li>
+        <li>
+          <span class="chk-num">2</span>
+          <div><strong>Suggest &amp; review:</strong> Click <strong>Suggest next test</strong>, then
+            <strong>Load target fields</strong>. Check every target flow (pilot and unused lines are
+            zeroed) and plan a safe transition before applying flows.</div>
+        </li>
+        <li>
+          <span class="chk-num">3</span>
+          <div><strong>Settle with pilot off:</strong> Transition with your normal controls, switch
+            the pilot off, let flows and flame settle, and tick <strong>Flows settled</strong> (plus
+            <strong>Live MEXA capture</strong> / <strong>Burner photo</strong> as needed).</div>
+        </li>
+        <li>
+          <span class="chk-num">4</span>
+          <div><strong>Record the window:</strong> Click <strong>Arm LabVIEW</strong> and run
+            LabVIEW <code>log</code>/<code>stop</code> (holding steady after <code>stop</code> through
+            the delayed NO tail)—or untick LabVIEW trigger and use <strong>Start window</strong> /
+            <strong>Finish window</strong>.</div>
+        </li>
+        <li>
+          <span class="chk-num">5</span>
+          <div><strong>Save or invalidate:</strong> Confirm <em>Uncorrected dry averages from this
+            saved window</em> and click <strong>Save result</strong>. If the flame blew out or could
+            not settle safely, click <strong>Mark test invalid</strong> with a reason.</div>
+        </li>
+        <li>
+          <span class="chk-num">6</span>
+          <div><strong>Verify &amp; finish:</strong> Repeat one completed condition 3–5 times during
+            the campaign to measure true repeatability noise. When <strong>Converged</strong> appears,
+            confirm the best point with 2–3 repeats and click <strong>Read pressure recordings</strong>
+            on the <strong>Maps</strong> tab.</div>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <footer>
+    <span>Alicat Flow Controller v4 · Bayesian Optimiser Interactive Guide (100% offline, synthetic sandbox only)</span>
+    <span>Full reference &amp; line-verified equations: <code>README.md</code> Sections 4 &amp; 5</span>
+  </footer>
+</main>
+
+<script>
+(() => {
+  'use strict';
+
+  // ---- Theme & Expand-all controls ----
+  const root = document.documentElement;
+  const themeBtn = document.getElementById('themeBtn');
+  themeBtn.addEventListener('click', () => {
+    const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    root.dataset.theme = next;
+    themeBtn.textContent = next === 'dark' ? 'Light mode' : 'Dark mode';
+    drawSandbox();
+    drawTiming();
+  });
+
+  const expandAllBtn = document.getElementById('expandAllBtn');
+  let allExpanded = false;
+  expandAllBtn.addEventListener('click', () => {
+    allExpanded = !allExpanded;
+    document.querySelectorAll('details.tier').forEach(d => { d.open = allExpanded; });
+    expandAllBtn.textContent = allExpanded ? 'Collapse all' : 'Expand all details';
+  });
+
+  function cssVar(name) {
+    return getComputedStyle(root).getPropertyValue(name).trim();
+  }
+
+  // ---- O2 Correction Interactive Calculator ----
+  const o2RawNo = document.getElementById('o2RawNo');
+  const o2Meas = document.getElementById('o2Meas');
+  const o2Ref = document.getElementById('o2Ref');
+  function updateO2() {
+    const raw = Number(o2RawNo.value);
+    const meas = Number(o2Meas.value);
+    const ref = Number(o2Ref.value);
+    document.getElementById('o2RawNoVal').textContent = `${raw.toFixed(0)} ppm`;
+    document.getElementById('o2MeasVal').textContent = `${meas.toFixed(1)} %`;
+    document.getElementById('o2RefVal').textContent = `${ref.toFixed(1)} %`;
+    const F = (20.9 - ref) / (20.9 - meas);
+    const corr = raw * F;
+    document.getElementById('o2CorrOut').textContent = `${corr.toFixed(1)} ppm`;
+    document.getElementById('o2FactorOut').textContent =
+      `Correction factor F = ${F.toFixed(3)} · A ±1 ppm raw NO error becomes ±${F.toFixed(2)} ppm.`;
+    const warn = document.getElementById('o2Warn');
+    if (meas >= 18.5) {
+      warn.textContent = `High O₂ warning: at ${meas.toFixed(1)}% O₂, the denominator (20.9 − O₂) is only ${(20.9 - meas).toFixed(1)}%, amplifying small analyser errors by ${F.toFixed(1)}×.`;
+    } else if (F > 2.5) {
+      warn.textContent = `Large scaling factor (${F.toFixed(2)}×): double-check that raw dry O₂ is accurate.`;
+    } else {
+      warn.textContent = '';
+    }
+  }
+  [o2RawNo, o2Meas, o2Ref].forEach(el => el.addEventListener('input', updateO2));
+  updateO2();
+
+  // ---- Deterministic PRNG (Mulberry32) & Normal draws ----
+  function makeRng(seed) {
+    let a = seed >>> 0;
+    return () => {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function randn(rng) {
+    let u = 0, v = 0;
+    while (u === 0) u = rng();
+    while (v === 0) v = rng();
+    return Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
+  }
+  // Abramowitz & Stegun standard normal CDF
+  function ndtr(x) {
+    const sign = x < 0 ? -1 : 1;
+    const ax = Math.abs(x) / Math.SQRT2;
+    const t = 1 / (1 + 0.3275911 * ax);
+    const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-ax * ax);
+    return 0.5 * (1 + sign * y);
+  }
+  const INV_SQRT_2PI = 1 / Math.sqrt(2 * Math.PI);
+
+  // ---- 1D GP + Monte Carlo NEI Engine (faithful to bayesian.py & convergence.py) ----
+  const INITIAL_POINTS = 4;
+  const MIN_TESTS_CONV = 7;
+  const CONSECUTIVE_CONV = 3;
+  const MIN_IMP_PPM = 1.0;
+  const LCB_MULT = 2.0;
+  const ELSEWHERE_R = 0.15;
+  const LOC_TOL = 0.05;
+  const MC_DRAWS = 128;
+
+  // Hidden synthetic RQL burner NO curve (ppm at 15% O2) vs normalised Stage-1 phi (1.10 to 1.80)
+  function trueNo(u) {
+    return 108 - 48 * Math.exp(-Math.pow((u - 0.68) / 0.14, 2))
+               - 24 * Math.exp(-Math.pow((u - 0.23) / 0.11, 2))
+               + 18 * Math.pow(u - 0.55, 2);
+  }
+  function uToPhi(u) { return 1.10 + 0.70 * u; }
+
+  function matern52(a, b, ell) {
+    const r = Math.sqrt(5) * Math.abs(a - b) / ell;
+    return (1 + r + (r * r) / 3) * Math.exp(-r);
+  }
+
+  function cholesky(M) {
+    const n = M.length;
+    const L = Array.from({ length: n }, () => new Float64Array(n));
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j <= i; j++) {
+        let sum = M[i][j];
+        for (let k = 0; k < j; k++) sum -= L[i][k] * L[j][k];
+        L[i][j] = i === j ? Math.sqrt(Math.max(sum, 1e-12)) : sum / L[j][j];
+      }
+    }
+    return L;
+  }
+  function solveLower(L, b) {
+    const n = b.length, x = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      let s = b[i];
+      for (let j = 0; j < i; j++) s -= L[i][j] * x[j];
+      x[i] = s / L[i][i];
+    }
+    return x;
+  }
+  function solveUpperFromLower(L, b) {
+    const n = b.length, x = new Float64Array(n);
+    for (let i = n - 1; i >= 0; i--) {
+      let s = b[i];
+      for (let j = i + 1; j < n; j++) s -= L[j][i] * x[j];
+      x[i] = s / L[i][i];
+    }
+    return x;
+  }
+
+  const GRID_N = 161;
+  const GRID = Array.from({ length: GRID_N }, (_, i) => i / (GRID_N - 1));
+
+  let sbTrials = [];      // {id, u, y, status: 'completed'|'invalid', repeatOf, diag}
+  let sbState = null;     // cached GP + NEI + proposal
+  let sbMeasureRng = makeRng(42);
+
+  function fitAndScore() {
+    const noisePpm = Number(document.getElementById('sbNoise').value);
+    const ell = Number(document.getElementById('sbLen').value);
+    const completed = sbTrials.filter(t => t.status === 'completed');
+    const tried = sbTrials.map(t => t.u);
+
+    // Filter candidate grid excluding points within 0.015 of tried/invalid points
+    const eligibleIdx = [];
+    for (let i = 0; i < GRID_N; i++) {
+      const u = GRID[i];
+      if (tried.every(v => Math.abs(u - v) > 0.014)) eligibleIdx.push(i);
+    }
+
+    if (completed.length < INITIAL_POINTS) {
+      let pickIdx = eligibleIdx[0];
+      if (!tried.length) {
+        pickIdx = eligibleIdx.reduce((best, i) =>
+          Math.abs(GRID[i] - 0.5) < Math.abs(GRID[best] - 0.5) ? i : best, eligibleIdx[0]);
+      } else {
+        pickIdx = eligibleIdx.reduce((best, i) => {
+          const dBest = Math.min(...tried.map(v => Math.abs(GRID[best] - v)));
+          const dCur = Math.min(...tried.map(v => Math.abs(GRID[i] - v)));
+          return dCur > dBest ? i : best;
+        }, eligibleIdx[0]);
+      }
+      // Optionally still fit GP from 2nd test onward for live Model preview (matches app!)
+      let model = null;
+      if (completed.length >= 2) {
+        model = computeGp(completed, ell, noisePpm);
+      }
+      sbState = {
+        mode: 'initial',
+        proposalU: GRID[pickIdx],
+        model,
+        eiGrid: null,
+        fantasies: null,
+        diag: null,
+      };
+      return;
+    }
+
+    const model = computeGp(completed, ell, noisePpm);
+    // Unique tested points B
+    const uniqueIdx = [];
+    const seenU = [];
+    for (let i = 0; i < completed.length; i++) {
+      if (seenU.every(v => Math.abs(v - completed[i].u) > 1e-6)) {
+        seenU.push(completed[i].u);
+        uniqueIdx.push(i);
+      }
+    }
+    const nb = seenU.length;
+
+    // Latent posterior at B and GRID
+    const crossB = seenU.map(ub => completed.map(t => matern52(ub, t.u, ell)));
+    const vB = crossB.map(row => solveLower(model.L, row));
+    const muB = crossB.map(row => row.reduce((s, k, idx) => s + k * model.alpha[idx], 0));
+
+    const covBB = Array.from({ length: nb }, (_, i) => {
+      const row = new Float64Array(nb);
+      for (let j = 0; j < nb; j++) {
+        let dot = 0;
+        for (let k = 0; k < completed.length; k++) dot += vB[i][k] * vB[j][k];
+        row[j] = matern52(seenU[i], seenU[j], ell) - dot;
+      }
+      return row;
+    });
+
+    let maxDiag = 0;
+    for (let i = 0; i < nb; i++) if (covBB[i][i] > maxDiag) maxDiag = covBB[i][i];
+    const jitter = Math.max(1e-10, maxDiag * 1e-8);
+    for (let i = 0; i < nb; i++) covBB[i][i] += jitter;
+    const cholB = cholesky(covBB);
+
+    const rng = makeRng(1729 + sbTrials.length);
+    const zDraws = Array.from({ length: MC_DRAWS }, () =>
+      Float64Array.from({ length: nb }, () => randn(rng))
+    );
+    const fantasies = zDraws.map(z => {
+      const f = new Float64Array(nb);
+      for (let i = 0; i < nb; i++) {
+        let s = muB[i];
+        for (let j = 0; j <= i; j++) s += cholB[i][j] * z[j];
+        f[i] = s;
+      }
+      return f;
+    });
+    const minFantasy = fantasies.map(f => Math.min(...f));
+
+    // Score every grid point via Cholesky shortcut U = L_B^-1 K_Bc
+    const eiGrid = new Float64Array(GRID_N);
+    for (let g = 0; g < GRID_N; g++) {
+      const ug = GRID[g];
+      const covBc = new Float64Array(nb);
+      const vg = model.vGrid[g];
+      for (let i = 0; i < nb; i++) {
+        let dot = 0;
+        for (let k = 0; k < completed.length; k++) dot += vB[i][k] * vg[k];
+        covBc[i] = matern52(seenU[i], ug, ell) - dot;
+      }
+      const uVec = solveLower(cholB, covBc);
+      let uNormSq = 0;
+      for (let i = 0; i < nb; i++) uNormSq += uVec[i] * uVec[i];
+      const sigCond = Math.sqrt(Math.max(model.varGrid[g] - uNormSq, 1e-12));
+      const muC = model.muGrid[g];
+
+      let eiSum = 0;
+      for (let m = 0; m < MC_DRAWS; m++) {
+        let shift = 0;
+        const zm = zDraws[m];
+        for (let i = 0; i < nb; i++) shift += zm[i] * uVec[i];
+        const condMean = muC + shift;
+        const imp = minFantasy[m] - condMean;
+        const z = imp / sigCond;
+        eiSum += imp * ndtr(z) + sigCond * Math.exp(-0.5 * z * z) * INV_SQRT_2PI;
+      }
+      eiGrid[g] = Math.max(eiSum / MC_DRAWS, 0) * model.scale;
+    }
+
+    let bestPick = eligibleIdx[0];
+    for (const idx of eligibleIdx) {
+      if (eiGrid[idx] > eiGrid[bestPick]) bestPick = idx;
+    }
+
+    // Convergence diagnostics matching bayesian.py
+    let bestBIdx = 0;
+    for (let i = 1; i < nb; i++) if (muB[i] < muB[bestBIdx]) bestBIdx = i;
+    const bestLoc = seenU[bestBIdx];
+    const bestModelNo = model.centre + model.scale * muB[bestBIdx];
+    let lowestLcbElsewhere = null;
+    for (const idx of eligibleIdx) {
+      if (Math.abs(GRID[idx] - bestLoc) > ELSEWHERE_R) {
+        const lcb = model.centre + model.scale * (model.muGrid[idx] - LCB_MULT * Math.sqrt(model.varGrid[idx]));
+        if (lowestLcbElsewhere === null || lcb < lowestLcbElsewhere) lowestLcbElsewhere = lcb;
+      }
+    }
+
+    sbState = {
+      mode: 'nei',
+      proposalU: GRID[bestPick],
+      model,
+      eiGrid,
+      seenU,
+      fantasiesPpm: fantasies.slice(0, 10).map(f => Array.from(f, v => model.centre + model.scale * v)),
+      diag: {
+        expected_improvement: eiGrid[bestPick],
+        best_model_no: bestModelNo,
+        best_model_point: bestLoc,
+        lowest_lcb_elsewhere: lowestLcbElsewhere,
+        noise_sd_ppm: noisePpm,
+      },
+    };
+  }
+
+  function computeGp(completed, ell, noisePpm) {
+    const n = completed.length;
+    const ys = completed.map(t => t.y);
+    const centre = ys.reduce((a, b) => a + b, 0) / n;
+    const varY = ys.reduce((s, v) => s + (v - centre) * (v - centre), 0) / n;
+    const scale = Math.max(Math.sqrt(varY), 1.0);
+    const noiseVarStd = Math.pow(noisePpm / scale, 2) + 1e-8;
+
+    const K = Array.from({ length: n }, (_, i) => {
+      const row = new Float64Array(n);
+      for (let j = 0; j < n; j++) {
+        row[j] = matern52(completed[i].u, completed[j].u, ell) + (i === j ? noiseVarStd : 0);
+      }
+      return row;
+    });
+    const L = cholesky(K);
+    const yStd = ys.map(v => (v - centre) / scale);
+    const alpha = solveUpperFromLower(L, solveLower(L, yStd));
+
+    const muGrid = new Float64Array(GRID_N);
+    const varGrid = new Float64Array(GRID_N);
+    const vGrid = new Array(GRID_N);
+    for (let g = 0; g < GRID_N; g++) {
+      const kVec = completed.map(t => matern52(GRID[g], t.u, ell));
+      const v = solveLower(L, kVec);
+      vGrid[g] = v;
+      let mu = 0, vv = 0;
+      for (let i = 0; i < n; i++) {
+        mu += kVec[i] * alpha[i];
+        vv += v[i] * v[i];
+      }
+      muGrid[g] = mu;
+      varGrid[g] = Math.max(1.0 - vv, 0);
+    }
+    return { centre, scale, L, alpha, muGrid, varGrid, vGrid, noisePpm };
+  }
+
+  function runOneTest({ repeatBest = false, invalid = false } = {}) {
+    if (!sbState) fitAndScore();
+    const noisePpm = Number(document.getElementById('sbNoise').value);
+    const completed = sbTrials.filter(t => t.status === 'completed');
+    let u = sbState.proposalU;
+    let repeatOf = null;
+    let diag = sbState.diag ? { ...sbState.diag } : null;
+
+    if (repeatBest && completed.length) {
+      const best = completed.reduce((a, b) => (b.y < a.y ? b : a));
+      u = best.u;
+      repeatOf = best.repeatOf || best.id;
+      diag = null; // operator repeat does not carry model suggestion diagnostics
+    }
+    const id = sbTrials.length + 1;
+    if (invalid) {
+      sbTrials.push({ id, u, y: null, status: 'invalid', repeatOf: null, diag });
+    } else {
+      const y = Math.max(5, trueNo(u) + randn(sbMeasureRng) * noisePpm);
+      sbTrials.push({ id, u, y, status: 'completed', repeatOf, diag });
+    }
+    fitAndScore();
+    updateSandboxUI();
+  }
+
+  // ---- Convergence Evaluator (matches convergence.py) ----
+  function assessSandboxConvergence() {
+    const completed = sbTrials.filter(t => t.status === 'completed');
+    const considered = sbTrials.filter(t => t.diag !== null).map(t => t.diag);
+    // Include current pending suggestion's diagnostics if in NEI mode (just like a saved pending suggestion in the app)
+    if (sbState && sbState.diag) considered.push(sbState.diag);
+
+    const headlineEl = document.getElementById('convHeadline');
+    const detailEl = document.getElementById('convDetail');
+    const warnEl = document.getElementById('convWarnings');
+    const setCheck = (idx, pass, text, pending = false) => {
+      const card = document.getElementById(`chk${idx}`);
+      const badge = document.getElementById(`chk${idx}State`);
+      const p = document.getElementById(`chk${idx}Text`);
+      card.className = 'check-card' + (pending ? '' : pass ? ' pass' : ' fail');
+      badge.className = pass && !pending ? 'badge-pass' : 'badge-wait';
+      badge.textContent = pending ? 'WAIT' : pass ? 'PASS' : 'OPEN';
+      p.textContent = text;
+    };
+
+    if (completed.length < INITIAL_POINTS) {
+      headlineEl.textContent = 'Initial design in progress';
+      detailEl.textContent = `${completed.length} of ${INITIAL_POINTS} space-filling tests completed.`;
+      setCheck(1, false, 'Waiting for initial design to finish.', true);
+      setCheck(2, false, 'Waiting for initial design to finish.', true);
+      setCheck(3, false, 'Waiting for initial design to finish.', true);
+      setCheck(4, false, `${completed.length} / ${MIN_TESTS_CONV} completed tests.`, true);
+      warnEl.textContent = '';
+      return;
+    }
+    if (considered.length < CONSECUTIVE_CONV) {
+      headlineEl.textContent = `Not yet assessable (${considered.length} of ${CONSECUTIVE_CONV} model suggestions)`;
+      detailEl.textContent = 'Convergence is judged across the last 3 consecutive model suggestions.';
+      setCheck(1, false, `Need ${CONSECUTIVE_CONV - considered.length} more model suggestion(s).`, true);
+      setCheck(2, false, `Need ${CONSECUTIVE_CONV - considered.length} more model suggestion(s).`, true);
+      setCheck(3, false, `Need ${CONSECUTIVE_CONV - considered.length} more model suggestion(s).`, true);
+      setCheck(4, completed.length >= MIN_TESTS_CONV, `${completed.length} / ${MIN_TESTS_CONV} completed tests.`, false);
+      warnEl.textContent = '';
+      return;
+    }
+
+    // Replicate noise (pooled SD)
+    const groups = {};
+    for (const t of completed) {
+      const rootId = t.repeatOf || t.id;
+      (groups[rootId] ||= []).push(t.y);
+    }
+    let ss = 0, dof = 0;
+    for (const vals of Object.values(groups)) {
+      if (vals.length >= 2) {
+        const m = vals.reduce((a, b) => a + b, 0) / vals.length;
+        ss += vals.reduce((s, v) => s + (v - m) * (v - m), 0);
+        dof += vals.length - 1;
+      }
+    }
+    const recent = considered.slice(-CONSECUTIVE_CONV);
+    const latest = recent[recent.length - 1];
+    const noiseSource = dof >= 2 ? 'replicates' : 'model fit';
+    const noiseSd = dof >= 2 ? Math.sqrt(ss / dof) : latest.noise_sd_ppm;
+    const T = Math.max(MIN_IMP_PPM, noiseSd);
+
+    const c1 = recent.every(d => d.expected_improvement <= T);
+    const eiList = recent.map(d => d.expected_improvement.toFixed(2)).join(', ');
+    setCheck(1, c1, `Last 3 NEI: ${eiList} ppm vs threshold T = ${T.toFixed(2)} ppm (${noiseSource}).`);
+
+    const c2 = recent.every(d => d.lowest_lcb_elsewhere === null || d.lowest_lcb_elsewhere >= d.best_model_no - T);
+    const lowLcb = Math.min(...recent.filter(d => d.lowest_lcb_elsewhere !== null).map(d => d.lowest_lcb_elsewhere));
+    setCheck(2, c2, `Lowest LCB elsewhere: ${Number.isFinite(lowLcb) ? lowLcb.toFixed(1) : '—'} ppm vs best−T = ${(latest.best_model_no - T).toFixed(1)} ppm.`);
+
+    const moved = Math.max(...recent.map(d => Math.abs(d.best_model_point - latest.best_model_point)));
+    const c3 = moved <= LOC_TOL;
+    setCheck(3, c3, `Best point shifted by ${(moved * 100).toFixed(1)}% of range (limit ≤ 5.0%).`);
+
+    const c4 = completed.length >= MIN_TESTS_CONV;
+    setCheck(4, c4, `${completed.length} tests completed (minimum ${MIN_TESTS_CONV}).`);
+
+    const converged = c1 && c2 && c3 && c4;
+    headlineEl.textContent = converged ? 'Converged ✓' : 'Not converged yet';
+    headlineEl.style.color = converged ? 'var(--green)' : 'var(--text)';
+    detailEl.textContent = converged
+      ? `Best model estimate: ${latest.best_model_no.toFixed(1)} ppm at φ₁ = ${uToPhi(latest.best_model_point).toFixed(3)}.`
+      : 'Keep running tests until all four criteria pass together.';
+
+    const warns = [];
+    if (latest.best_model_point <= 0.02 || latest.best_model_point >= 0.98) {
+      warns.push('⚠ Best point sits within 2% of a search bound — true minimum may lie outside.');
+    }
+    if (noiseSource !== 'replicates') {
+      warns.push('⚠ Measurement noise not yet measured empirically — try clicking "Repeat best" twice to measure replicate SD.');
+    }
+    if (converged) {
+      warns.push('✓ Before reporting, confirm the winning condition with 2–3 repeats.');
+    }
+    warnEl.innerHTML = warns.join('<br>');
+  }
+
+  // ---- Drawing helpers ----
+  function setupCanvas(canvas) {
+    const rect = canvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.max(1, Math.round(rect.width * dpr));
+    canvas.height = Math.max(1, Math.round(rect.height * dpr));
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { ctx, w: rect.width, h: rect.height };
+  }
+
+  function drawSandbox() {
+    if (!sbState) return;
+    const showFantasies = document.getElementById('sbFantasies').checked;
+    const showTruth = document.getElementById('sbTruth').checked;
+    const textClr = cssVar('--text');
+    const mutedClr = cssVar('--muted');
+    const borderClr = cssVar('--border');
+    const blue = cssVar('--blue');
+    const orange = cssVar('--orange');
+    const green = cssVar('--green');
+    const red = cssVar('--red');
+
+    // -- Top Canvas: GP Model --
+    {
+      const { ctx, w, h } = setupCanvas(document.getElementById('gpCanvas'));
+      const pad = { l: 52, r: 18, t: 24, b: 32 };
+      const pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
+      const yMin = 30, yMax = 140;
+      const X = u => pad.l + u * pw;
+      const Y = y => pad.t + (1 - (y - yMin) / (yMax - yMin)) * ph;
+
+      // Grid
+      ctx.strokeStyle = borderClr;
+      ctx.lineWidth = 1;
+      ctx.font = '11px ' + cssVar('--mono');
+      ctx.fillStyle = mutedClr;
+      for (let y = 40; y <= 140; y += 20) {
+        const py = Y(y);
+        ctx.beginPath(); ctx.moveTo(pad.l, py); ctx.lineTo(w - pad.r, py); ctx.stroke();
+        ctx.textAlign = 'right';
+        ctx.fillText(String(y), pad.l - 7, py + 4);
+      }
+      ctx.textAlign = 'left';
+      ctx.fillStyle = textClr;
+      ctx.font = '600 12px ' + cssVar('--sans');
+      ctx.fillText('Corrected dry NO (ppm @ 15% O₂) vs. Stage-1 φ', pad.l, 15);
+
+      // Model bands & mean
+      const m = sbState.model;
+      if (m) {
+        // Paler band: ±2 sqrt(sd^2 + noise^2)
+        ctx.fillStyle = 'rgba(88, 166, 255, 0.14)';
+        ctx.beginPath();
+        for (let i = 0; i < GRID_N; i++) {
+          const mean = m.centre + m.scale * m.muGrid[i];
+          const sd = m.scale * Math.sqrt(m.varGrid[i]);
+          const wide = 2 * Math.sqrt(sd * sd + m.noisePpm * m.noisePpm);
+          const py = Math.max(pad.t, Math.min(pad.t + ph, Y(mean + wide)));
+          i === 0 ? ctx.moveTo(X(GRID[i]), py) : ctx.lineTo(X(GRID[i]), py);
+        }
+        for (let i = GRID_N - 1; i >= 0; i--) {
+          const mean = m.centre + m.scale * m.muGrid[i];
+          const sd = m.scale * Math.sqrt(m.varGrid[i]);
+          const wide = 2 * Math.sqrt(sd * sd + m.noisePpm * m.noisePpm);
+          const py = Math.max(pad.t, Math.min(pad.t + ph, Y(mean - wide)));
+          ctx.lineTo(X(GRID[i]), py);
+        }
+        ctx.closePath(); ctx.fill();
+
+        // Darker band: ±2 sd latent
+        ctx.fillStyle = 'rgba(88, 166, 255, 0.28)';
+        ctx.beginPath();
+        for (let i = 0; i < GRID_N; i++) {
+          const mean = m.centre + m.scale * m.muGrid[i];
+          const sd = 2 * m.scale * Math.sqrt(m.varGrid[i]);
+          const py = Math.max(pad.t, Math.min(pad.t + ph, Y(mean + sd)));
+          i === 0 ? ctx.moveTo(X(GRID[i]), py) : ctx.lineTo(X(GRID[i]), py);
+        }
+        for (let i = GRID_N - 1; i >= 0; i--) {
+          const mean = m.centre + m.scale * m.muGrid[i];
+          const sd = 2 * m.scale * Math.sqrt(m.varGrid[i]);
+          const py = Math.max(pad.t, Math.min(pad.t + ph, Y(mean - sd)));
+          ctx.lineTo(X(GRID[i]), py);
+        }
+        ctx.closePath(); ctx.fill();
+
+        // Mean line
+        ctx.strokeStyle = blue;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        for (let i = 0; i < GRID_N; i++) {
+          const mean = m.centre + m.scale * m.muGrid[i];
+          i === 0 ? ctx.moveTo(X(GRID[i]), Y(mean)) : ctx.lineTo(X(GRID[i]), Y(mean));
+        }
+        ctx.stroke();
+      }
+
+      // Optional hidden truth
+      if (showTruth) {
+        ctx.save();
+        ctx.strokeStyle = mutedClr;
+        ctx.setLineDash([5, 4]);
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        for (let i = 0; i < GRID_N; i++) {
+          const y = trueNo(GRID[i]);
+          i === 0 ? ctx.moveTo(X(GRID[i]), Y(y)) : ctx.lineTo(X(GRID[i]), Y(y));
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Optional NEI fantasies at tested points
+      if (showFantasies && sbState.fantasiesPpm && sbState.seenU) {
+        sbState.fantasiesPpm.forEach(fVals => {
+          const minF = Math.min(...fVals);
+          ctx.save();
+          ctx.strokeStyle = 'rgba(244, 140, 66, 0.25)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(pad.l, Y(minF));
+          ctx.lineTo(w - pad.r, Y(minF));
+          ctx.stroke();
+          ctx.fillStyle = 'rgba(244, 140, 66, 0.65)';
+          for (let i = 0; i < sbState.seenU.length; i++) {
+            ctx.beginPath();
+            ctx.arc(X(sbState.seenU[i]), Y(fVals[i]), 2.6, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        });
+      }
+
+      // Dashed line at next suggested point
+      if (sbState.proposalU !== undefined) {
+        ctx.save();
+        ctx.strokeStyle = orange;
+        ctx.setLineDash([4, 4]);
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(X(sbState.proposalU), pad.t);
+        ctx.lineTo(X(sbState.proposalU), pad.t + ph);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Completed & invalid trials
+      const completed = sbTrials.filter(t => t.status === 'completed');
+      const bestY = completed.length ? Math.min(...completed.map(t => t.y)) : null;
+      for (const t of sbTrials) {
+        const px = X(t.u);
+        if (t.status === 'invalid') {
+          const py = pad.t + ph - 10;
+          ctx.strokeStyle = red;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(px - 5, py - 5); ctx.lineTo(px + 5, py + 5);
+          ctx.moveTo(px + 5, py - 5); ctx.lineTo(px - 5, py + 5);
+          ctx.stroke();
+        } else {
+          const isBest = t.y === bestY;
+          ctx.fillStyle = isBest ? green : textClr;
+          ctx.strokeStyle = cssVar('--bg-deep');
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(px, Y(t.y), isBest ? 6 : 4.7, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+
+      // X-axis ticks
+      ctx.fillStyle = mutedClr;
+      ctx.font = '11px ' + cssVar('--mono');
+      ctx.textAlign = 'center';
+      for (let k = 0; k <= 4; k++) {
+        const u = k / 4;
+        ctx.fillText(uToPhi(u).toFixed(2), X(u), h - 10);
+      }
+    }
+
+    // -- Bottom Canvas: NEI Acquisition Score --
+    {
+      const { ctx, w, h } = setupCanvas(document.getElementById('eiCanvas'));
+      const pad = { l: 52, r: 18, t: 24, b: 26 };
+      const pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
+      const X = u => pad.l + u * pw;
+
+      ctx.fillStyle = textClr;
+      ctx.font = '600 12px ' + cssVar('--sans');
+      ctx.textAlign = 'left';
+      ctx.fillText(
+        sbState.eiGrid ? 'Noisy Expected Improvement (ppm) — higher is chosen next'
+                       : 'Space-filling initial design — NEI starts after 4 completed tests',
+        pad.l, 15
+      );
+
+      if (sbState.eiGrid) {
+        const maxEi = Math.max(0.5, ...sbState.eiGrid) * 1.12;
+        const Y = v => pad.t + (1 - v / maxEi) * ph;
+
+        ctx.strokeStyle = borderClr;
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(pad.l, pad.t + ph); ctx.lineTo(w - pad.r, pad.t + ph); ctx.stroke();
+
+        ctx.fillStyle = 'rgba(244, 140, 66, 0.22)';
+        ctx.beginPath();
+        ctx.moveTo(X(0), pad.t + ph);
+        for (let i = 0; i < GRID_N; i++) ctx.lineTo(X(GRID[i]), Y(sbState.eiGrid[i]));
+        ctx.lineTo(X(1), pad.t + ph);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.strokeStyle = orange;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let i = 0; i < GRID_N; i++) {
+          i === 0 ? ctx.moveTo(X(GRID[i]), Y(sbState.eiGrid[i])) : ctx.lineTo(X(GRID[i]), Y(sbState.eiGrid[i]));
+        }
+        ctx.stroke();
+
+        ctx.fillStyle = mutedClr;
+        ctx.font = '11px ' + cssVar('--mono');
+        ctx.textAlign = 'right';
+        ctx.fillText(maxEi.toFixed(1), pad.l - 7, pad.t + 8);
+        ctx.fillText('0', pad.l - 7, pad.t + ph + 3);
+      } else {
+        ctx.fillStyle = mutedClr;
+        ctx.font = '12.5px ' + cssVar('--sans');
+        ctx.textAlign = 'center';
+        ctx.fillText('Maximin rule picks the candidate farthest from all previously tried points.', pad.l + pw / 2, pad.t + ph / 2 + 4);
+      }
+
+      // Proposal marker
+      if (sbState.proposalU !== undefined) {
+        const px = X(sbState.proposalU);
+        ctx.save();
+        ctx.strokeStyle = orange;
+        ctx.setLineDash([4, 4]);
+        ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.moveTo(px, pad.t); ctx.lineTo(px, pad.t + ph); ctx.stroke();
+        ctx.restore();
+        ctx.fillStyle = orange;
+        ctx.font = '700 11px ' + cssVar('--mono');
+        ctx.textAlign = px > w - 120 ? 'right' : 'left';
+        ctx.fillText(`next: φ₁=${uToPhi(sbState.proposalU).toFixed(2)}`, px + (px > w - 120 ? -6 : 6), pad.t + 14);
+      }
+    }
+  }
+
+  function updateSandboxUI() {
+    const completed = sbTrials.filter(t => t.status === 'completed');
+    const invalidCount = sbTrials.filter(t => t.status === 'invalid').length;
+    document.getElementById('sbCount').textContent = String(completed.length);
+    document.getElementById('sbPhase').textContent =
+      sbState.mode === 'initial' ? `Initial design (${completed.length}/${INITIAL_POINTS})` : 'Bayesian NEI';
+    document.getElementById('sbBestObs').textContent =
+      completed.length ? `${Math.min(...completed.map(t => t.y)).toFixed(1)} ppm` : '—';
+    document.getElementById('sbNextEi').textContent =
+      sbState.diag ? `${sbState.diag.expected_improvement.toFixed(2)} ppm` : 'Space-filling';
+    document.getElementById('sbRepeat').disabled = completed.length === 0;
+
+    const exp = document.getElementById('sbExplain');
+    if (sbState.mode === 'initial') {
+      exp.innerHTML = completed.length === 0
+        ? `<strong>Test 1 (Centre):</strong> Before any tests run, the initial design picks the feasible candidate closest to the centre (<code>φ₁ = ${uToPhi(sbState.proposalU).toFixed(2)}</code>).`
+        : `<strong>Initial space-filling (${completed.length}/${INITIAL_POINTS} done):</strong> Maximin picks <code>φ₁ = ${uToPhi(sbState.proposalU).toFixed(2)}</code> — the candidate farthest from all tried points${invalidCount ? ' (including invalid ones)' : ''}.`;
+    } else {
+      exp.innerHTML = `<strong>Bayesian NEI active:</strong> Averaged across 128 noisy baseline fantasies, <code>φ₁ = ${uToPhi(sbState.proposalU).toFixed(2)}</code> offers the highest expected gain (<strong>${sbState.diag.expected_improvement.toFixed(2)} ppm</strong>). Orange horizontal lines show sample fantasy minimums <code>b⁽ᵐ⁾</code>.`;
+    }
+
+    drawSandbox();
+    assessSandboxConvergence();
+  }
+
+  document.getElementById('sbStep').addEventListener('click', () => runOneTest());
+  document.getElementById('sbStep5').addEventListener('click', () => {
+    for (let i = 0; i < 5; i++) runOneTest();
+  });
+  document.getElementById('sbRepeat').addEventListener('click', () => runOneTest({ repeatBest: true }));
+  document.getElementById('sbInvalid').addEventListener('click', () => runOneTest({ invalid: true }));
+  document.getElementById('sbReset').addEventListener('click', () => {
+    sbTrials = [];
+    sbMeasureRng = makeRng(42);
+    fitAndScore();
+    updateSandboxUI();
+  });
+  ['sbFantasies', 'sbTruth'].forEach(id =>
+    document.getElementById(id).addEventListener('change', drawSandbox)
+  );
+  ['sbNoise', 'sbLen'].forEach(id =>
+    document.getElementById(id).addEventListener('input', () => {
+      document.getElementById('sbNoiseVal').textContent = `${Number(document.getElementById('sbNoise').value).toFixed(1)} ppm`;
+      document.getElementById('sbLenVal').textContent = Number(document.getElementById('sbLen').value).toFixed(2);
+      fitAndScore();
+      updateSandboxUI();
+    })
+  );
+
+  // ---- Interactive Window Timing Explorer ----
+  let timingMode = 'labview';
+  const tmLabview = document.getElementById('tmLabview');
+  const tmManual = document.getElementById('tmManual');
+  const tmDelay = document.getElementById('tmDelay');
+  const tmWin = document.getElementById('tmWin');
+  const tmRec = document.getElementById('tmRec');
+
+  function setTimingMode(mode) {
+    timingMode = mode;
+    tmLabview.setAttribute('aria-pressed', String(mode === 'labview'));
+    tmManual.setAttribute('aria-pressed', String(mode === 'manual'));
+    document.getElementById('tmRecRow').style.opacity = mode === 'labview' ? '1' : '0.4';
+    tmRec.disabled = mode !== 'labview';
+    drawTiming();
+  }
+  tmLabview.addEventListener('click', () => setTimingMode('labview'));
+  tmManual.addEventListener('click', () => setTimingMode('manual'));
+  [tmDelay, tmWin, tmRec].forEach(el => el.addEventListener('input', drawTiming));
+
+  function drawTiming() {
+    const d = Number(tmDelay.value);
+    const W = Number(tmWin.value);
+    const rec = Number(tmRec.value);
+    document.getElementById('tmDelayVal').textContent = `${d} s`;
+    document.getElementById('tmWinVal').textContent = `${W} s`;
+    document.getElementById('tmRecVal').textContent = `${rec} s`;
+
+    const { ctx, w, h } = setupCanvas(document.getElementById('timingCanvas'));
+    const pad = { l: 132, r: 42, t: 42, b: 34 };
+    const pw = w - pad.l - pad.r;
+    const textClr = cssVar('--text');
+    const mutedClr = cssVar('--muted');
+    const borderClr = cssVar('--border');
+    const blue = cssVar('--blue');
+    const green = cssVar('--green');
+    const orange = cssVar('--orange');
+
+    const totalEnd = timingMode === 'labview' ? Math.max(rec + d, d + W) : d + W;
+    const tMax = Math.max(60, Math.ceil((totalEnd + 5) / 10) * 10);
+    const X = t => pad.l + (t / tMax) * pw;
+
+    const lanes = timingMode === 'labview'
+      ? [
+          { label: 'Pressure (TDMS)', start: 0, end: rec, color: orange, text: `0 → ${rec}s` },
+          { label: 'Flow average', start: 0, end: totalEnd, color: green, text: `0 → ${totalEnd}s` },
+          { label: 'NO / O₂ average', start: d, end: totalEnd, color: blue, text: `${d} → ${totalEnd}s (W ≥ ${W}s)` },
+        ]
+      : [
+          { label: 'Flow average', start: d, end: totalEnd, color: green, text: `${d} → ${totalEnd}s (W = ${W}s)` },
+          { label: 'NO / O₂ average', start: d, end: totalEnd, color: blue, text: `${d} → ${totalEnd}s (W = ${W}s)` },
+        ];
+
+    const laneH = 32;
+    const gap = 14;
+    const startY = pad.t + 10;
+
+    // Time grid
+    ctx.strokeStyle = borderClr;
+    ctx.lineWidth = 1;
+    ctx.font = '11px ' + cssVar('--mono');
+    ctx.fillStyle = mutedClr;
+    const step = tMax <= 80 ? 10 : 20;
+    for (let t = 0; t <= tMax; t += step) {
+      const px = X(t);
+      ctx.beginPath(); ctx.moveTo(px, pad.t); ctx.lineTo(px, h - pad.b); ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.fillText(`${t}s`, px, h - 12);
+    }
+
+    // Response delay shading
+    if (d > 0) {
+      ctx.fillStyle = 'rgba(242, 193, 78, 0.10)';
+      ctx.fillRect(X(0), pad.t, X(d) - X(0), h - pad.t - pad.b);
+    }
+
+    // Draw lanes
+    lanes.forEach((lane, idx) => {
+      const y = startY + idx * (laneH + gap);
+      ctx.fillStyle = textClr;
+      ctx.font = '600 12px ' + cssVar('--sans');
+      ctx.textAlign = 'right';
+      ctx.fillText(lane.label, pad.l - 14, y + laneH / 2 + 4);
+
+      const x0 = X(lane.start), bw = Math.max(4, X(lane.end) - x0);
+      ctx.fillStyle = lane.color;
+      ctx.beginPath();
+      ctx.roundRect(x0, y, bw, laneH, 6);
+      ctx.fill();
+
+      if (bw > 56) {
+        ctx.fillStyle = '#0e1317';
+        ctx.font = '700 11.5px ' + cssVar('--mono');
+        ctx.textAlign = 'center';
+        ctx.fillText(lane.text, x0 + bw / 2, y + laneH / 2 + 4);
+      }
+    });
+
+    // Event vertical markers with collision-aware two-row label placement
+    const events = timingMode === 'labview'
+      ? [{ t: 0, lbl: 'log (t₀)' }, { t: rec, lbl: `stop (${rec}s)` }, { t: totalEnd, lbl: `saved (${totalEnd}s)` }]
+      : [{ t: 0, lbl: 'Start' }, ...(d > 0 ? [{ t: d, lbl: `after d (${d}s)` }] : []), { t: totalEnd, lbl: `Finish (${totalEnd}s)` }];
+
+    ctx.font = '600 11px ' + cssVar('--mono');
+    let lastRow0Right = -Infinity;
+    events.forEach((ev, idx) => {
+      const px = X(ev.t);
+      ctx.save();
+      ctx.strokeStyle = textClr;
+      ctx.setLineDash([3, 3]);
+      ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(px, pad.t); ctx.lineTo(px, h - pad.b); ctx.stroke();
+      ctx.restore();
+
+      const textW = ctx.measureText(ev.lbl).width;
+      const align = idx === 0 ? 'left' : (px + textW / 2 > w - 8 ? 'right' : 'center');
+      const leftEdge = align === 'left' ? px + 2 : (align === 'right' ? px - textW - 2 : px - textW / 2);
+      const rightEdge = leftEdge + textW;
+      const stagger = leftEdge < lastRow0Right + 10;
+      const labelY = stagger ? pad.t - 22 : pad.t - 7;
+      if (!stagger) lastRow0Right = rightEdge;
+
+      ctx.fillStyle = textClr;
+      ctx.textAlign = align;
+      ctx.fillText(ev.lbl, px + (align === 'left' ? 2 : align === 'right' ? -2 : 0), labelY);
+    });
+
+    const summary = document.getElementById('timingSummary');
+    if (timingMode === 'labview') {
+      const postStopHold = totalEnd - rec;
+      summary.innerHTML = `<strong>LabVIEW mode:</strong> Pressure records for <code>${rec} s</code>. Keep the burner steady for <strong>${postStopHold} s after <code>stop</code></strong> so the delayed NO window covers <code>[${d}s, ${totalEnd}s]</code> (duration <code>${totalEnd - d} s ≥ W = ${W} s</code>). Total test hold: <strong>${totalEnd} s</strong>.`;
+    } else {
+      summary.innerHTML = `<strong>Manual mode:</strong> After pressing <em>Start window</em>, the app waits out <code>d = ${d} s</code> (recording transient samples under phase <code>response delay</code>), then averages flow and NO together over <code>W = ${W} s</code>. Total hold: <strong>${totalEnd} s</strong>.`;
+    }
+  }
+
+  // ---- Init ----
+  fitAndScore();
+  updateSandboxUI();
+  drawTiming();
+  window.addEventListener('resize', () => { drawSandbox(); drawTiming(); });
+})();
+</script>
+</body>
+</html>

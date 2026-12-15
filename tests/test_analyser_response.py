@@ -49,6 +49,87 @@ class AnalyserResponseTests(unittest.TestCase):
                     result.last_sequence - result.first_sequence + 1,
                 )
 
+    def test_completes_at_a_real_analyser_cadence(self):
+        """Readings never arrive a whole number of seconds apart on hardware."""
+        for interval in (0.74, 0.998, 1.3, 2.9):
+            with self.subTest(interval=interval):
+                detector = AnalyserResponseDetector()
+                timestamp, sequence = 1_800_000_000.123, 0
+                while not detector.baseline_ready:
+                    timestamp += interval
+                    sequence += 1
+                    detector.add_sample(timestamp, 50.0, "mexa-no", sequence)
+                command = timestamp
+                detector.begin_step(command)
+                result = None
+                while result is None and timestamp - command < 120:
+                    timestamp += interval
+                    sequence += 1
+                    value = 50.0 + 50.0 * (1.0 - math.exp(-(timestamp - command) / 3.0))
+                    result = detector.add_sample(
+                        timestamp, value, "mexa-no", sequence, allow_stable=True)
+                self.assertIsNotNone(result, detector.waiting_for)
+                span = result.stable_window_end - result.stable_window_start
+                self.assertGreaterEqual(span, result.criteria.stable_window_s)
+                self.assertLess(span, result.criteria.stable_window_s + interval)
+                self.assertEqual(result.final.span_s, span)
+
+    def test_baseline_equal_window_and_min_span_completes_at_real_cadence(self):
+        criteria = ResponseCriteria(baseline_window_s=15.0, baseline_min_span_s=15.0)
+        detector = AnalyserResponseDetector(criteria)
+        timestamp, sequence = 1_800_000_000.123, 0
+        while not detector.baseline_ready and sequence < 50:
+            timestamp += 0.74
+            sequence += 1
+            detector.add_sample(timestamp, 50.0, "mexa-no", sequence)
+        self.assertTrue(detector.baseline_ready, detector.waiting_for)
+        self.assertGreaterEqual(detector.baseline_metrics.span_s, 15.0)
+
+    def test_slow_cadence_waiting_for_names_missing_sample_count(self):
+        # 4.5 s intervals: 6 post-step samples span 22.5 s (>= 20 s) while still
+        # short of stable_min_samples=7.
+        detector, sequence = ready_detector(criteria=ResponseCriteria(stable_min_samples=7))
+        ts = 15.0
+        for _ in range(6):
+            ts += 4.5
+            detector.add_sample(ts, 90.0, "mexa-no", sequence, allow_stable=True)
+            sequence += 1
+        self.assertIn("6 of the 7 readings", detector.waiting_for)
+        self.assertNotIn("of the 20 s", detector.waiting_for)
+
+    def test_waiting_for_names_what_is_missing_with_its_figures(self):
+        detector = AnalyserResponseDetector()
+        detector.add_sample(0, 50.0, "mexa-no", 0)
+        self.assertIn("1 NO readings over 0 s", detector.waiting_for)
+        for timestamp in range(1, 20):
+            detector.add_sample(timestamp, 50.0 + timestamp, "mexa-no", timestamp)
+        self.assertRegex(detector.waiting_for, r"baseline NO is drifting 19\.0 ppm over 19 s \(limit 1\.\d ppm\)")
+
+        detector, sequence = ready_detector()
+        self.assertIn("no sustained NO change yet", detector.waiting_for)
+        self.assertIn("2.0 ppm away from the 50.0 ppm baseline", detector.waiting_for)
+        steps = iter(range(16, 400))
+
+        def feed(value, count, **gate):
+            nonlocal sequence
+            for _ in range(count):
+                detector.add_sample(next(steps), value(), "mexa-no", sequence, **gate)
+                sequence += 1
+
+        feed(lambda: 90.0, 5)
+        self.assertIn("B flows have not been confirmed settled", detector.waiting_for)
+        feed(lambda: 90.0, 5, allow_stable=True)
+        self.assertRegex(detector.waiting_for, r"plateau has \d+ of the 20 s it must hold")
+        ramp = iter(range(1000))
+        feed(lambda: 90.0 + next(ramp), 25, allow_stable=True)
+        self.assertRegex(detector.waiting_for, r"still drifting 20\.0 ppm over 20 s \(limit \d+\.\d ppm")
+        noise = iter(range(1000))
+        feed(lambda: 100.0 + 20.0 * (next(noise) % 2), 25, allow_stable=True)
+        self.assertRegex(detector.waiting_for, r"too noisy: SD 10\.\d ppm over 20 s \(limit \d\.\d ppm")
+        feed(lambda: 50.5, 25, allow_stable=True)
+        self.assertIn("not 2.0 ppm above the 50.0 ppm baseline", detector.waiting_for)
+        self.assertEqual(detector.state, "response")
+
     def test_no_change_never_completes(self):
         detector, sequence = ready_detector()
         for timestamp in range(16, 80):

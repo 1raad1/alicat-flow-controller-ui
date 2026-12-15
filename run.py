@@ -1,4 +1,4 @@
-"""Source-tree launcher for Flow Controller v3."""
+"""Source-tree launcher for Flow Controller v4."""
 
 import sys
 
