@@ -334,10 +334,11 @@ class AnalyserResponseDetector:
         raise error
 
     def _update_baseline(self, sample: ResponseSample) -> None:
-        cutoff = sample.timestamp_s - self.criteria.baseline_window_s
-        self._baseline_window = [item for item in self._baseline_window
-                                 if item.timestamp_s >= cutoff]
         self._baseline_window.append(sample)
+        end = sample.timestamp_s
+        while (len(self._baseline_window) > 1
+               and end - self._baseline_window[1].timestamp_s >= self.criteria.baseline_window_s):
+            self._baseline_window.pop(0)
         metrics = _metrics(self._baseline_window)
         self._baseline = metrics
         enough = (metrics.sample_count >= self.criteria.baseline_min_samples
@@ -383,22 +384,27 @@ class AnalyserResponseDetector:
     def _try_complete(self) -> AnalyserResponseResult | None:
         assert self._baseline is not None and self._command_at is not None
         end = self._post_step[-1].timestamp_s
-        cutoff = end - self.criteria.stable_window_s
-        # The window runs back to the last reading at or before the cutoff, so
-        # it spans at least stable_window_s.  Readings arrive at the analyser's
-        # own cadence: counting only those inside the cutoff gives a span that
+        # The window runs back to the last reading spanning at least
+        # stable_window_s.  Readings arrive at the analyser's own cadence:
+        # counting only those inside end - stable_window_s gives a span that
         # reaches stable_window_s solely when one lands on it exactly, which
         # real timestamps never do.
         start = len(self._post_step) - 1
-        while start > 0 and self._post_step[start].timestamp_s > cutoff:
+        while start > 0 and end - self._post_step[start].timestamp_s < self.criteria.stable_window_s:
             start -= 1
         window = self._post_step[start:]
         final = _metrics(window)
         if (len(window) < self.criteria.stable_min_samples
                 or final.span_s < self.criteria.stable_window_s):
-            self._waiting_for = (
-                f"the NO plateau has {final.span_s:.0f} of the "
-                f"{self.criteria.stable_window_s:g} s it must hold")
+            if final.span_s < self.criteria.stable_window_s:
+                self._waiting_for = (
+                    f"the NO plateau has {final.span_s:.0f} of the "
+                    f"{self.criteria.stable_window_s:g} s it must hold")
+            else:
+                self._waiting_for = (
+                    f"the NO plateau has {len(window)} of the "
+                    f"{self.criteria.stable_min_samples} readings it needs over "
+                    f"{final.span_s:.0f} s")
             return None
         amplitude = final.mean_ppm - self._baseline.mean_ppm
         threshold = self.departure_threshold_ppm

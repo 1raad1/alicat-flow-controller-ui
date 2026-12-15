@@ -74,6 +74,29 @@ class AnalyserResponseTests(unittest.TestCase):
                 self.assertLess(span, result.criteria.stable_window_s + interval)
                 self.assertEqual(result.final.span_s, span)
 
+    def test_baseline_equal_window_and_min_span_completes_at_real_cadence(self):
+        criteria = ResponseCriteria(baseline_window_s=15.0, baseline_min_span_s=15.0)
+        detector = AnalyserResponseDetector(criteria)
+        timestamp, sequence = 1_800_000_000.123, 0
+        while not detector.baseline_ready and sequence < 50:
+            timestamp += 0.74
+            sequence += 1
+            detector.add_sample(timestamp, 50.0, "mexa-no", sequence)
+        self.assertTrue(detector.baseline_ready, detector.waiting_for)
+        self.assertGreaterEqual(detector.baseline_metrics.span_s, 15.0)
+
+    def test_slow_cadence_waiting_for_names_missing_sample_count(self):
+        # 4.5 s intervals: 6 post-step samples span 22.5 s (>= 20 s) while still
+        # short of stable_min_samples=7.
+        detector, sequence = ready_detector(criteria=ResponseCriteria(stable_min_samples=7))
+        ts = 15.0
+        for _ in range(6):
+            ts += 4.5
+            detector.add_sample(ts, 90.0, "mexa-no", sequence, allow_stable=True)
+            sequence += 1
+        self.assertIn("6 of the 7 readings", detector.waiting_for)
+        self.assertNotIn("of the 20 s", detector.waiting_for)
+
     def test_waiting_for_names_what_is_missing_with_its_figures(self):
         detector = AnalyserResponseDetector()
         detector.add_sample(0, 50.0, "mexa-no", 0)

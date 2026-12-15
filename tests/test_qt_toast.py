@@ -201,6 +201,7 @@ class ToastTests(unittest.TestCase):
         # The export is older than all of them, and is still being written.
         self.assertEqual(window.toasts.toasts(), [busy, two, three])
         self.assertIsNone(window.toasts.toast(one.key))
+        self.assertFalse(one._leave.isActive())
         self.assertEqual(len(window.toasts.toasts()), qt_toast.MAX_SHOWN)
 
     # -- where it sits ----------------------------------------------------

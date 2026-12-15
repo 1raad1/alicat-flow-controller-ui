@@ -248,7 +248,7 @@ class ReceivedSample:
             control = p["control"]
             return [f"a {control['mode'].upper()} mode change was being made on the analyser PC "
                     f"({control['phase']}), so no measurement was taken"]
-        reasons =[STATE_TEXT[p["state"]]] if p["state"] in STATE_TEXT else []
+        reasons = [STATE_TEXT[p["state"]]] if p["state"] in STATE_TEXT else []
         for alarm in p["alarms"]:
             if alarm == "warm_up" and p["state"] == "warm_up":
                 continue  # the state already says so

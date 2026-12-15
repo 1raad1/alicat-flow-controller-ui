@@ -197,6 +197,13 @@ class Toast(QFrame):
         else:
             self.closed.emit(self)
 
+    def discard(self):
+        """Stop timers and fades before dropping this toast without signals."""
+        self._leave.stop()
+        self._fade.stop()
+        self.setGraphicsEffect(None)
+        self._leaving = True
+
     def _fade_between(self, start, end):
         # The effect is there for the length of the fade and no longer: under
         # it every repaint of the busy ring would redraw the whole toast.
@@ -328,6 +335,7 @@ class ToastStack(QWidget):
     def _drop(self, toast, fit=True):
         if self._toasts.get(toast.key) is toast:
             del self._toasts[toast.key]
+        toast.discard()
         self.layout().removeWidget(toast)
         toast.hide()
         toast.deleteLater()

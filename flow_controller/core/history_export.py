@@ -128,16 +128,36 @@ class HistoryExporter(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._worker = None
+        self._cancelling = False
+        self._active_path = None
+        self._active_samples = 0
 
     @property
     def active(self):
         return self._worker is not None
 
+    @property
+    def cancelling(self):
+        return self.active and self._cancelling
+
+    @property
+    def active_path(self):
+        return self._active_path if self.active else None
+
+    @property
+    def active_samples(self):
+        return self._active_samples if self.active else 0
+
     def start(self, snapshot: HistoryExportSnapshot, path):
         if self.active:
             return False
+        times = getattr(snapshot, "times", None)
+        active_samples = len(times) if times is not None else 0
         worker = _HistoryExportWorker(snapshot, path, self)
         self._worker = worker
+        self._cancelling = False
+        self._active_path = Path(path)
+        self._active_samples = active_samples
         worker.finished.connect(self._worker_finished)
         self.active_changed.emit(True)
         worker.start()
@@ -146,6 +166,7 @@ class HistoryExporter(QObject):
     def cancel(self):
         if self._worker is None:
             return False
+        self._cancelling = True
         self._worker.requestInterruption()
         return True
 
@@ -154,6 +175,9 @@ class HistoryExporter(QObject):
         if worker is None or worker.isRunning():
             return
         self._worker = None
+        self._cancelling = False
+        self._active_path = None
+        self._active_samples = 0
         outcome = worker.outcome or ("failed", "History export ended without a result.")
         worker.deleteLater()
         self.active_changed.emit(False)

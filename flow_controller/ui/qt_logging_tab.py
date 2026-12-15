@@ -493,7 +493,7 @@ class LoggingTab(QWidget):
                 return
             started = self.session.history_export.start(snapshot, path)
         except Exception as exc:
-            self.status.emit(f'Export failed: {exc}')
+            self._export_failed(str(exc))
             return
         if started:
             self._announce_export(
@@ -511,15 +511,29 @@ class LoggingTab(QWidget):
         For the window to call once this page is in it: a rebuild replaces
         the stack the toast was on, and the export carries on regardless.
         """
-        if self.session.history_export.active:
-            self._announce_export()
+        exporter = self.session.history_export
+        if not exporter.active:
+            return
+        if getattr(exporter, 'cancelling', False):
+            toast.post(self, toast.BUSY, 'Cancelling export',
+                       key=EXPORT_TOAST)
+            return
+        path = getattr(exporter, 'active_path', None)
+        count = getattr(exporter, 'active_samples', 0)
+        detail = (f'{_samples(count)} · {Path(path).name}'
+                  if path is not None and count else
+                  Path(path).name if path is not None else '')
+        self._announce_export(detail, str(path) if path is not None else '')
 
     def _export_active_changed(self, active):
+        cancelling = active and getattr(
+            self.session.history_export, 'cancelling', False)
         self._export_button.setEnabled(not active)
         self._export_button.setText('Exporting…' if active else 'Export Data…')
         self._cancel_export_button.setVisible(active)
-        self._cancel_export_button.setEnabled(active)
-        self._cancel_export_button.setText('Cancel export')
+        self._cancel_export_button.setEnabled(active and not cancelling)
+        self._cancel_export_button.setText(
+            'Cancelling…' if cancelling else 'Cancel export')
 
     def _cancel_export(self):
         if self.session.history_export.cancel():

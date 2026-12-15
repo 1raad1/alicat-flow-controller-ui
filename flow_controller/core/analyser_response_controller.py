@@ -42,6 +42,7 @@ class AnalyserResponseController(QObject):
         self.phase = "idle"
         self.flow_reached_at = None
         self._flow_hold_started = None
+        self._command_pc_at = None
         self._condition_a = None
         self._condition_b = None
         self._log_path = ""
@@ -225,7 +226,8 @@ class AnalyserResponseController(QObject):
         try:
             sample = self.session.mexa.checked_sample()
         except ValueError as exc:
-            raise ValueError(f"The NO analyser reading cannot be used. {exc}.") from None
+            detail = str(exc).rstrip(".")
+            raise ValueError(f"The NO analyser reading cannot be used. {detail}.") from None
         return first, second, sample
 
     def _outside_commanded_transition(self):
@@ -257,6 +259,7 @@ class AnalyserResponseController(QObject):
         self.phase = "baseline"
         self.flow_reached_at = None
         self._flow_hold_started = None
+        self._command_pc_at = None
         self._condition_a, self._condition_b = first, second
         self._log_path = sample.log_path
         self._started_at = self._wall_clock()
@@ -277,6 +280,7 @@ class AnalyserResponseController(QObject):
         # time for the watchdog so clock offsets cannot cause false timeouts.
         command_at = epoch(latest_sample.packet["acquired_at"])
         self.detector.begin_step(command_at)
+        self._command_pc_at = datetime.now().timestamp()
         self._started_at = self._wall_clock()
         changed = [role for role in self._condition_b["target_flows"]
                    if abs(self._condition_a["target_flows"][role]
@@ -365,10 +369,18 @@ class AnalyserResponseController(QObject):
     def _finish(self, result):
         if self.flow_reached_at is None:
             raise ValueError("The NO plateau completed before condition B flow stability was confirmed.")
-        # The flow time is on this PC's clock and the command time on the
-        # analyser PC's.  A small offset can put a fast step before its own
-        # command; the command time is then the longer, safer reading.
-        result = result.with_flow_reached_at(max(self.flow_reached_at, result.command_at))
+        # flow_reached_at and _command_pc_at share this PC's clock, while
+        # command_at and stable_window_end are on the analyser PC's.  Using the
+        # local elapsed settle time removes any offset between the two clocks
+        # in either direction, and clamping at stable_window_end handles a ramp
+        # whose final settle coincides with plateau completion.
+        elapsed_to_flow = (
+            max(0.0, self.flow_reached_at - self._command_pc_at)
+            if self._command_pc_at is not None
+            else max(0.0, self.flow_reached_at - result.command_at)
+        )
+        flow_reached_at = min(result.command_at + elapsed_to_flow, result.stable_window_end)
+        result = result.with_flow_reached_at(flow_reached_at)
         raw = []
         for sample in result.raw_accepted_samples:
             elapsed = sample.timestamp_s - result.command_at
@@ -378,8 +390,8 @@ class AnalyserResponseController(QObject):
                 "no_ppm": sample.no_ppm,
                 "seq": sample.sequence,
                 "phase": "baseline" if elapsed <= 0 else "response",
-                "flow_stable": bool(self.flow_reached_at
-                                    and sample.timestamp_s >= self.flow_reached_at),
+                "flow_stable": bool(result.flow_reached_at is not None
+                                    and sample.timestamp_s >= result.flow_reached_at),
             })
         record = {
             "successful": True,
@@ -457,6 +469,7 @@ class AnalyserResponseController(QObject):
         self.detector = None
         self.flow_reached_at = None
         self._flow_hold_started = None
+        self._command_pc_at = None
         self._condition_a = self._condition_b = None
         self._log_path = ""
         self._started_at = None

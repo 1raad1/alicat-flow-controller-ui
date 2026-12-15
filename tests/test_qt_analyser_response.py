@@ -383,6 +383,10 @@ class QtAnalyserResponseTests(unittest.TestCase):
         self.assertIn(theme.WARN, pane.response_status.styleSheet())
         self.assertEqual(pane.response_start_button.toolTip(), "")
 
+        rebuilt = OptimiserPane(self.controller)
+        self.addCleanup(rebuilt.close)
+        self.assertIn(theme.WARN, rebuilt.response_status.styleSheet())
+
     def test_a_real_analyser_cadence_completes_and_progress_says_what_is_awaited(self):
         """A 0.74 s cycle puts no two readings a whole number of seconds apart."""
         first, second = self.start_response()
@@ -408,6 +412,53 @@ class QtAnalyserResponseTests(unittest.TestCase):
         run = self.controller.experiment.selected_response_run
         self.assertLess(run["command_to_stable_s"], 20)
         self.assertEqual(run["recommended_delay_s"] % 5, 0)
+
+    def test_clock_offset_in_either_direction_completes_without_discarding(self):
+        """A flow PC ahead of or behind the analyser PC still finishes accurately."""
+        for offset_s in (3.5, -0.7):
+            with self.subTest(offset_s=offset_s):
+                self.seq = 0
+                self.source = str(uuid.uuid4())
+                first, second = self.start_response()
+
+                def mexa_skewed(true_s, no_ppm):
+                    # Analyser clock is behind this PC by offset_s.
+                    self.wall = datetime(2026, 8, 27, 12) + timedelta(seconds=true_s)
+                    self.seq += 1
+                    packet = make_packet(
+                        simulated_cycle(self.seq), self.source, self.seq,
+                        simulated=False, validated=True, dry=True, cycle_s=0.7)
+                    acquired = self.wall - timedelta(seconds=offset_s)
+                    packet["acquired_at"] = acquired.astimezone(timezone.utc).isoformat()
+                    packet["no_ppm"] = no_ppm
+                    sample = ReceivedSample(
+                        packet, self.wall.astimezone(timezone.utc).isoformat(),
+                        time.monotonic(), str(Path(self.directory.name) / "received.jsonl"))
+                    self.session.mexa.latest = sample
+                    self.session.mexa.sample_received.emit(sample)
+
+                elapsed = 0.0
+                while self.controller.response.phase == "baseline" and elapsed < 60:
+                    elapsed += 1.0
+                    self.publish(elapsed, first)
+                    mexa_skewed(elapsed, 50.0)
+                self.assertEqual(self.controller.response.phase, "response")
+                command = elapsed
+                # Ramp finishes late enough that, with +3.5 s offset, raw
+                # flow_reached_at on this PC's clock exceeds stable_window_end
+                # on the analyser PC's clock.
+                while self.controller.response.phase == "response" and elapsed - command < 90:
+                    elapsed += 1.0
+                    since = elapsed - command
+                    flow_target = second if since >= 21.0 else dict(
+                        first, nh3_rich=first["nh3_rich"] + 5.0 * min(1.0, since / 21.0))
+                    self.publish(elapsed, flow_target)
+                    mexa_skewed(elapsed, 95.0 if since >= 2.0 else 50.0)
+                self.assertEqual(self.controller.response.phase, "complete",
+                                 self.controller.response.last_message)
+                run = self.controller.experiment.selected_response_run
+                self.assertGreaterEqual(run["flow_to_stable_s"], 0.0)
+                self.assertTrue(any(row["flow_stable"] for row in run["raw_samples"]))
 
     def test_timeouts_and_envelope_discards_say_what_was_missing(self):
         clock = [0.0]

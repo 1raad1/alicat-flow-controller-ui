@@ -607,6 +607,29 @@ class QtCameraTests(unittest.TestCase):
             self.app.processEvents()
             self.assertIn(('shutdown',), camera.calls)
 
+    def test_captured_photo_posts_and_replaces_photo_toast(self):
+        from flow_controller.ui import qt_main_window, qt_toast
+
+        camera = FakeCamera()
+        session = FlowSession(worker=SimpleNamespace(shutdown=lambda: None))
+        self.addCleanup(session.shutdown)
+        with patch.object(qt_main_window, 'DirectCamera', return_value=camera):
+            window = qt_main_window.MainWindow(session)
+            self.addCleanup(window.close)
+            camera.captured.emit('C:/Captures/IMG_0001.CR2')
+            first = window.toasts.toast('photo')
+            self.assertIsNotNone(first)
+            self.assertEqual(first.kind, qt_toast.OK)
+            self.assertEqual(first.title.full_text(), 'Photo saved')
+            self.assertEqual(first.detail.full_text(), 'IMG_0001.CR2')
+            self.assertEqual(first.button.text(), 'Open')
+
+            camera.captured.emit('C:/Captures/IMG_0002.CR2')
+            second = window.toasts.toast('photo')
+            self.assertIs(second, first)
+            self.assertEqual(window.toasts.toasts(), [first])
+            self.assertEqual(second.detail.full_text(), 'IMG_0002.CR2')
+
 
 if __name__ == '__main__':
     unittest.main()

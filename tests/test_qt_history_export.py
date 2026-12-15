@@ -28,6 +28,9 @@ class DeferredExporter(QObject):
     def __init__(self):
         super().__init__()
         self.active = False
+        self.cancelling = False
+        self.active_path = None
+        self.active_samples = 0
         self.jobs = []
         self.can_shutdown = True
         self.cancel_requested = False
@@ -35,6 +38,9 @@ class DeferredExporter(QObject):
     def start(self, snapshot, path):
         self.jobs.append((snapshot, path))
         self.active = True
+        self.cancelling = False
+        self.active_path = Path(path)
+        self.active_samples = len(snapshot.times)
         self.active_changed.emit(True)
         return True
 
@@ -43,6 +49,8 @@ class DeferredExporter(QObject):
 
     def cancel(self):
         self.cancel_requested = True
+        if self.active:
+            self.cancelling = True
         return self.active
 
 
@@ -89,9 +97,12 @@ class HistoryExportUiTests(unittest.TestCase):
         stack = window.toasts
         window._rebuild()
         self.assertFalse(window.logging_tab._export_button.isEnabled())
-        # The rebuild made a new stack, and the toast is back on it.
+        # The rebuild made a new stack, and the toast is back on it with detail.
         self.assertIsNot(window.toasts, stack)
-        self.assertEqual(window.toasts.toast(EXPORT_TOAST).kind, qt_toast.BUSY)
+        restored = window.toasts.toast(EXPORT_TOAST)
+        self.assertEqual(restored.kind, qt_toast.BUSY)
+        self.assertEqual(restored.detail.full_text(), '1 sample · history.csv')
+        self.assertEqual(restored.toolTip(), 'history.csv')
         window.logging_tab._export()
         self.assertEqual(len(self.exporter.jobs), 1)
         self.exporter.active = False
@@ -136,11 +147,33 @@ class HistoryExportUiTests(unittest.TestCase):
         self.assertTrue(toast.button.isHidden())
         self.assertFalse(
             window.logging_tab._cancel_export_button.isEnabled())
+        # Rebuilding while cancelling keeps the cancelling state rather than
+        # offering Cancel again.
+        window._rebuild()
+        restored = window.toasts.toast(EXPORT_TOAST)
+        self.assertEqual(restored.kind, qt_toast.BUSY)
+        self.assertEqual(restored.title.full_text(), 'Cancelling export')
+        self.assertTrue(restored.button.isHidden())
+        self.assertFalse(window.logging_tab._cancel_export_button.isEnabled())
+        self.assertEqual(window.logging_tab._cancel_export_button.text(), 'Cancelling…')
         self.exporter.active = False
+        self.exporter.cancelling = False
         self.exporter.active_changed.emit(False)
         self.exporter.cancelled.emit()
-        self.assertEqual(toast.kind, qt_toast.INFO)
-        self.assertEqual(toast.title.full_text(), 'Export cancelled')
+        self.assertEqual(restored.kind, qt_toast.INFO)
+        self.assertEqual(restored.title.full_text(), 'Export cancelled')
+
+    def test_synchronous_export_start_failure_posts_error_toast(self):
+        window = MainWindow(self.session)
+        self.addCleanup(window.close)
+        with (patch('flow_controller.ui.qt_logging_tab.QFileDialog.getSaveFileName',
+                    return_value=('history.csv', 'CSV (*.csv)')),
+              patch.object(self.exporter, 'start', side_effect=OSError('disk full'))):
+            window.logging_tab._export()
+        failed = window.toasts.toast(EXPORT_TOAST)
+        self.assertEqual(failed.kind, qt_toast.ERROR)
+        self.assertEqual(failed.detail.full_text(), 'disk full')
+        self.assertEqual(window._message, 'Export failed: disk full')
 
     def test_clear_during_file_dialog_does_not_start_empty_export(self):
         tab = LoggingTab(self.session)
