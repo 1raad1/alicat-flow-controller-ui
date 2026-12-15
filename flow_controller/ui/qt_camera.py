@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from . import qt_toast as toast
 from .qt_widgets import Card, row
 
 
@@ -698,6 +699,12 @@ class CameraTab(QWidget):
         self.recent.setCurrentRow(0)
         self.open_capture_button.setEnabled(True)
         self.connection_status.setText(f'Photo saved: {Path(path).name}')
+        # One toast for every photo, changed in place: a campaign that takes
+        # a photo a trial must not fill the corner with them.
+        toast.post(self, toast.OK, 'Photo saved', Path(path).name,
+                   key='photo', tip=str(path), action='Open',
+                   on_action=lambda: QDesktopServices.openUrl(
+                       QUrl.fromLocalFile(str(path))))
 
     def _open_capture(self):
         item = self.recent.currentItem()

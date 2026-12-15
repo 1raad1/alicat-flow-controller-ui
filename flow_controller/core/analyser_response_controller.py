@@ -119,7 +119,9 @@ class AnalyserResponseController(QObject):
             tolerance = max(FLOW_ABS_TOL, FLOW_REL_TOL * max(abs(target), 1e-12))
             if abs(flow - target) > tolerance or abs(setpoint - target) > tolerance:
                 raise ValueError(
-                    f"{ROLE_LABELS[meta.key]} is not settled at its commanded setpoint.")
+                    f"{ROLE_LABELS[meta.key]} (unit {meta.unit}) is not settled: it reads "
+                    f"{flow:g} SLPM with setpoint {setpoint:g}, and {target:g} SLPM was "
+                    "commanded. Wait for the flow to reach its setpoint, then store again.")
             cleaned_targets[meta.key] = target
             measured[meta.key] = flow
             assignments[meta.key] = meta.unit
@@ -180,51 +182,77 @@ class AnalyserResponseController(QObject):
                 f"{ROLE_LABELS[role]} / unit {unit}: {start:g} → {target:g} SLPM ({policy})")
         return "\n".join(lines)
 
-    def _matches(self, snapshot):
+    def _mismatch(self, snapshot):
+        """The first controller that is not at ``snapshot``, in words, or ''."""
         samples = self.session.latest_samples()
         for role, target in snapshot["target_flows"].items():
+            name = ROLE_LABELS.get(role, role)
             unit = self.session.unit_for_role(role)
             if unit != snapshot["assignments"].get(role):
-                return False
+                return f"{name} is no longer assigned to unit {snapshot['assignments'].get(role)}"
             sample = samples.get(unit, {})
             try:
                 flow = finite(sample.get("flow"), "flow")
                 setpoint = finite(sample.get("sp"), "setpoint")
             except ValueError:
-                return False
+                return f"{name} (unit {unit}) has no live flow reading"
             tolerance = max(FLOW_ABS_TOL, FLOW_REL_TOL * max(abs(target), 1e-12))
             if abs(flow - target) > tolerance or abs(setpoint - target) > tolerance:
-                return False
-        return True
+                return (f"{name} (unit {unit}) reads {flow:g} SLPM with setpoint {setpoint:g}, "
+                        f"but the stored value is {target:g} SLPM")
+        return ""
 
-    def _inside_commanded_transition(self):
-        """Reject telemetry outside the frozen A-to-B transition envelope."""
+    def _matches(self, snapshot):
+        return not self._mismatch(snapshot)
+
+    def _not_at_a(self, first, second):
+        """Why the rig is not at stored condition A, and what to do about it."""
+        flows = ", ".join(f"{ROLE_LABELS.get(role, role)} {value:g}"
+                          for role, value in first["target_flows"].items())
+        where = ("The rig is at condition B." if self._matches(second)
+                 else f"The rig is not at stored condition A: {self._mismatch(first)}.")
+        return (f"{where} The test starts from A and commands B itself, so set the flows back "
+                f"to condition A ({flows} SLPM), wait for them to settle, then press Start again.")
+
+    def check_ready(self):
+        """Raise ``ValueError`` saying what stops a start now; command nothing."""
+        self._require_available()
+        first, second, _changed = self._frozen_conditions()
+        self.transition_text()  # recheck assignments, limits and ramp policy
+        self._require_fresh_flow()
+        if not self._matches(first):
+            raise ValueError(self._not_at_a(first, second))
+        try:
+            sample = self.session.mexa.checked_sample()
+        except ValueError as exc:
+            raise ValueError(f"The NO analyser reading cannot be used. {exc}.") from None
+        return first, second, sample
+
+    def _outside_commanded_transition(self):
+        """The first controller outside the frozen A-to-B envelope, in words, or ''."""
         samples = self.session.latest_samples()
         for role, start in self._condition_a["target_flows"].items():
             target = self._condition_b["target_flows"][role]
+            name = ROLE_LABELS.get(role, role)
             unit = self.session.unit_for_role(role)
             sample = samples.get(unit, {})
             try:
                 flow = finite(sample.get("flow"), "flow")
                 setpoint = finite(sample.get("sp"), "setpoint")
             except ValueError:
-                return False
+                return f"{name} (unit {unit}) has no live flow reading"
             tolerance = max(FLOW_ABS_TOL, FLOW_REL_TOL * max(abs(start), abs(target), 1e-12))
             lower, upper = min(start, target) - tolerance, max(start, target) + tolerance
             if not lower <= flow <= upper or not lower <= setpoint <= upper:
-                return False
-        return True
+                return (f"{name} (unit {unit}) read {flow:g} SLPM with setpoint {setpoint:g}; "
+                        f"between A and B it may be {lower:g} to {upper:g} SLPM")
+        return ""
 
     def start(self, *, confirmed=False):
         self._require_available()
         if not confirmed:
             raise ValueError("Confirm the displayed A-to-B transition before starting.")
-        first, second, _changed = self._frozen_conditions()
-        self.transition_text()  # recheck assignments, limits and ramp policy
-        self._require_fresh_flow()
-        if not self._matches(first):
-            raise ValueError("Return the rig to stored condition A and let every flow settle first.")
-        sample = self.session.mexa.checked_sample()
+        first, second, sample = self.check_ready()
         self.detector = AnalyserResponseDetector()
         self.phase = "baseline"
         self.flow_reached_at = None
@@ -241,8 +269,9 @@ class AnalyserResponseController(QObject):
         return True
 
     def _command_b(self, latest_sample):
-        if not self._matches(self._condition_a):
-            raise ValueError("Condition A moved before the step; response measurement cancelled.")
+        moved = self._mismatch(self._condition_a)
+        if moved:
+            raise ValueError(f"Condition A moved before the step ({moved}).")
         self.transition_text()
         # Use the last packet time for response timestamps; use local elapsed
         # time for the watchdog so clock offsets cannot cause false timeouts.
@@ -285,16 +314,17 @@ class AnalyserResponseController(QObject):
                     self._command_b(sample)
                 elif metrics:
                     self.progress.emit(
-                        f"Baseline: {metrics.span_s:.0f} / 15 s; "
-                        f"NO {metrics.mean_ppm:.2f} ppm; drift "
-                        f"{metrics.slope_ppm_per_s:+.3f} ppm/s")
+                        f"Baseline at A: NO {metrics.mean_ppm:.1f} ppm. "
+                        f"Waiting: {self.detector.waiting_for}.")
             elif result is not None:
                 self._finish(result)
             else:
                 elapsed = acquired_ts - self.detector.command_at
-                state = "change detected" if self.detector.change_detected else "waiting for NO change"
-                flow = "B flows stable" if self.flow_reached_at is not None else "waiting for B flows"
-                self.progress.emit(f"Response: {elapsed:.0f} s; {state}; {flow}.")
+                state = "NO change detected" if self.detector.change_detected else "no NO change yet"
+                flow = "B flows settled" if self.flow_reached_at is not None else "B flows not settled yet"
+                self.progress.emit(
+                    f"Response: {elapsed:.0f} s since B was commanded; {state}; {flow}. "
+                    f"Waiting: {self.detector.waiting_for}.")
         except (ValueError, RuntimeError, OSError) as exc:
             self.cancel(f"Response measurement discarded: {exc}")
 
@@ -303,11 +333,15 @@ class AnalyserResponseController(QObject):
             return
         try:
             if self.phase == "baseline":
-                if not self._matches(self._condition_a):
-                    raise ValueError("Condition A did not remain settled during the baseline.")
+                moved = self._mismatch(self._condition_a)
+                if moved:
+                    raise ValueError(
+                        f"Condition A did not remain settled during the baseline ({moved}).")
                 return
-            if not self._inside_commanded_transition():
-                raise ValueError("A flow or setpoint left the confirmed A-to-B transition envelope.")
+            outside = self._outside_commanded_transition()
+            if outside:
+                raise ValueError(
+                    f"A flow or setpoint left the confirmed A-to-B transition envelope: {outside}.")
             stamp = getattr(self.session, "_latest_timestamp", None)
             if stamp is None:
                 raise ValueError("Fresh flow telemetry was lost.")
@@ -321,7 +355,9 @@ class AnalyserResponseController(QObject):
                     self.progress.emit("Condition B flows have remained settled for 3 s.")
             else:
                 if self.flow_reached_at is not None:
-                    raise ValueError("Condition B flows moved after reaching the target.")
+                    raise ValueError(
+                        "Condition B flows moved after reaching the target: "
+                        f"{self._mismatch(self._condition_b)}.")
                 self._flow_hold_started = None
         except ValueError as exc:
             self.cancel(f"Response measurement discarded: {exc}")
@@ -329,7 +365,10 @@ class AnalyserResponseController(QObject):
     def _finish(self, result):
         if self.flow_reached_at is None:
             raise ValueError("The NO plateau completed before condition B flow stability was confirmed.")
-        result = result.with_flow_reached_at(self.flow_reached_at)
+        # The flow time is on this PC's clock and the command time on the
+        # analyser PC's.  A small offset can put a fast step before its own
+        # command; the command time is then the longer, safer reading.
+        result = result.with_flow_reached_at(max(self.flow_reached_at, result.command_at))
         raw = []
         for sample in result.raw_accepted_samples:
             elapsed = sample.timestamp_s - result.command_at
@@ -387,9 +426,19 @@ class AnalyserResponseController(QObject):
             self._require_fresh_flow()
             if (self.phase == "baseline"
                     and self._wall_clock() - self._started_at > BASELINE_TIMEOUT_S):
-                raise TimeoutError("A stable NO baseline was not found within 120 seconds.")
+                raise TimeoutError(
+                    "A stable NO baseline was not found within 120 seconds "
+                    f"({self.detector.waiting_for}).")
             if self.phase == "response":
-                self.detector.check_timeout(self.detector.command_at + self._wall_clock() - self._started_at)
+                waiting = self.detector.waiting_for
+                try:
+                    self.detector.check_timeout(
+                        self.detector.command_at + self._wall_clock() - self._started_at)
+                except TimeoutError:
+                    raise TimeoutError(
+                        f"No stable NO plateau was accepted within "
+                        f"{self.detector.criteria.timeout_s:g} seconds of commanding B "
+                        f"({waiting}).") from None
         except (ValueError, TimeoutError) as exc:
             self.cancel(f"Response measurement discarded: {exc}")
 

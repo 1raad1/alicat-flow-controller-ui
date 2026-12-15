@@ -25,6 +25,7 @@ from flow_controller.domain.bayesian import SearchConfig
 from mexa_bridge.protocol import simulated_cycle
 from mexa_bridge.records import ReceivedSample, make_packet
 from flow_controller.ui.qt_optimiser import OptimiserPane
+from flow_controller.ui import qt_theme as theme
 
 
 class QtAnalyserResponseTests(unittest.TestCase):
@@ -303,6 +304,151 @@ class QtAnalyserResponseTests(unittest.TestCase):
             pane._start_response()
         self.assertFalse(self.controller.response.active)
         self.assertEqual(self.drain_commands(), [])
+
+    def press_start(self, pane, answer=QMessageBox.StandardButton.Yes):
+        with patch("flow_controller.ui.qt_optimiser.QMessageBox.warning",
+                   return_value=answer) as asked:
+            pane._start_response()
+        return asked
+
+    def test_a_refused_start_is_explained_on_the_response_tab_before_any_confirmation(self):
+        first = dict(self.targets)
+        second = dict(first, nh3_rich=first["nh3_rich"] + 5.0)
+        pane = OptimiserPane(self.controller)
+        self.addCleanup(pane.close)
+        lane = pane.status.text()
+        # The natural order: settle A, store it, settle B, store it, press Start.
+        self.publish(0, first)
+        pane.response_store_buttons["A"].click()
+        self.publish(0, second)
+        pane.response_store_buttons["B"].click()
+        self.mexa(0)
+
+        asked = self.press_start(pane)
+        said = pane.response_status.text()
+        self.assertIn("did not start", said)
+        self.assertIn("The rig is at condition B", said)
+        self.assertIn("set the flows back to condition A", said)
+        self.assertIn(f"{first['nh3_rich']:g}", said)
+        self.assertIn(theme.WARN, pane.response_status.styleSheet())
+
+        halfway = dict(first, nh3_rich=first["nh3_rich"] + 2.0)
+        self.publish(0, halfway)
+        self.press_start(pane)
+        said = pane.response_status.text()
+        self.assertIn("not at stored condition A", said)
+        self.assertIn(f"reads {halfway['nh3_rich']:g} SLPM", said)
+
+        self.publish(0, first)
+        self.mexa(0, no_ppm=-1.0, valid=False, alarms=["no_out_of_range"])
+        self.press_start(pane)
+        said = pane.response_status.text()
+        self.assertIn("The NO analyser reading cannot be used", said)
+        self.assertIn("-1.0 ppm", said)
+
+        asked_again = self.press_start(pane)
+        asked.assert_not_called()
+        asked_again.assert_not_called()
+        self.assertFalse(self.controller.response.active)
+        self.assertEqual(self.drain_commands(), [])
+        self.assertEqual(pane.status.text(), lane)
+
+        # Once the rig is back at A with a usable reading, the same button starts the test.
+        self.mexa(0)
+        self.assertTrue(self.press_start(pane).called)
+        self.assertTrue(self.controller.response.active)
+        self.assertIn("baseline", pane.response_status.text())
+        self.assertEqual(pane.response_status.styleSheet(), "")
+
+    def test_a_refused_store_and_a_discarded_run_are_explained_on_the_response_tab(self):
+        pane = OptimiserPane(self.controller)
+        self.addCleanup(pane.close)
+        self.assertEqual(pane.response_start_button.toolTip(), "Store conditions A and B first.")
+        units = [unit for unit in self.session.assignments.values() if unit]
+        self.session._publish_pass(self.wall, {unit: {"flow": 1.0, "sp": 2.0} for unit in units}, units)
+        pane.response_store_buttons["A"].click()
+        said = pane.response_status.text()
+        self.assertIn("Condition A was not stored", said)
+        self.assertIn("reads 1 SLPM with setpoint 2", said)
+        self.assertIsNone(self.controller.response.condition("A"))
+
+        first, _second = self.start_response()
+        self.assertEqual(pane.response_start_button.toolTip(),
+                         "Finish the running calculation, measurement or response test first.")
+        self.publish(1, dict(first, nh3_rich=first["nh3_rich"] + 3.0))
+        said = pane.response_status.text()
+        self.assertTrue(said.startswith("Response measurement discarded"), said)
+        self.assertIn("Condition A did not remain settled", said)
+        self.assertIn("reads", said)
+        self.assertIn(theme.WARN, pane.response_status.styleSheet())
+        self.assertEqual(pane.response_start_button.toolTip(), "")
+
+    def test_a_real_analyser_cadence_completes_and_progress_says_what_is_awaited(self):
+        """A 0.74 s cycle puts no two readings a whole number of seconds apart."""
+        first, second = self.start_response()
+        said = []
+        self.controller.response.progress.connect(said.append)
+        elapsed = 0.0
+        while self.controller.response.phase == "baseline" and elapsed < 60:
+            elapsed += 0.74
+            self.publish(elapsed, first)
+            self.mexa(elapsed, no_ppm=50.0)
+        self.assertEqual(self.controller.response.phase, "response",
+                         self.controller.response.last_message)
+        self.assertTrue(any("Waiting: " in text and "baseline needs 6 over 15 s" in text
+                            for text in said), said[:3])
+        command = elapsed
+        while self.controller.response.phase == "response" and elapsed - command < 120:
+            elapsed += 0.74
+            self.publish(elapsed, second)
+            self.mexa(elapsed, no_ppm=round(50 + 50 * (1 - math.exp(-(elapsed - command) / 2.0))))
+        self.assertEqual(self.controller.response.phase, "complete",
+                         self.controller.response.last_message)
+        self.assertTrue(any("plateau has" in text for text in said))
+        run = self.controller.experiment.selected_response_run
+        self.assertLess(run["command_to_stable_s"], 20)
+        self.assertEqual(run["recommended_delay_s"] % 5, 0)
+
+    def test_timeouts_and_envelope_discards_say_what_was_missing(self):
+        clock = [0.0]
+        self.controller.response._wall_clock = lambda: clock[0]
+        first, second = self.start_response()
+        for tick in range(1, 20):
+            self.publish(tick, first)
+            self.mexa(tick, no_ppm=50.0 + 3.0 * tick)
+        clock[0] = 121.0
+        self.controller.response._tick()
+        said = self.controller.response.last_message
+        self.assertIn("stable NO baseline was not found within 120 seconds", said)
+        self.assertRegex(said, r"drifting \d+\.\d ppm over \d+ s \(limit")
+
+        self.seq = 0
+        self.source = str(uuid.uuid4())
+        self.publish(0, first)
+        self.mexa(0)
+        clock[0] = 0.0
+        self.controller.response.start(confirmed=True)
+        self.baseline_until_command()
+        self.publish(16, second)
+        clock[0] += 901.0
+        self.controller.response._tick()
+        said = self.controller.response.last_message
+        self.assertIn("No stable NO plateau was accepted within 900 seconds", said)
+        self.assertIn("no sustained NO change yet", said)
+
+        self.seq = 0
+        self.source = str(uuid.uuid4())
+        self.publish(0, first)
+        self.mexa(0)
+        self.controller.response.start(confirmed=True)
+        self.baseline_until_command()
+        overshoot = dict(second, nh3_rich=second["nh3_rich"] * 1.1)
+        self.publish(17, overshoot)
+        said = self.controller.response.last_message
+        self.assertIn("left the confirmed A-to-B transition envelope", said)
+        self.assertIn(f"read {overshoot['nh3_rich']:g} SLPM", said)
+        self.assertIn("it may be", said)
+        self.assertEqual(self.drain_commands(), [("A", second["nh3_rich"])] * 2)
 
     def test_calibrated_delay_excludes_transient_samples_and_records_provenance(self):
         self.conditions()

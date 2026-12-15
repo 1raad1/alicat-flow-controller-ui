@@ -170,6 +170,31 @@ class RecordTests(unittest.TestCase):
         self.assertIn("clocks", sample.problem(now=now - 2))
         self.assertIn("Stale", sample.problem(now=now, mono=sample.received_mono + 6))
 
+    def test_an_invalid_reading_says_why_in_plain_words(self):
+        control = {"mode": "meas", "phase": "requested", "reply": "", "detail": ""}
+        cases = (
+            (dict(state="standby"), ("standby", "MEAS")),
+            (dict(state="warm_up", alarms=["warm_up"]), ("warming up",)),
+            (dict(alarms=["calibration_error"]), ("calibration error", "calibration_error")),
+            (dict(alarms=["filter", "leak"]), ("filter alarm", "leak alarm")),
+            (dict(alarms=["no_out_of_range"], no_ppm=-2.0), ("-2.0 ppm", "0–5000", "zero has drifted")),
+            (dict(alarms=["no_out_of_range"], no_ppm=5200.0), ("5200.0 ppm", "0–5000")),
+            (dict(alarms=["o2_out_of_range"], o2_percent=25.4), ("25.4%", "0–25")),
+            (dict(state="error", alarms=["COM3 did not answer"]), ("could not get a reading", "COM3 did not answer")),
+            (dict(state="error", alarms=["local_mode_change"], control=control), ("MEAS mode change",)),
+            (dict(), ("without giving a cause",)),
+        )
+        for changes, phrases in cases:
+            with self.subTest(changes=changes):
+                problem = self.sample(valid=False, **changes).problem()
+                self.assertTrue(problem.startswith("Analyser not ready: "), problem)
+                for phrase in phrases:
+                    self.assertIn(phrase, problem)
+        over_range = self.sample(valid=False, alarms=["no_out_of_range"], no_ppm=5200.0).problem()
+        self.assertNotIn("drifted", over_range)
+        warm = self.sample(valid=False, state="warm_up", alarms=["warm_up"]).problem()
+        self.assertEqual(warm.count("warming up"), 1)
+
     def test_strict_packet_validation(self):
         for key, value in (("seq", True), ("seq", -1), ("no_ppm", float("nan")),
                            ("no_ppm", "123"), ("simulated", 0), ("source_id", "bad"),

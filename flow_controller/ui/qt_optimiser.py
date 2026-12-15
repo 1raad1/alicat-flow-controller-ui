@@ -2020,10 +2020,14 @@ class OptimiserPane(QWidget):
         layout = QVBoxLayout(page)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         layout.addWidget(note(
-            "Store two settled live flow conditions. Start first records a stable NO baseline at A, then "
-            "commands B through the existing setpoint/ramp rules and waits for a sustained NO change and "
-            "stable plateau. This measures the combined burner, sample-line and analyser path. An "
-            "analyser-only test requires a calibration-gas step at its inlet."))
+            "1. Settle the rig at one condition and store it as A.\n"
+            "2. Settle it at a condition with clearly different NO and store it as B.\n"
+            "3. Set the flows back to A and let them settle.\n"
+            "4. Press Start. The test records a stable NO baseline at A, commands B itself through "
+            "the existing setpoint/ramp rules, then waits for a sustained NO change and a stable "
+            "plateau.\n"
+            "This measures the combined burner, sample-line and analyser path. An analyser-only "
+            "test requires a calibration-gas step at its inlet."))
         grid = QGridLayout()
         self.response_labels = {}
         self.response_store_buttons = {}
@@ -2036,7 +2040,8 @@ class OptimiserPane(QWidget):
             grid.addWidget(description, row, 1)
             button = QPushButton(f"Store live as {label_name}")
             button.clicked.connect(
-                lambda _checked=False, label=label_name: self._run(
+                lambda _checked=False, label=label_name: self._run_response(
+                    f"Condition {label} was not stored",
                     lambda: self.controller.response.store_condition(label)))
             grid.addWidget(button, row, 2)
             self.response_labels[label_name] = description
@@ -2058,8 +2063,8 @@ class OptimiserPane(QWidget):
         self.response_status = note(self.controller.response.last_message)
         self.response_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.response_status)
-        self.controller.response.message.connect(self.response_status.setText)
-        self.controller.response.progress.connect(self.response_status.setText)
+        self.controller.response.message.connect(self._response_said)
+        self.controller.response.progress.connect(self._response_said)
         layout.addWidget(note(
             "For future live optimiser windows, the selected calibration is used as a pre-averaging "
             "delay. Transient readings remain in the receiver audit log but are excluded from the "
@@ -2067,12 +2072,35 @@ class OptimiserPane(QWidget):
         layout.addStretch(1)
         self._add_tab(page, "Response time")
 
-    def _start_response(self):
+    def _response_said(self, text, *, refused=False):
+        """Show the response test's latest word on its own tab.
+
+        A refusal or a discarded run is coloured as a warning, so that a press
+        which changed nothing is never mistaken for one that was ignored.
+        """
+        text = str(text)
+        warn = refused or text.startswith("Response measurement discarded")
+        self.response_status.setText(text)
+        # An empty sheet hands the colour back to the theme's own hint style.
+        self.response_status.setStyleSheet(
+            f"color: {theme.WARN}; background: transparent;" if warn else "")
+
+    def _run_response(self, what, callback):
+        """Run a Response-time action; a refusal is explained beside its button."""
         try:
-            transition = self.controller.response.transition_text()
+            callback()
+            return True
         except (ValueError, OSError) as exc:
-            self.response_status.setText(str(exc))
+            self._response_said(f"{what}: {exc}", refused=True)
+            return False
+
+    def _start_response(self):
+        # Every check runs before the confirmation, so the operator is never
+        # asked to approve a transition that cannot start.
+        if not self._run_response("The response test did not start",
+                                  self.controller.response.check_ready):
             return
+        transition = self.controller.response.transition_text()
         answer = QMessageBox.warning(
             self, "Start live A-to-B response test?",
             "This action will command condition B after a 15 s stable NO baseline at A. "
@@ -2082,7 +2110,8 @@ class OptimiserPane(QWidget):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No)
         if answer == QMessageBox.StandardButton.Yes:
-            self._run(lambda: self.controller.response.start(confirmed=True))
+            self._run_response("The response test did not start",
+                               lambda: self.controller.response.start(confirmed=True))
 
     def _switch_ok(self):
         experiment = self.controller.experiment
@@ -2406,7 +2435,12 @@ class OptimiserPane(QWidget):
                 self.response_labels[label_name].setText(f"{condition['captured_at']}\n{flows} SLPM")
             else:
                 self.response_labels[label_name].setText("Not stored.")
-        self.response_start_button.setEnabled(bool(all(conditions.values()) and not busy and not capturing))
+        blocked = ("Create or open a campaign first." if not experiment else
+                   "Store conditions A and B first." if not all(conditions.values()) else
+                   "Finish the running calculation, measurement or response test first."
+                   if busy or capturing else "")
+        self.response_start_button.setEnabled(not blocked)
+        self.response_start_button.setToolTip(blocked)
         self.response_cancel_button.setEnabled(response_active)
         run = experiment.selected_response_run if experiment else None
         self.response_result.setText(
