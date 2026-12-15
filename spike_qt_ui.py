@@ -100,7 +100,7 @@ def row(*widgets, spacing=None, margins=(0, 0, 0, 0), stretch_at=None):
 class OperationWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Alicat Flow Controller v3')
+        self.setWindowTitle('Alicat Flow Controller v4')
         self.resize(1560, 940)
 
         # Plant state lives on the window, not in the widgets, so the view can
@@ -209,7 +209,7 @@ class OperationWindow(QMainWindow):
         name = QLabel('Alicat Flow Controller')
         name.setObjectName('TitleName')
         layout.addWidget(name)
-        version = QLabel('v3.0.0')
+        version = QLabel('v4.0.0')
         version.setObjectName('TitleSub')
         layout.addWidget(version)
         layout.addSpacing(theme.PAD_LG)

@@ -98,7 +98,7 @@ These steps apply only to a source distribution that omits the bundled SDK.
 4. Restart the flow app, connect and switch on the camera, then choose
    **Discover USB cameras**. Close other tethering software that owns the camera.
 
-Imported SDKs are stored under `%USERPROFILE%\.flow-controller-v3\canon-sdk`,
+Imported SDKs are stored under `%USERPROFILE%\.flow-controller-v4\canon-sdk`,
 outside the application directory, so extracting an application upgrade does
 not remove them. A failed SDK import preserves the previous configuration.
 The loader verifies the imported file hashes before enabling Canon support.

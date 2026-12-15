@@ -201,7 +201,7 @@ def validate_sdk(
 
 
 def _default_home() -> Path:
-    return Path.home() / ".flow-controller-v3"
+    return Path.home() / ".flow-controller-v4"
 
 
 def installed_sdk_directory() -> Path | None:

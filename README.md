@@ -84,7 +84,7 @@ Four guides stay separate—one interactive browser explainer for the Bayesian o
 2. Double-click `install.bat`. Run it again after an upgrade.
 3. Double-click `run.bat`.
 
-`install.bat` puts the virtual environment in `%USERPROFILE%\.flow-controller-v3\venv`, which
+`install.bat` puts the virtual environment in `%USERPROFILE%\.flow-controller-v4\venv`, which
 keeps PySide6's deeply nested files out of OneDrive and avoids Windows path-length failures. It
 also installs Python.NET, verifies the bundled camera libraries and reports a missing .NET
 Framework before it declares the installation complete. The download includes the 64-bit Canon
@@ -93,20 +93,25 @@ SDK ([Camera setup](docs/CAMERA.md)).
 To run from PowerShell instead (`python -m flow_controller` is equivalent):
 
 ```powershell
-& "$env:USERPROFILE\.flow-controller-v3\venv\Scripts\python.exe" run.py
+& "$env:USERPROFILE\.flow-controller-v4\venv\Scripts\python.exe" run.py
 ```
 
-`uninstall.bat` removes `%USERPROFILE%\.flow-controller-v3` and an older local `.venv`. It leaves
-Python, the source folder, logs, sequences and preference files in place.
+`uninstall.bat` removes `%USERPROFILE%\.flow-controller-v4`, an older local `.venv` and the
+`%USERPROFILE%\.flow-controller-v3` folder that version 3 used. It leaves Python, the source
+folder, logs, sequences and preference files in place.
+
+A PC that last ran version 3 has its environment in `.flow-controller-v3`, which version 4 does
+not look at: run `install.bat` once to build the new one. An imported Canon SDK has to be
+imported again, and `install.bat` offers to.
 
 ### 1.2 Manual installation
 
 The pinned `requirements.txt` installs the application with Excel-export support:
 
 ```powershell
-python -m venv "$env:USERPROFILE\.flow-controller-v3\venv"
-& "$env:USERPROFILE\.flow-controller-v3\venv\Scripts\python.exe" -m pip install --upgrade pip
-& "$env:USERPROFILE\.flow-controller-v3\venv\Scripts\python.exe" -m pip install -r requirements.txt
+python -m venv "$env:USERPROFILE\.flow-controller-v4\venv"
+& "$env:USERPROFILE\.flow-controller-v4\venv\Scripts\python.exe" -m pip install --upgrade pip
+& "$env:USERPROFILE\.flow-controller-v4\venv\Scripts\python.exe" -m pip install -r requirements.txt
 ```
 
 For development or a minimal install, use the package metadata. Add `.[xlsx]` for Excel export.
@@ -119,7 +124,7 @@ Reading LabVIEW TDMS pressure files ([Section 5.3](#53-pressure-recording-set-up
 optional `npTDMS` package. A campaign without pressure does not need it.
 
 ```powershell
-& "$env:USERPROFILE\.flow-controller-v3\venv\Scripts\python.exe" -m pip install -r requirements-pressure.txt
+& "$env:USERPROFILE\.flow-controller-v4\venv\Scripts\python.exe" -m pip install -r requirements-pressure.txt
 ```
 
 For a package installation, use `python -m pip install -e ".[pressure]"`.
@@ -2776,8 +2781,8 @@ python build_mexa_package.py dist/MEXA-584L-bridge.zip
 The suite needs no display and no connected controller:
 
 ```powershell
-& "$env:USERPROFILE\.flow-controller-v3\venv\Scripts\python.exe" -m pip install pytest
-& "$env:USERPROFILE\.flow-controller-v3\venv\Scripts\python.exe" -m pytest tests -q
+& "$env:USERPROFILE\.flow-controller-v4\venv\Scripts\python.exe" -m pip install pytest
+& "$env:USERPROFILE\.flow-controller-v4\venv\Scripts\python.exe" -m pytest tests -q
 ```
 
 It covers protocol parsing, discovery, assignments, safety selection, ramps, sequences,

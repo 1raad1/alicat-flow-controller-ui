@@ -28,7 +28,7 @@ xlsx = ["openpyxl>=3.1,<4"]
 pressure = ["npTDMS>=1.10,<2"]
 
 [project.scripts]
-flow-controller-v3 = "flow_controller.ui.qt_main_window:main"
+flow-controller-v4 = "flow_controller.ui.qt_main_window:main"
 mexa-584l-bridge = "mexa_bridge.app:main"
 
 [tool.setuptools.packages.find]
