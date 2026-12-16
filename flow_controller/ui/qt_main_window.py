@@ -30,11 +30,13 @@ from ..core.session import FlowSession, SEQ_IDLE, SEQ_RECORDING, SEQ_REPLAYING
 from . import qt_config
 from . import qt_icons
 from . import qt_motion as motion
+from . import qt_shortcuts
 from . import qt_theme as theme
 from .qt_connection_tab import ConnectionTab
 from .qt_logging_tab import LoggingTab
 from .qt_mexa import MexaTab
-from .qt_operation_tab import OperationTab, SafetyBar
+from .qt_operation_tab import (OperationTab, SafetyBar, SendPreview,
+                               row_changes, typed_values)
 from .qt_optimiser import OptimiserTab
 from ..core.camera import DirectCamera
 from ..core.recording_photo import RecordingPhoto
@@ -59,9 +61,13 @@ STATUS_FIELDS = (
 SEQ_WORDS = {SEQ_IDLE: 'idle', SEQ_RECORDING: 'RECORDING',
              SEQ_REPLAYING: 'REPLAYING'}
 
-#: The function key of each batch command, by the name ``SafetyBar`` gives
-#: its button.
-SAFETY_KEYS = {'SET ALL FLOWS': 'F5', 'ZERO FUEL': 'F9', 'ZERO ALL': 'F12'}
+#: The key each batch command has until another is chosen in the settings
+#: menu, by the name ``SafetyBar`` gives its button.
+SAFETY_KEYS = dict(qt_shortcuts.DEFAULT_KEYS)
+
+#: How long the send preview stays once nothing is holding it open: long
+#: enough to read after one tap of the key.
+PREVIEW_LINGER_MS = 2500
 
 #: Height of the first row, and so of the sidebar's brand row beside it.
 ROW_HEIGHT = 48
@@ -193,6 +199,14 @@ class MainWindow(QMainWindow):
         self._sidebar_width = theme.scale(SIDEBAR_WIDTH)
         self._sidebar_camera = False
         self._camera_close_pending = False
+        #: The key of each batch command, by button name.  Read from the
+        #: config file here and changed by ``set_keys``; the theme's copy of
+        #: the file is as old as the last change of appearance.
+        self._keys = qt_shortcuts.from_config(qt_config.load()[0])
+        #: What the fields held when the hold in progress began.
+        self._send_snapshot = None
+        #: Whether the hold in progress was started by the key.
+        self._key_hold = False
         # The campaign and fitting worker outlive widgets replaced by a theme
         # rebuild. No embedded agent, live-control authority or IPC server is
         # started by the desktop application.
@@ -282,6 +296,9 @@ class MainWindow(QMainWindow):
         # right-hand end.  Pages reach the stack through qt_toast.post.
         self.toasts = ToastStack(root)
         self.toasts.anchor_above(self._status_bar)
+        # What a send would change, above the send button while it is
+        # pointed at or held.
+        self.send_preview = SendPreview(root)
         # setCentralWidget destroys the previous root and all it held.
         self.setCentralWidget(root)
         self._inset = -1
@@ -323,7 +340,8 @@ class MainWindow(QMainWindow):
         self._log_button.clicked.connect(self._toggle_logging)
         row.addWidget(self._log_button)
 
-        # Appearance: light or dark, frosted or opaque, and how frosted.
+        # Settings: light or dark, frosted or opaque, how frosted, and the
+        # keys of the batch commands.
         mode = QPushButton()
         mode.setObjectName('IconButton')
         mode.setIconSize(QSize(theme.scale(15), theme.scale(15)))
@@ -527,11 +545,13 @@ class MainWindow(QMainWindow):
         """The sidebar, with the three batch buttons at its foot.
 
         The buttons are built together by ``SafetyBar`` so they share one
-        arming rule, and stay in its order: the send, which asks before it
-        writes, above the two stops.  Each carries its function key.
+        arming rule, and stay in its order: the send, which has to be held,
+        above the two stops.  Each carries its key.
         """
-        stops = SafetyBar(self.session, self._review_send, vertical=True)
+        stops = SafetyBar(self.session, self._send_held, vertical=True)
         self._safety = stops
+        self._key_hints = {}
+        self._key_tips = {}
         send = stops.buttons['SET ALL FLOWS']
         send.setText(' Set all flows')
         send.setObjectName('SideSend')
@@ -540,9 +560,13 @@ class MainWindow(QMainWindow):
         send.setIconSize(QSize(theme.scale(13), theme.scale(13)))
         send.setCursor(Qt.CursorShape.PointingHandCursor)
         send.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        send.setToolTip('Review every setpoint field against what its '
-                        'controller holds, then send them together '
-                        f"({SAFETY_KEYS['SET ALL FLOWS']}).")
+        self._key_tips['SET ALL FLOWS'] = (
+            'Hold to send every setpoint field to its controller. What '
+            'would change is listed above the button while it is held')
+        send.ready = self._send_ready
+        send.hold_started.connect(self._on_send_hold)
+        send.hold_cancelled.connect(self._on_send_release)
+        send.hovered.connect(self._on_send_hover)
         self._send_button = send
         self._send_hint = self._key_hint(send, 'SET ALL FLOWS', 'plain')
         for key, text, name, icon_color in (
@@ -554,9 +578,9 @@ class MainWindow(QMainWindow):
             button.setIcon(qt_icons.icon('octagon', icon_color, 15))
             button.setIconSize(QSize(theme.scale(15), theme.scale(15)))
             button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.setToolTip(
-                f"{button.toolTip().rstrip('.')} ({SAFETY_KEYS[key]}).")
+            self._key_tips[key] = button.toolTip().rstrip('.')
             self._key_hint(button, key, name)
+        self._paint_keys()
 
         sidebar = Sidebar(self.session, self.camera, self.operation_tab, stops,
                           row_height=theme.scale(ROW_HEIGHT),
@@ -565,14 +589,13 @@ class MainWindow(QMainWindow):
         self.sidebar = sidebar
         return sidebar
 
-    @staticmethod
-    def _key_hint(button, name, kind):
-        """Write a batch button's function key at its right-hand edge.
+    def _key_hint(self, button, name, kind):
+        """Write a batch button's key at its right-hand edge.
 
         A label inside the button, which lets clicks through.  ``kind`` picks
         its colour: a faint tone of whatever the button's own text is.
         """
-        hint = QLabel(SAFETY_KEYS[name], button)
+        hint = QLabel('', button)
         hint.setObjectName('KeyHint')
         hint.setProperty('on', kind)
         hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -580,7 +603,17 @@ class MainWindow(QMainWindow):
         line.setContentsMargins(0, 0, theme.scale(11), 0)
         line.addStretch(1)
         line.addWidget(hint)
+        self._key_hints[name] = hint
         return hint
+
+    def _paint_keys(self):
+        """Write each command's key on its button and in its tooltip."""
+        for name, hint in self._key_hints.items():
+            key = qt_shortcuts.shown(self._keys.get(name, ''))
+            hint.setText(key)
+            tip = self._key_tips[name]
+            self._safety.buttons[name].setToolTip(
+                f'{tip} ({key}).' if key else f'{tip}.')
 
     def _remember_sidebar(self, *_args):
         self._sidebar_width = self._split.sizes()[0]
@@ -594,28 +627,154 @@ class MainWindow(QMainWindow):
         if page is not None:
             self._tabs.setCurrentWidget(page)
 
-    def _review_send(self):
-        """Set all flows: show what would change, send on confirmation."""
-        self._tabs.setCurrentWidget(self.operation_tab)
-        self.operation_tab.review_send_all()
+    # ================================================================== #
+    #  Set all flows                                                     #
+    # ================================================================== #
+    def _send_rows(self):
+        return self.operation_tab.send_rows()
 
+    def _send_ready(self):
+        """Asked by the send button as a hold begins: is there a change?
+
+        Either way the preview goes up above the button, saying what would
+        change or that nothing would.  What the fields hold is noted, so the
+        send at the end of the hold is the one that was shown.
+        """
+        rows = self._send_rows()
+        ready = any(row_changes(row) for row in rows)
+        self._send_snapshot = typed_values(rows) if ready else None
+        self.send_preview.present(rows, self._send_button)
+        if not ready and not self._send_button.underMouse():
+            self.send_preview.leave_after(PREVIEW_LINGER_MS)
+        return ready
+
+    def _on_send_hold(self):
+        self.send_preview.present(self.send_preview.rows(), self._send_button,
+                                  SendPreview.HOLDING)
+
+    def _on_send_release(self):
+        """Let go early: nothing is sent, and the preview stays to be read."""
+        self._end_key_hold()
+        self._send_snapshot = None
+        self.send_preview.present(self._send_rows(), self._send_button)
+        if not self._send_button.underMouse():
+            self.send_preview.leave_after(PREVIEW_LINGER_MS)
+
+    def _on_send_hover(self, over):
+        """Pointing at the send button shows what it would change."""
+        button = self._send_button
+        if button.is_holding():
+            return
+        if over and button.isEnabled():
+            self.send_preview.present(self._send_rows(), button)
+        elif not over:
+            self.send_preview.hide()
+
+    def _send_held(self):
+        """Held all the way across: send what the preview showed.
+
+        If a field has changed since the hold began -- the calculator, a
+        sequence step -- the preview was of something else, so nothing is
+        sent and the preview shows the fields as they are now.
+        """
+        self._end_key_hold()
+        snapshot, self._send_snapshot = self._send_snapshot, None
+        rows = self._send_rows()
+        if snapshot is None or typed_values(rows) != snapshot:
+            self.send_preview.present(rows, self._send_button,
+                                      SendPreview.STALE)
+            self.send_preview.leave_after(PREVIEW_LINGER_MS)
+            self.show_message('A setpoint field changed while Set all flows '
+                              'was held. Nothing was sent.')
+            return
+        self.send_preview.hide()
+        self.operation_tab.send_all()
+
+    # ================================================================== #
+    #  Keys                                                              #
+    # ================================================================== #
     def _build_shortcuts(self):
-        """Give each batch command its function key.
+        """Give each batch command its key.
 
-        Built once and kept through every rebuild.  A key is a click on the
-        button, so it has the button's arming rule, and the send still asks
-        before it writes.  The keys answer on every page and in every window
-        of the application that is not shut out by a dialog; while a dialog
-        is open they do nothing, as the buttons under it do nothing.
+        Built once and kept through every rebuild.  A stop's key is a click
+        on its button.  The send's key is a hold of its button: pressing it
+        starts the bar, and letting go before the bar has crossed sends
+        nothing.  All three have the buttons' arming rule.  The keys answer
+        on every page and in every window of the application that is not
+        shut out by a dialog; while a dialog is open they do nothing, as the
+        buttons under it do nothing.
         """
         self._shortcuts = {}
-        for name, key in SAFETY_KEYS.items():
-            shortcut = QShortcut(QKeySequence(key), self)
+        for name in SAFETY_KEYS:
+            shortcut = QShortcut(QKeySequence(self._keys[name]), self)
             shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
             shortcut.setAutoRepeat(False)
-            shortcut.activated.connect(
-                lambda name=name: self._safety.buttons[name].click())
+            if name == 'SET ALL FLOWS':
+                shortcut.activated.connect(self._key_send)
+            else:
+                shortcut.activated.connect(
+                    lambda name=name: self._safety.buttons[name].click())
             self._shortcuts[name] = shortcut
+
+    def _key_send(self):
+        """The send's key has gone down: hold the button for as long.
+
+        A shortcut says when its key goes down and not when it comes up, so
+        for the length of the hold every event of the application is watched
+        for the release that ends it.
+        """
+        if self._send_button.begin_hold():
+            self._key_hold = True
+            QApplication.instance().installEventFilter(self)
+
+    def _end_key_hold(self):
+        if self._key_hold:
+            self._key_hold = False
+            QApplication.instance().removeEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if self._key_hold:
+            kind = event.type()
+            if kind == QEvent.Type.KeyRelease:
+                if (not event.isAutoRepeat() and event.key()
+                        == qt_shortcuts.key_code(self._keys['SET ALL FLOWS'])):
+                    self._send_button.cancel_hold()
+            elif kind in (QEvent.Type.ApplicationDeactivate,
+                          QEvent.Type.WindowBlocked):
+                # The release would go somewhere else and never be seen.
+                self._send_button.cancel_hold()
+        return super().eventFilter(watched, event)
+
+    def keys(self):
+        """The key of each batch command, by button name."""
+        return dict(self._keys)
+
+    def set_keys(self, keys):
+        """Change the batch commands' keys, at once, and remember them.
+
+        Returns what is wrong with ``keys``, in which case nothing changes,
+        or ``None``.
+        """
+        wrong = qt_shortcuts.check(keys)
+        if wrong:
+            return wrong
+        self._send_button.cancel_hold()
+        self._keys = {name: qt_shortcuts.normalise(keys.get(name, ''))
+                      for name in SAFETY_KEYS}
+        for name, shortcut in self._shortcuts.items():
+            shortcut.setKey(QKeySequence(self._keys[name]))
+        self._paint_keys()
+        error = qt_config.save_keys(qt_shortcuts.to_config(self._keys))
+        self.show_message(f'Could not save the keys: {error}' if error
+                          else 'Keyboard shortcuts updated.')
+        return None
+
+    def edit_shortcuts(self):
+        """Open the dialog that changes the batch commands' keys."""
+        dialog = qt_shortcuts.ShortcutsDialog(self._keys, self)
+        dialog.exec()
+        if dialog.saved:
+            self.set_keys(dialog.keys())
 
     def _toggle_logging(self):
         """Start or stop the log, exactly as the Operation page's button does."""
@@ -883,7 +1042,7 @@ class MainWindow(QMainWindow):
         if button is None:
             return
         button.setIcon(qt_icons.icon('settings', theme.TEXT_BRIGHT, 15))
-        button.setToolTip('Appearance')
+        button.setToolTip('Settings: appearance and keyboard shortcuts')
 
     def appearance_menu(self):
         """The menu under the appearance button, ticked as things stand."""
@@ -908,6 +1067,9 @@ class MainWindow(QMainWindow):
         menu.blur_slider = None
         if can_frost and not self._wanted_opaque():
             menu.addAction(self._blur_row(menu))
+        menu.addSeparator()
+        menu.addAction('Keyboard shortcuts…').triggered.connect(
+            lambda _checked=False: self.edit_shortcuts())
         return menu
 
     def _blur_row(self, menu):
@@ -1018,6 +1180,8 @@ class MainWindow(QMainWindow):
 
     def _rebuild(self):
         self._theme_pending = False
+        # Before its preview goes: a hold must not outlive the button.
+        self._send_button.cancel_hold()
         if self._pending_config is not None:
             theme.apply(self._pending_config)
             self._pending_config = None

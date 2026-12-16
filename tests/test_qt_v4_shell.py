@@ -11,9 +11,9 @@ from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtGui import QColor, QImage, QRegion
+from PySide6.QtGui import QColor, QImage, QKeyEvent, QKeySequence, QRegion
 from PySide6.QtWidgets import (
     QApplication, QInputDialog, QLabel, QMessageBox, QWidget)
 
@@ -23,9 +23,10 @@ from flow_controller.core.session import (
     FlowSession, MODE_STAGED, MODE_STANDARD, SEQ_IDLE, SEQ_RECORDING,
     SEQ_REPLAYING)
 from flow_controller.ui import (
-    qt_config, qt_motion as motion, qt_theme as theme, qt_win_frame)
+    qt_config, qt_motion as motion, qt_shortcuts, qt_theme as theme,
+    qt_win_frame)
 from flow_controller.ui.qt_main_window import MainWindow, SAFETY_KEYS
-from flow_controller.ui.qt_operation_tab import SendReviewDialog
+from flow_controller.ui.qt_operation_tab import HoldButton, SendPreview
 from flow_controller.ui.qt_widgets import GlassBackdrop, label
 
 SELECTION = {
@@ -112,6 +113,22 @@ class ShellTests(unittest.TestCase):
         self.window._tabs.setCurrentWidget(self.window.operation_tab)
         self.session._publish_pass(datetime.now(), samples, list(samples))
         self.app.processEvents()
+
+    def _hold(self, button=None):
+        """Hold the send button down until its bar has crossed."""
+        button = button or self.window._send_button
+        hold = patch.object(HoldButton, 'HOLD_MS', 30)
+        hold.start()
+        self.addCleanup(hold.stop)
+        QTest.mousePress(button, Qt.MouseButton.LeftButton)
+        held = button.is_holding()
+        for _ in range(80):
+            if not button.is_holding():
+                break
+            QTest.qWait(25)
+        QTest.mouseRelease(button, Qt.MouseButton.LeftButton)
+        hold.stop()
+        return held
 
     @staticmethod
     def _painted_alpha(widget):
@@ -237,11 +254,12 @@ class ShellTests(unittest.TestCase):
         window = self.window
         saved = self.folder / 'ui_theme.json'
         self.assertEqual(theme.MODE, 'dark')
-        self.assertEqual(window._mode_button.toolTip(), 'Appearance')
+        self.assertIn('Settings', window._mode_button.toolTip())
         self.assertFalse(window._mode_button.icon().isNull())
         self.assertEqual(
             [action.text() for action in window.appearance_menu().actions()],
-            ['Dark', 'Light', '', 'Opaque window'])
+            ['Dark', 'Light', '', 'Opaque window', '',
+             'Keyboard shortcuts…'])
         self.assertIn('Dark', self._ticked(window))
         self.assertNotIn('Light', self._ticked(window))
         dark = (theme.BG, theme.TEXT, theme.INK)
@@ -426,11 +444,16 @@ class ShellTests(unittest.TestCase):
             self.assertLessEqual(hint.geometry().right(), button.width())
             self.assertTrue(hint.testAttribute(
                 Qt.WidgetAttribute.WA_TransparentForMouseEvents))
-        with patch.object(window.operation_tab, 'review_send_all') as review:
-            hint = window._send_button.findChild(QLabel, 'KeyHint')
-            QTest.mouseClick(window._send_button, Qt.MouseButton.LeftButton,
-                             pos=hint.geometry().center())
-        review.assert_called_once()
+        # A press on the key is a press on the button.
+        self._readings({unit: 2.0 for unit in SELECTION})
+        window.operation_tab._cards['B'].entry.setText('7')
+        hint = window._send_button.findChild(QLabel, 'KeyHint')
+        QTest.mousePress(window._send_button, Qt.MouseButton.LeftButton,
+                         pos=hint.geometry().center())
+        self.assertTrue(window._send_button.is_holding())
+        QTest.mouseRelease(window._send_button, Qt.MouseButton.LeftButton,
+                           pos=hint.geometry().center())
+        window.operation_tab._cards['B'].entry.setText('2.0')
 
         # The key follows the send button's colour when fields are waiting.
         self._readings({unit: 2.0 for unit in SELECTION})
@@ -443,6 +466,7 @@ class ShellTests(unittest.TestCase):
         window = self.window
         self.assertEqual(SAFETY_KEYS, {'SET ALL FLOWS': 'F5',
                                        'ZERO FUEL': 'F9', 'ZERO ALL': 'F12'})
+        self.assertEqual(window.keys(), SAFETY_KEYS)
         for name, key in SAFETY_KEYS.items():
             shortcut = window._shortcuts[name]
             self.assertEqual(shortcut.key().toString(), key)
@@ -451,9 +475,6 @@ class ShellTests(unittest.TestCase):
             self.assertFalse(shortcut.autoRepeat())
             self.assertIn(f'({key})', window._safety.buttons[name].toolTip())
 
-        with patch.object(window.operation_tab, 'review_send_all') as review:
-            window._shortcuts['SET ALL FLOWS'].activated.emit()
-        review.assert_called_once()
         window._shortcuts['ZERO FUEL'].activated.emit()
         self.zero_fuel.assert_called_once()
         self.zero_all.assert_not_called()
@@ -470,12 +491,122 @@ class ShellTests(unittest.TestCase):
 
         # Not armed, a key does what its button does: nothing.
         self.session._set_estop_armed(False)
-        with patch.object(window.operation_tab, 'review_send_all') as review:
-            for shortcut in window._shortcuts.values():
-                shortcut.activated.emit()
-        review.assert_not_called()
+        window.operation_tab._cards['A'].entry.setText('9')
+        for shortcut in window._shortcuts.values():
+            shortcut.activated.emit()
+        self.assertFalse(window._send_button.is_holding())
+        self.assertFalse(window._key_hold)
         self.zero_fuel.assert_called_once()
         self.assertEqual(self.zero_all.call_count, 2)
+
+    def _release(self, key):
+        """Deliver the release of ``key`` to the application."""
+        event = QKeyEvent(QEvent.Type.KeyRelease, key,
+                          Qt.KeyboardModifier.NoModifier)
+        self.app.sendEvent(self.window, event)
+
+    def test_the_send_key_has_to_be_held_as_the_button_is(self):
+        window = self.window
+        tab = window.operation_tab
+        button = window._send_button
+        self._readings({unit: 2.0 for unit in SELECTION})
+        for card in tab._cards.values():
+            card.entry.setText('2.0')
+        tab._cards['A'].entry.setText('3.5')
+
+        with patch.object(tab, 'send_all') as send, \
+                patch.object(HoldButton, 'HOLD_MS', 60):
+            # Down and straight up again: the bar starts and is taken back.
+            window._shortcuts['SET ALL FLOWS'].activated.emit()
+            self.assertTrue(button.is_holding())
+            self.assertTrue(window.send_preview.isVisible())
+            # Some other key coming up is not the release.
+            self._release(Qt.Key.Key_F9)
+            self.assertTrue(button.is_holding())
+            self._release(Qt.Key.Key_F5)
+            self.assertFalse(button.is_holding())
+            QTest.qWait(150)
+            send.assert_not_called()
+            # The preview stays to be read after a tap.
+            self.assertTrue(window.send_preview.isVisible())
+
+            # Held until the bar has crossed, it sends once.
+            window._shortcuts['SET ALL FLOWS'].activated.emit()
+            QTest.qWait(200)
+            send.assert_called_once_with()
+            self.assertFalse(window._key_hold)
+            self.assertFalse(window.send_preview.isVisible())
+            self._release(Qt.Key.Key_F5)
+            send.assert_called_once_with()
+
+    def test_the_keys_are_changed_in_the_settings_menu_and_remembered(self):
+        window = self.window
+        saved = self.folder / 'ui_theme.json'
+        chosen = {'SET ALL FLOWS': 'Ctrl+Return', 'ZERO FUEL': 'F7',
+                  'ZERO ALL': ''}
+
+        def choose(dialog):
+            self.assertEqual(dialog.keys(), SAFETY_KEYS)
+            # Two commands on one key, or a bare letter, are turned down.
+            dialog.edits['ZERO FUEL'].setKeySequence(QKeySequence('F5'))
+            dialog.save_button.click()
+            self.assertFalse(dialog.saved)
+            self.assertIn('cannot share', dialog.error.text())
+            dialog.edits['ZERO FUEL'].setKeySequence(QKeySequence('Z'))
+            dialog.save_button.click()
+            self.assertFalse(dialog.saved)
+            self.assertIn('function key', dialog.error.text())
+            dialog.defaults_button.click()
+            self.assertEqual(dialog.keys(), SAFETY_KEYS)
+            for name, key in chosen.items():
+                dialog.edits[name].setKeySequence(QKeySequence(key))
+            dialog.save_button.click()
+
+        with patch.object(qt_shortcuts.ShortcutsDialog, 'exec', new=choose):
+            self._entry(window, 'Keyboard shortcuts…').trigger()
+
+        self.assertEqual(window.keys(), chosen)
+        self.assertEqual(json.loads(saved.read_text())['keys'], {
+            'set_all': 'Ctrl+Return', 'zero_fuel': 'F7', 'zero_all': ''})
+        buttons = window._safety.buttons
+        for name, key in chosen.items():
+            self.assertEqual(window._shortcuts[name].key().toString(), key)
+            hint = buttons[name].findChild(QLabel, 'KeyHint')
+            self.assertEqual(hint.text(), qt_shortcuts.shown(key))
+        self.assertIn('(F7)', buttons['ZERO FUEL'].toolTip())
+        self.assertNotIn('(', buttons['ZERO ALL'].toolTip())
+
+        # Cancelling the dialog changes nothing.
+        with patch.object(qt_shortcuts.ShortcutsDialog, 'exec',
+                          new=lambda dialog: dialog.reject()):
+            window.edit_shortcuts()
+        self.assertEqual(window.keys(), chosen)
+        # A set that cannot be used is refused whole.
+        self.assertIn('cannot share', window.set_keys(
+            {'SET ALL FLOWS': 'F5', 'ZERO FUEL': 'F5', 'ZERO ALL': 'F12'}))
+        self.assertEqual(window.keys(), chosen)
+
+        # The keys are still there after a rebuild, and in a new window.
+        with patch.object(window, '_run_is_live', return_value=False):
+            window.toggle_mode()
+        hint = window._safety.buttons['ZERO FUEL'].findChild(QLabel, 'KeyHint')
+        self.assertEqual(hint.text(), 'F7')
+        self.assertEqual(json.loads(saved.read_text())['keys']['zero_fuel'],
+                         'F7')
+        other = MainWindow(self.session)
+        self.addCleanup(other.deleteLater)
+        self.assertEqual(other.keys(), chosen)
+
+    def test_keys_in_a_hand_edited_file_that_cannot_be_used_are_ignored(self):
+        defaults = qt_config.defaults()
+        self.assertEqual(qt_shortcuts.from_config(defaults), SAFETY_KEYS)
+        for keys in ({'set_all': 'F9'}, {'zero_all': 'q'},
+                     {'zero_fuel': ['F9']}, 'F5'):
+            config = qt_config.merge(defaults, {'keys': keys})
+            self.assertEqual(qt_shortcuts.from_config(config), SAFETY_KEYS)
+        config = qt_config.merge(defaults, {'keys': {'zero_all': 'alt+f4'}})
+        self.assertEqual(qt_shortcuts.from_config(config)['ZERO ALL'],
+                         'Alt+F4')
 
     def test_a_function_key_pressed_in_the_window_reaches_its_command(self):
         window = self.window
@@ -1050,55 +1181,134 @@ class ShellTests(unittest.TestCase):
         self.assertTrue(card.has_unsent())
         self.assertEqual(tab.unsent_count(), 1)
 
-    def test_set_all_flows_is_reviewed_before_anything_is_written(self):
+    def test_set_all_flows_is_sent_by_holding_and_not_by_a_click(self):
         window = self.window
         tab = window.operation_tab
+        button = window._send_button
+        preview = window.send_preview
         self._readings({unit: 2.0 for unit in SELECTION})
         for card in tab._cards.values():
             card.entry.setText('2.0')
         tab._cards['A'].entry.setText('3.5')
         tab._cards['B'].entry.setText('oops')
-        shown = []
-
-        def cancel(dialog):
-            shown.append(dialog)
-            dialog.reject()
-
-        def confirm(dialog):
-            shown.append(dialog)
-            dialog.send_button.click()
-
         window._tabs.setCurrentWidget(window.connection_tab)
+
         with patch.object(tab, 'send_all') as send:
-            with patch.object(SendReviewDialog, 'exec', new=cancel):
-                window._send_button.click()
+            # A click, and a press let go early, send nothing.
+            button.click()
+            QTest.mouseClick(button, Qt.MouseButton.LeftButton)
             send.assert_not_called()
-            self.assertIs(window._tabs.currentWidget(), tab)
+            QTest.mousePress(button, Qt.MouseButton.LeftButton)
+            self.assertTrue(button.is_holding())
+            # What would change is listed above the button while it is held.
+            self.assertTrue(preview.isVisible())
+            self.assertLessEqual(
+                preview.geometry().bottom(),
+                button.mapTo(window.centralWidget(), QPoint(0, 0)).y())
+            words = [widget.text() for widget in preview.findChildren(QLabel)]
+            self.assertIn('Setting 1 flow: keep holding', words)
+            self.assertIn('3.500', words)
+            self.assertIn('+1.500', words)
+            # Only the line that changes, under its zone; the field that
+            # is not a number is said in a line, not listed.
+            self.assertEqual(words.count('→'), 1)
+            self.assertIn('ZONE 1', words)
+            self.assertNotIn('ZONE 2', words)
+            self.assertIn('Unit A', words)
+            self.assertNotIn('Unit B', words)
+            self.assertIn('1 field is not a number and will not be sent.',
+                          words)
+            tab._cards['D'].entry.setText('1.0')
+            tab._cards['G'].entry.setText('0.5')
+            preview.present(tab.send_rows(), button, SendPreview.HOLDING)
+            words = [widget.text() for widget in preview.findChildren(QLabel)]
+            zones = [word for word in words if word.isupper() and ' ' in word
+                     or word == 'PILOT']
+            self.assertEqual(zones, ['ZONE 1', 'ZONE 2', 'PILOT'])
+            self.assertLess(words.index('ZONE 2'), words.index('Unit D'))
+            self.assertLess(words.index('Unit D'), words.index('PILOT'))
+            tab._cards['D'].entry.setText('2.0')
+            tab._cards['G'].entry.setText('2.0')
+            preview.present(tab.send_rows(), button, SendPreview.HOLDING)
+            QTest.qWait(40)
+            self.assertGreater(button.progress(), 0.0)
+            self.assertLess(button.progress(), 1.0)
+            QTest.mouseRelease(button, Qt.MouseButton.LeftButton)
+            self.assertFalse(button.is_holding())
+            self.assertEqual(button.progress(), 0.0)
+            QTest.qWait(40)
+            send.assert_not_called()
+            self.assertIn('Hold to set 1 flow', [
+                widget.text() for widget in preview.findChildren(QLabel)])
 
-            with patch.object(SendReviewDialog, 'exec', new=confirm):
-                window._send_button.click()
+            # Sliding off the button lets go of it too.
+            QTest.mousePress(button, Qt.MouseButton.LeftButton)
+            QTest.mouseMove(button, QPoint(-40, -40))
+            self.assertFalse(button.is_holding())
+            QTest.mouseRelease(button, Qt.MouseButton.LeftButton,
+                               pos=QPoint(-40, -40))
+
+            # Held until the bar has crossed, it sends, once, and the page
+            # that was showing is still the one showing.
+            self.assertTrue(self._hold())
             send.assert_called_once_with()
+            self.assertFalse(preview.isVisible())
+            self.assertIs(window._tabs.currentWidget(), window.connection_tab)
 
-        words = [widget.text() for widget in shown[0].findChildren(QLabel)]
-        self.assertIn('3.500', words)
-        self.assertIn('+1.500 SLPM', words)
-        self.assertIn('not a number', words)
-        self.assertIn('unchanged', words)
-        self.assertEqual(shown[0].send_button.text(), 'Send 6 setpoints')
-
-    def test_review_sends_nothing_when_every_field_already_matches(self):
-        tab = self.window.operation_tab
+    def test_a_field_that_changes_during_the_hold_stops_the_send(self):
+        window = self.window
+        tab = window.operation_tab
+        button = window._send_button
         self._readings({unit: 2.0 for unit in SELECTION})
         for card in tab._cards.values():
             card.entry.setText('2.0')
-        said = []
-        tab.status.connect(said.append)
+        tab._cards['A'].entry.setText('3.5')
         with patch.object(tab, 'send_all') as send, \
-                patch.object(SendReviewDialog, 'exec') as shown:
-            self.assertFalse(tab.review_send_all())
-        send.assert_not_called()
-        shown.assert_not_called()
-        self.assertIn('nothing to send', said[-1])
+                patch.object(HoldButton, 'HOLD_MS', 60):
+            self.assertTrue(button.begin_hold())
+            tab._cards['C'].entry.setText('40')
+            QTest.qWait(200)
+            send.assert_not_called()
+        words = [widget.text()
+                 for widget in window.send_preview.findChildren(QLabel)]
+        self.assertIn('Not sent: the fields changed', words)
+        self.assertIn('40.000', words)
+        self.assertIn('Nothing was sent', window._message)
+
+    def test_holding_sends_nothing_when_every_field_already_matches(self):
+        window = self.window
+        tab = window.operation_tab
+        self._readings({unit: 2.0 for unit in SELECTION})
+        for card in tab._cards.values():
+            card.entry.setText('2.0')
+        with patch.object(tab, 'send_all') as send:
+            self.assertFalse(self._hold())
+            send.assert_not_called()
+        words = [widget.text()
+                 for widget in window.send_preview.findChildren(QLabel)]
+        self.assertIn('Nothing to send', words)
+        self.assertEqual(window._send_button.progress(), 0.0)
+
+    def test_the_preview_shows_while_the_send_button_is_pointed_at(self):
+        window = self.window
+        tab = window.operation_tab
+        preview = window.send_preview
+        self.assertIsInstance(preview, SendPreview)
+        self.assertFalse(preview.isVisible())
+        self.assertTrue(preview.testAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents))
+        self._readings({unit: 2.0 for unit in SELECTION})
+        tab._cards['D'].entry.setText('6.25')
+        window._send_button.hovered.emit(True)
+        self.assertTrue(preview.isVisible())
+        self.assertIn('6.250', [widget.text()
+                                for widget in preview.findChildren(QLabel)])
+        window._send_button.hovered.emit(False)
+        self.assertFalse(preview.isVisible())
+        # Not armed, there is nothing to hold and nothing to show.
+        self.session._set_estop_armed(False)
+        window._send_button.hovered.emit(True)
+        self.assertFalse(preview.isVisible())
 
     def test_send_all_itself_still_writes_every_field_at_once(self):
         tab = self.window.operation_tab
@@ -1332,7 +1542,7 @@ class ShellTests(unittest.TestCase):
             self.assertLess(menu.windowOpacity(), 0.2)
             QTest.qWait(motion.SWAP_MS + 100)
             self.assertEqual(menu.windowOpacity(), 1.0)
-            dialog = SendReviewDialog([], window)
+            dialog = qt_shortcuts.ShortcutsDialog(window.keys(), window)
             dialog.show()
             self.assertLess(dialog.windowOpacity(), 0.2)
             QTest.qWait(motion.SWAP_MS + 100)

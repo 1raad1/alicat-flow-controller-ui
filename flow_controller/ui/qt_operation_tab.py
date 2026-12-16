@@ -22,8 +22,10 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog,
+from PySide6.QtCore import (QEvent, QPoint, QRectF, Qt, QTimer,
+                            QVariantAnimation, Signal)
+from PySide6.QtGui import QColor, QPainter, QPainterPath
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog,
                                QFrame, QGridLayout, QHBoxLayout, QLabel,
                                QLineEdit,
                                QInputDialog, QMenu, QMessageBox, QPlainTextEdit,
@@ -45,7 +47,7 @@ from ..core.optimiser_controller import OptimiserController
 from .qt_motion_panels import MotionSplitter
 from .qt_sequence_panel import SequencePanel
 from .qt_widgets import (Card, MetricTile, StageHeader, UnitCard,
-                         divider, field_grid, label, mono, row,
+                         divider, field_grid, label, mono, paint_glass, row,
                          set_text_color, set_variant)
 
 #: Roles the auto-calculation produces a target for, in tile order.
@@ -128,6 +130,142 @@ def _number(entry, fallback=0.0):
 
 
 # ---------------------------------------------------------------------- #
+#  Hold to send                                                           #
+# ---------------------------------------------------------------------- #
+class HoldButton(motion.FadeButton):
+    """A button that acts only after it has been held down for ``HOLD_MS``.
+
+    A bar crosses the button from the left while it is held, and ``held`` is
+    emitted when the bar reaches the other side.  Letting go, sliding off the
+    button, or the button being disabled before then takes the bar back and
+    nothing happens.  A plain click does nothing at all.
+
+    ``ready`` is asked as a hold is about to start and can refuse it: there
+    may be nothing to do.  ``begin_hold`` and ``cancel_hold`` are the press
+    and the release, for a key that stands in for the pointer.
+
+    The time is a guard, not decoration, so it is kept when the Windows
+    "Animation effects" setting is off.
+    """
+
+    HOLD_MS = 1000
+
+    hold_started = Signal()
+    hold_cancelled = Signal()
+    #: Held all the way across: do it.
+    held = Signal()
+    #: The pointer has come onto the button, or left it.
+    hovered = Signal(bool)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.ready = lambda: True
+        self._holding = False
+        self._progress = 0.0
+        self._sweep = QVariantAnimation(self)
+        self._sweep.setStartValue(0.0)
+        self._sweep.setEndValue(1.0)
+        self._sweep.valueChanged.connect(self._swept)
+        self._sweep.finished.connect(self._crossed)
+
+    def is_holding(self):
+        return self._holding
+
+    def progress(self):
+        """How far across the bar is, 0 to 1."""
+        return self._progress
+
+    def begin_hold(self):
+        """Start a hold.  Returns whether one started."""
+        if self._holding or not self.isEnabled() or not self.ready():
+            return False
+        self._holding = True
+        self._progress = 0.0
+        self._sweep.setDuration(max(1, int(self.HOLD_MS)))
+        self._sweep.start()
+        self.hold_started.emit()
+        return True
+
+    def cancel_hold(self):
+        """Let go before the bar has crossed.  Nothing is done."""
+        if not self._holding:
+            return
+        self._holding = False
+        self._sweep.stop()
+        self._progress = 0.0
+        self.update()
+        self.hold_cancelled.emit()
+
+    def _swept(self, value):
+        if self._holding:
+            self._progress = float(value)
+            self.update()
+
+    def _crossed(self):
+        if not self._holding:
+            return
+        self._holding = False
+        self._progress = 0.0
+        self.update()
+        self.held.emit()
+
+    # -- the pointer ------------------------------------------------------ #
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.begin_hold()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._holding and not self.rect().contains(
+                event.position().toPoint()):
+            self.cancel_hold()
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self.cancel_hold()
+        super().mouseReleaseEvent(event)
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self.hovered.emit(True)
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self.hovered.emit(False)
+
+    def hideEvent(self, event):
+        self.cancel_hold()
+        super().hideEvent(event)
+
+    def changeEvent(self, event):
+        if (event.type() == QEvent.Type.EnabledChange
+                and not self.isEnabled()):
+            self.cancel_hold()
+        super().changeEvent(event)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._progress <= 0.0 or self._taking:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        shape = QPainterPath()
+        shape.addRoundedRect(QRectF(self.rect()), theme.RADIUS_CONTROL,
+                             theme.RADIUS_CONTROL)
+        painter.setClipPath(shape)
+        # On the filled button the bar is the dark of its text; on the
+        # outlined one, the accent of its outline.
+        filled = self.property('variant') == 'accent'
+        colour = QColor(theme.ON_ACCENT if filled else theme.ACCENT_LINE)
+        width = self.width() * self._progress
+        colour.setAlpha(64 if filled else 84)
+        painter.fillRect(QRectF(0, 0, width, self.height()), colour)
+        colour.setAlpha(190)
+        painter.fillRect(QRectF(max(0.0, width - 2.0), 0, 2.0, self.height()),
+                         colour)
+
+
+# ---------------------------------------------------------------------- #
 #  Safety bar                                                             #
 # ---------------------------------------------------------------------- #
 class SafetyBar(QWidget):
@@ -138,9 +276,9 @@ class SafetyBar(QWidget):
     control that is only reachable from the tab you happen to be on is not an
     emergency control.
 
-    ``vertical`` stacks the buttons for the sidebar.  The window then lifts
-    the send button out into its top row and leaves the two stops here, so
-    all three keep the one handler and the one arming rule wherever they sit.
+    ``vertical`` stacks the buttons for the sidebar.  All three share the one
+    arming rule.  The two stops act on a click.  The send is a ``HoldButton``:
+    ``send_all`` is called once it has been held all the way across.
     """
 
     def __init__(self, session, send_all, parent=None, *, vertical=False):
@@ -157,21 +295,25 @@ class SafetyBar(QWidget):
         self.buttons = {}
         for text, handler, variant, tip in (
                 ('SET ALL FLOWS', send_all, 'accent',
-                 "Send every controller card's SP together."),
+                 "Hold to send every controller card's SP together."),
                 ('ZERO FUEL', session.zero_fuel, None,
                  'Zero every assigned non-air controller.'),
                 ('ZERO ALL', session.zero_all, None,
                  'Zero every assigned controller.')):
-            # ``FadeButton`` so the window can fade the send button between
-            # its two looks.  The stops never change look and never fade.
-            button = motion.FadeButton(text)
             if variant:
+                # Held, not clicked, and a ``FadeButton`` underneath so the
+                # window can fade it between its two looks.
+                button = HoldButton(text)
                 button.setProperty('variant', variant)
+                button.held.connect(handler)
             else:
+                # The stops never change look, never fade and never wait.
+                button = motion.FadeButton(text)
                 button.setObjectName('SafetyButton')
-            # Wrapped rather than connected straight through: ``clicked``
-            # carries a checked flag and these commands take no argument.
-            button.clicked.connect(lambda _checked=False, call=handler: call())
+                # Wrapped rather than connected straight through: ``clicked``
+                # carries a checked flag and these commands take no argument.
+                button.clicked.connect(
+                    lambda _checked=False, call=handler: call())
             button.setToolTip(tip)
             layout.addWidget(button)
             self.buttons[text] = button
@@ -187,102 +329,185 @@ class SafetyBar(QWidget):
 
 
 # ---------------------------------------------------------------------- #
-#  Review before sending                                                  #
+#  What a send would change                                               #
 # ---------------------------------------------------------------------- #
-class SendReviewDialog(QDialog):
-    """What Set all flows is about to write, one line per controller.
+def row_changes(row):
+    """Whether sending ``row`` would give its controller a new set point.
+
+    ``row`` is ``(gas, caption, colour, held, typed, zone)``, as
+    ``OperationTab.send_rows`` returns them.  A field that is not a number is
+    not sent, so it changes nothing.
+    """
+    held, typed = row[3], row[4]
+    return typed is not None and (held is None or abs(typed - held) > 5e-4)
+
+
+def typed_values(rows):
+    """What the fields held when ``rows`` was read, to compare two readings."""
+    return tuple(row[4] for row in rows)
+
+
+class SendPreview(QFrame):
+    """What Set all flows is about to change, shown above its button.
 
     Typed is not sent, and the batch button sends every field at once -- so
     after a ZERO ALL, for instance, it would put every line back to whatever
-    its field still says.  This puts the two columns side by side first: what
-    each controller holds now, and what its field would make it.
+    its field still says.  This lists the lines that would change before the
+    hold completes, under the zone each is in: what each controller holds
+    now, and what its field would make it.  A line that would not change is
+    not listed.
 
-    ``rows`` is a list of ``(gas, caption, colour, held, typed)``.  ``held`` is
-    ``None`` for a controller that has not reported a setpoint, and ``typed``
-    is ``None`` for a field that is not a number, which is not sent.
+    A child of the window's root, raised, and let through by the pointer, so
+    it never takes the press it is describing.  ``present`` fills and places
+    it; it leaves when told to, or by itself after ``leave_after``.
     """
 
-    def __init__(self, rows, parent=None):
+    IDLE, HOLDING, STALE = 'idle', 'holding', 'stale'
+
+    WIDTH = 360
+
+    def __init__(self, parent):
         super().__init__(parent)
-        motion.fade_in(self)
-        self.setWindowTitle('Set all flows')
-        self.setModal(True)
-        #: Whether Send was pressed.  Read instead of ``exec``'s return value,
-        #: which is a plain number that does not compare equal to the enum.
-        self.confirmed = False
-        sendable = [row for row in rows if row[4] is not None]
-        count = len(sendable)
-
+        self.setObjectName('SendPreview')
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setFixedWidth(theme.scale(self.WIDTH))
+        self._rows = []
+        self._anchor = None
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(theme.PAD_XL, theme.PAD_LG,
-                                 theme.PAD_XL, theme.PAD_LG)
-        outer.setSpacing(theme.PAD_MD)
-        outer.addWidget(label(
-            f"Send {count} setpoint{'' if count == 1 else 's'}?",
-            color=theme.TEXT_BRIGHT, size=13, bold=True))
-        note = label('Nothing has been sent yet. Each controller still holds '
-                     'the value on the left.', color=theme.TEXT_MUTED, size=9)
-        note.setWordWrap(True)
-        outer.addWidget(note)
+        outer.setContentsMargins(theme.PAD_MD, theme.PAD_SM + 2,
+                                 theme.PAD_MD, theme.PAD_SM + 2)
+        outer.setSpacing(theme.PAD_XS)
+        self.title = label('', color=theme.TEXT_BRIGHT, size=10, bold=True)
+        outer.addWidget(self.title)
+        self.note = label('', color=theme.TEXT_MUTED, size=8)
+        self.note.setWordWrap(True)
+        outer.addWidget(self.note)
+        self._body = None
+        self._leave = QTimer(self)
+        self._leave.setSingleShot(True)
+        self._leave.timeout.connect(self.hide)
+        self.hide()
 
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(theme.PAD_LG)
-        grid.setVerticalSpacing(theme.PAD_SM)
+    def rows(self):
+        """The rows last presented."""
+        return list(self._rows)
+
+    def present(self, rows, anchor, state=IDLE):
+        """Show ``rows`` above ``anchor``, worded for ``state``."""
+        self._leave.stop()
+        self._rows = list(rows)
+        self._anchor = anchor
+        changing = [row for row in rows if row_changes(row)]
+        invalid = sum(1 for row in rows if row[4] is None)
+        count = len(changing)
+        flows = f"{count} flow{'' if count == 1 else 's'}"
+        if state == self.STALE:
+            title = 'Not sent: the fields changed'
+            note = 'A field changed while the button was held. Hold again.'
+        elif not rows:
+            title, note = 'Nothing to send', 'No controllers are assigned.'
+        elif not changing:
+            title = 'Nothing to send'
+            note = ('Every set-point field already matches what its '
+                    'controller holds.' if not invalid else '')
+        elif state == self.HOLDING:
+            title, note = f'Setting {flows}: keep holding', ''
+        else:
+            title, note = f'Hold to set {flows}', ''
+        if invalid:
+            # Not a row -- it changes nothing -- but not left unsaid either.
+            note = (note + ' ' if note else '') + (
+                f"{invalid} field{' is' if invalid == 1 else 's are'} not a "
+                'number and will not be sent.')
+        self.title.setText(title)
+        self.note.setText(note)
+        self.note.setVisible(bool(note))
+        self._fill(changing)
+        self._place()
+        self.show()
+        self.raise_()
+
+    def leave_after(self, ms):
+        """Stay ``ms`` longer, long enough to be read, then go."""
+        if self.isVisible():
+            self._leave.start(int(ms))
+
+    def _fill(self, rows):
+        if self._body is not None:
+            self.layout().removeWidget(self._body)
+            self._body.setParent(None)
+            self._body.deleteLater()
+            self._body = None
+        if not rows:
+            return
+        body = QWidget()
+        grid = QGridLayout(body)
+        grid.setContentsMargins(0, theme.PAD_XS, 0, 0)
+        grid.setHorizontalSpacing(theme.PAD_SM)
+        grid.setVerticalSpacing(2)
         right = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-        for line, (gas, caption, color, held, typed) in enumerate(rows):
-            name = QHBoxLayout()
-            name.setSpacing(theme.PAD_SM)
-            name.addWidget(label(gas, color=color, size=10, bold=True))
-            name.addWidget(label(caption, color=theme.TEXT_DIM, size=8,
-                                 monospace=True))
-            name.addStretch(1)
-            grid.addLayout(name, line, 0)
-            grid.addWidget(label('—' if held is None else f'{held:.3f}',
-                                 color=theme.TEXT_MUTED, size=10,
-                                 monospace=True), line, 1, right)
-            grid.addWidget(label('→', color=theme.TEXT_DIM, size=10), line, 2)
-            if typed is None:
-                grid.addWidget(label('not a number', color=theme.DANGER_HOVER,
-                                     size=10), line, 3, right)
-                grid.addWidget(label('not sent', color=theme.DANGER_HOVER,
-                                     size=8), line, 4)
-                continue
-            changed = held is None or abs(typed - held) > 5e-4
-            grid.addWidget(label(
-                f'{typed:.3f}', size=10, bold=changed, monospace=True,
-                color=theme.TEXT_BRIGHT if changed else theme.TEXT_MUTED),
-                line, 3, right)
-            if held is None:
-                delta, tone = 'SLPM', theme.TEXT_DIM
-            elif changed:
-                delta, tone = f'{typed - held:+.3f} SLPM', theme.WARN
-            else:
-                delta, tone = 'unchanged', theme.TEXT_DIM
-            grid.addWidget(label(delta, color=tone, size=8, monospace=True),
-                           line, 4)
+        # Zones in the order the page has them, each under its own heading.
+        zones = list(dict.fromkeys(row[5] for row in rows))
+        line = 0
+        for zone in zones:
+            if zone:
+                heading = label(zone.upper(), object_name='SideGroup')
+                grid.addWidget(heading, line, 0, 1, 5)
+                line += 1
+            for gas, caption, color, held, typed, _zone in (
+                    row for row in rows if row[5] == zone):
+                name = QHBoxLayout()
+                name.setSpacing(theme.PAD_XS + 1)
+                name.addWidget(label(gas, color=color, size=9, bold=True))
+                name.addWidget(label(caption, color=theme.TEXT_DIM, size=8,
+                                     monospace=True))
+                name.addStretch(1)
+                grid.addLayout(name, line, 0)
+                grid.addWidget(label('—' if held is None else f'{held:.3f}',
+                                     color=theme.TEXT_MUTED, size=9,
+                                     monospace=True), line, 1, right)
+                grid.addWidget(label('→', color=theme.TEXT_DIM, size=9),
+                               line, 2)
+                grid.addWidget(label(f'{typed:.3f}', color=theme.TEXT_BRIGHT,
+                                     size=9, bold=True, monospace=True),
+                               line, 3, right)
+                grid.addWidget(label(
+                    'SLPM' if held is None else f'{typed - held:+.3f}',
+                    color=theme.TEXT_DIM if held is None else theme.WARN,
+                    size=8, monospace=True), line, 4, right)
+                line += 1
         grid.setColumnStretch(0, 1)
-        outer.addLayout(grid)
+        self.layout().addWidget(body)
+        # Said outright: a child added to a widget already on screen is
+        # otherwise shown a turn of the event loop later, and until then the
+        # layout gives it no room.
+        body.show()
+        self._body = body
 
-        buttons = QHBoxLayout()
-        buttons.setSpacing(theme.PAD_SM)
-        cancel = QPushButton('Cancel')
-        cancel.clicked.connect(self.reject)
-        buttons.addWidget(cancel)
-        buttons.addStretch(1)
-        self.send_button = QPushButton(
-            f"Send {count} setpoint{'' if count == 1 else 's'}")
-        self.send_button.setProperty('variant', 'accent')
-        self.send_button.setDefault(True)
-        self.send_button.setEnabled(bool(sendable))
-        self.send_button.clicked.connect(self._confirm)
-        buttons.addWidget(self.send_button)
-        outer.addSpacing(theme.PAD_XS)
-        outer.addLayout(buttons)
-        self.setMinimumWidth(theme.scale(520))
+    def _place(self):
+        parent, anchor = self.parentWidget(), self._anchor
+        self.layout().activate()
+        self.setFixedHeight(max(
+            self.layout().totalHeightForWidth(self.width()),
+            self.layout().totalMinimumSize().height()))
+        if parent is None or anchor is None or not parent.isAncestorOf(anchor):
+            return
+        corner = anchor.mapTo(parent, QPoint(0, 0))
+        self.move(max(0, min(corner.x(), parent.width() - self.width())),
+                  max(0, corner.y() - self.height() - theme.PAD_SM))
 
-    def _confirm(self):
-        self.confirmed = True
-        self.accept()
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        # Solid under the sheet, as a menu is: it lies over the sidebar and
+        # the page, and neither must read through its figures.
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(theme.BG_CARD_ALT))
+        painter.drawRoundedRect(rect, theme.RADIUS_CARD, theme.RADIUS_CARD)
+        paint_glass(self, tint=theme.veil(8), rim=theme.veil(34),
+                    rim_high=theme.veil(58), painter=painter)
+        painter.end()
 
 
 # ---------------------------------------------------------------------- #
@@ -792,38 +1017,27 @@ class OperationTab(QWidget):
     def _announce_unsent(self):
         self.unsent_changed.emit(self.unsent_count())
 
-    def review_send_all(self):
-        """Show what Set all flows would write, and send it if confirmed.
+    def send_rows(self):
+        """What Set all flows would write, one row per controller.
 
-        Returns whether anything was sent.  ``send_all`` stays the plain,
-        immediate batch write; this is the reviewed way in to it, and it is
-        what the window's button calls.
+        Each row is ``(gas, caption, colour, held, typed, zone)``.  ``held``
+        is ``None`` for a controller that has not reported a set point, and
+        ``typed`` is ``None`` for a field that is not a number, which is not
+        sent.  ``zone`` is the zone the controller is assigned to, ``''`` for
+        none.  ``send_all`` stays the plain, immediate batch write; the
+        window shows these rows while its button is held, before it calls it.
         """
-        if not self._cards:
-            self.status.emit('No controllers are assigned, so there is '
-                             'nothing to send.')
-            return False
         # The cards are only repainted while this page is showing, so what
         # each controller holds is read again here rather than trusted.
         self._refresh_readings(force=True)
         rows = []
-        differs = False
-        for card in self._cards.values():
-            gas, caption = card.title()
-            held, typed = card.held_setpoint(), card.typed_setpoint()
-            if typed is None or held is None or abs(typed - held) > 5e-4:
-                differs = True
-            rows.append((gas, caption, card._accent.name(), held, typed))
-        if not differs:
-            self.status.emit('Every setpoint field already matches what its '
-                             'controller holds — nothing to send.')
-            return False
-        dialog = SendReviewDialog(rows, self)
-        dialog.exec()
-        if not dialog.confirmed:
-            return False
-        self.send_all()
-        return True
+        for unit, card in self._cards.items():
+            gas, _caption = card.title()
+            _gas, zone = self.session.selection.get(unit, ('', ''))
+            rows.append((gas, f'Unit {unit}', card._accent.name(),
+                         card.held_setpoint(), card.typed_setpoint(),
+                         str(zone or '')))
+        return rows
 
     # -- sequence --------------------------------------------------------- #
     def _refresh_saved(self, *_args):

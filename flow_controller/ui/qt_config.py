@@ -38,6 +38,9 @@ DEFAULTS = {
     # slider's first name, so a saved choice survives.  ``None`` is the look
     # the ``glass`` section describes.
     'blur': None,
+    # The key of each batch command, as Qt writes a key ('F5', 'Ctrl+F9').
+    # '' leaves a command with no key.  Set in the window, under the gear.
+    'keys': {'set_all': 'F5', 'zero_fuel': 'F9', 'zero_all': 'F12'},
     'font': {
         # Split family from fallback so the settings dialog can drive the
         # family with an installed-font dropdown while the fallback chain --
@@ -328,6 +331,20 @@ def save_appearance(mode=None, opaque=None, blur=None, config_path=None):
         raw['opaque'] = bool(opaque)
     if blur is not None:
         raw['blur'] = max(0, min(100, int(blur)))
+    return save(raw, target)
+
+
+def save_keys(keys, config_path=None):
+    """Record the batch commands' keys, leaving the rest of the file.
+
+    ``keys`` maps the names in ``DEFAULTS['keys']`` to key text.  Returns an
+    error string, or None.
+    """
+    target = Path(config_path) if config_path else path()
+    loaded = load_json_pref(target, path)
+    raw = loaded if isinstance(loaded, dict) else {}
+    raw['keys'] = {name: str(keys.get(name, default) or '')
+                   for name, default in DEFAULTS['keys'].items()}
     return save(raw, target)
 
 
