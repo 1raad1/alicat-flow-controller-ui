@@ -33,6 +33,7 @@ def _compute_pressure_metrics(samples, rate, analysis, scale, offset):
     return pressure_metrics(samples, rate, analysis, scale, offset)
 
 MAX_FOLDER_FILES = 5000
+_UNSET_START = datetime(1904, 1, 1, tzinfo=timezone.utc)
 
 
 def _tdms_class():
@@ -161,6 +162,11 @@ def _waveform_metadata(channel):
             # TDMS timestamps have a UTC epoch; naive library timestamps are UTC.
             stamp = stamp.replace(tzinfo=timezone.utc).isoformat() if stamp.tzinfo is None else stamp.isoformat()
         start = _timestamp(stamp, "TDMS wf_start_time")
+    if start == _UNSET_START:
+        # LabVIEW writes the zero of its 1904 epoch when the waveform carries no
+        # time: the file has no start timestamp, and an offset from none means nothing.
+        start = None
+    if start is not None:
         offset = _metadata_number(properties.get("wf_start_offset", 0), "TDMS wf_start_offset")
         try:
             start += timedelta(seconds=offset)

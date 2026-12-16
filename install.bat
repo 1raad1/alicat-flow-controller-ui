@@ -27,6 +27,9 @@ if not exist "%VENV%\Scripts\python.exe" goto :redirected
 "%VENV%\Scripts\python.exe" -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) and sys.maxsize > 2**32 else 1)" || goto :error
 "%VENV%\Scripts\python.exe" -m pip install --upgrade pip || goto :error
 "%VENV%\Scripts\python.exe" -m pip install -r requirements.txt || goto :error
+rem Reading LabVIEW TDMS pressure recordings.  A campaign without pressure runs
+rem without it, so a failure here is reported and the installation carries on.
+"%VENV%\Scripts\python.exe" -m pip install -r requirements-pressure.txt || echo WARNING: npTDMS did not install. TDMS pressure recordings cannot be read until it does.
 echo.
 echo Preparing bundled USB camera support...
 "%VENV%\Scripts\python.exe" scripts\setup_camera_runtime.py || goto :cameraerror
