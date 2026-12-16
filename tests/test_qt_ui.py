@@ -25,7 +25,7 @@ from flow_controller.core.sequence import Sequence
 from flow_controller.domain.models import ControllerInfo, DiscoveryResult
 from flow_controller.ui import qt_config
 from flow_controller.ui.qt_main_window import MainWindow
-from flow_controller.ui.qt_connection_tab import ConnectionTab
+from flow_controller.ui.qt_connection_tab import ConnectionTab, GasTableDialog
 from flow_controller.ui.qt_operation_tab import (
     OperationTab, SafetyBar, _area_from_diameter, _sequence_stem,
 )
@@ -151,6 +151,36 @@ class QtUiTests(unittest.TestCase):
         self.assertTrue(tab.connect_btn.isEnabled())
         session.connection_progress.emit('Waiting for COM_TEST…')
         self.assertEqual(tab.connect_btn.text(), 'Connect Selected')
+
+    def test_a_gas_table_re_read_in_the_dialog_is_the_one_connect_uses(self):
+        session = FlowSession(worker=SimpleNamespace(shutdown=lambda: None))
+        self.addCleanup(session.shutdown)
+        with patch('flow_controller.core.session.serial.tools.list_ports.comports',
+                   return_value=[SimpleNamespace(device='COM_TEST')]):
+            tab = ConnectionTab(session)
+        self.addCleanup(tab.close)
+        # The scan found the unit on Air and read no gas table from it.
+        scanned = ControllerInfo('A', {'gas': 'Air', 'mass_flow': 0.0}, {})
+        result = DiscoveryResult([scanned], port='COM_TEST', baudrate=19200)
+        session.last_scan = result
+        session.scan_finished.emit(result)
+        self.assertEqual(
+            session._cached_gas_indexes({'A': 'H2'}), {})
+
+        def reread_and_pick(dialog):
+            # What "Re-read device" brings back.
+            future = Future()
+            future.set_result({0: 'Air', 6: 'H2'})
+            dialog._on_table(future)
+            dialog._manual.setText('H2')
+            dialog._accept()
+            return dialog.result()
+
+        with patch.object(GasTableDialog, 'exec', new=reread_and_pick):
+            tab._open_gas_dialog('A')
+
+        self.assertEqual(tab._rows['A'].gas(), 'H2')
+        self.assertEqual(session._cached_gas_indexes({'A': 'H2'}), {'A': 6})
 
     def test_connecting_starts_the_readings_and_disconnecting_stops_them(self):
         session = FlowSession(worker=SimpleNamespace(shutdown=lambda: None))

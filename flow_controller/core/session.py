@@ -879,10 +879,8 @@ class FlowSession(QObject):
             if controller is None:
                 continue
             wanted = str(gas_name).strip().casefold()
-            index = next(
-                (index for index, name in controller.supported_gases.items()
-                 if str(name).strip().casefold() == wanted),
-                None)
+            index = FlowSession._gas_index_in(
+                controller.supported_gases, gas_name)
             if index is not None:
                 indexes[unit] = index
             elif controller.active_gas.casefold() == wanted:
@@ -892,11 +890,57 @@ class FlowSession(QObject):
                 indexes[unit] = None
         return indexes
 
+    @staticmethod
+    def _gas_index_in(table, gas_name):
+        """The register index of ``gas_name`` in one meter's own gas table."""
+        wanted = str(gas_name).strip().casefold()
+        return next((index for index, name in (table or {}).items()
+                     if str(name).strip().casefold() == wanted), None)
+
+    def remember_gas_table(self, unit, table):
+        """Keep a gas table read after the scan with the scan's controller.
+
+        Connecting resolves a gas name against the table held there, so a
+        table re-read from the device has to land in the same place.
+        """
+        if not table:
+            return
+        for controller in getattr(self.last_scan, 'controllers', ()):
+            if controller.unit == unit:
+                controller.supported_gases = dict(table)
+
+    def _reread_gas_indexes(self, port, baudrate, units, gas_map, gas_indexes):
+        """Ask each meter the scan left without an index for its table again.
+
+        The scan's gas-table phase can come back empty or short for a unit,
+        and then a gas chosen for it could never be programmed.  The index
+        still comes from that meter's own table, never from a general list.
+        """
+        protocol = getattr(self, '_protocol', None)
+        if protocol is None:
+            return gas_indexes
+        gas_indexes = dict(gas_indexes)
+        for unit in units:
+            gas_name = gas_map.get(unit)
+            if not gas_name or unit in gas_indexes:
+                continue
+            table = protocol.query_gases(port, unit, baudrate)
+            index = FlowSession._gas_index_in(table, gas_name)
+            if index is None:
+                continue
+            gas_indexes[unit] = index
+            self._post(self.remember_gas_table, unit, table)
+            self._log_conn(
+                f"  Unit {unit}: gas table read again; "
+                f"'{gas_name}' is index {index}.")
+        return gas_indexes
+
     async def _configure_async(
             self, port, baudrate, units, gas_map, gas_indexes=None):
         """Program and confirm every unit through one shared serial handle."""
         units = tuple(units)
-        gas_indexes = gas_indexes or {}
+        gas_indexes = FlowSession._reread_gas_indexes(
+            self, port, baudrate, units, gas_map, gas_indexes or {})
         configuration_errors = {
             unit: f'ValueError: No gas-table index is known for "{gas_map[unit]}" on Unit {unit}'
             for unit in units if gas_map.get(unit) and unit not in gas_indexes

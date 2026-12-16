@@ -170,6 +170,50 @@ class ConnectionTests(unittest.TestCase):
         self.assertFalse(any(event.startswith("gas:")
                              for event in SharedFakeMeter.events))
 
+    def test_a_gas_the_scan_has_no_index_for_is_looked_up_on_the_meter_again(self):
+        # The scan's gas-table phase came back empty for C, which is on Air.
+        scanned = ControllerInfo("C", {"gas": "Air"}, {})
+        protocol = Mock()
+        protocol.query_gases.return_value = {0: "Air", 3: "h2"}
+        session = SimpleNamespace(
+            _log_conn=Mock(), connection_progress=Mock(), _protocol=protocol,
+            last_scan=DiscoveryResult([scanned]))
+        session._post = lambda function, *args: function(*args)
+        session.remember_gas_table = (
+            lambda unit, table: FlowSession.remember_gas_table(
+                session, unit, table))
+        gas_map = {"C": "H2"}
+        indexes = FlowSession._cached_gas_indexes(session, gas_map)
+        self.assertEqual(indexes, {})
+
+        with patch("flow_controller.core.session.FlowMeter", SharedFakeMeter):
+            confirmed, errors = asyncio.run(FlowSession._configure_async(
+                session, "COM_TEST", 57600, ("C",), gas_map, indexes))
+
+        self.assertEqual(errors, {})
+        self.assertEqual(set(confirmed), {"C"})
+        protocol.query_gases.assert_called_once_with("COM_TEST", "C", 57600)
+        # The index is the meter's own, and the gas really was programmed.
+        self.assertIn("gas:C:3", SharedFakeMeter.events)
+        self.assertEqual(scanned.supported_gases, {0: "Air", 3: "h2"})
+
+    def test_a_gas_that_is_not_in_the_meters_table_still_fails(self):
+        protocol = Mock()
+        protocol.query_gases.return_value = {0: "Air"}
+        session = SimpleNamespace(
+            _log_conn=Mock(), connection_progress=Mock(), _protocol=protocol,
+            last_scan=DiscoveryResult([ControllerInfo("C", {"gas": "Air"}, {})]))
+        gas_map = {"C": "H2"}
+
+        with patch("flow_controller.core.session.FlowMeter", SharedFakeMeter):
+            confirmed, errors = asyncio.run(FlowSession._configure_async(
+                session, "COM_TEST", 57600, ("C",), gas_map, {}))
+
+        self.assertEqual(confirmed, {})
+        self.assertIn("No gas-table index is known", errors["C"])
+        self.assertFalse(any(event.startswith("gas:")
+                             for event in SharedFakeMeter.events))
+
     def test_access_denied_open_recovers_after_five_seconds_with_per_unit_indexes(self):
         session = self.session_with_scan()
         clock = FakeClock()
