@@ -535,18 +535,18 @@ class PressureControllerIntegrationTests(unittest.TestCase):
         self.assertIsNone(self.controller.experiment.pending["window"])
         self.assertNotEqual(self.controller.experiment.pending["capture_id"], request["capture_id"])
 
-    def test_plain_tail_changed_flow_cancels_without_saving_window(self):
+    def test_plain_tail_changed_flow_is_recorded_and_the_window_carries_on(self):
         request = self.begin_plain_live()
         self.live_sample(1)
         self.live_sample(2)
         self.session._on_udp_command("stop")
         self.targets["h2_rich"] += 10
         self.publish(3)
-        self.assertIsNone(self.controller.capture)
-        self.assertFalse(self.session.labview_stop_deferred)
-        self.assertFalse(self.session.logging_active)
-        self.assertIsNone(self.controller.experiment.pending["window"])
-        self.assertNotEqual(self.controller.experiment.pending["capture_id"], request["capture_id"])
+        self.assertEqual(self.controller.capture.deviations["h2_rich"]["passes"], 1)
+        self.assertAlmostEqual(self.controller.capture.deviations["h2_rich"]["worst_slpm"], 10)
+        self.assertTrue(self.session.labview_stop_deferred)
+        self.assertTrue(self.session.logging_active)
+        self.assertEqual(self.controller.experiment.pending["capture_id"], request["capture_id"])
 
     def find_quickly(self):
         from flow_controller.domain.tdms_capture import find_tdms_capture
