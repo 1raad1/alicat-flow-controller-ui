@@ -211,7 +211,18 @@ class QtUiTests(unittest.TestCase):
 
         self.assertEqual(
             list(bar.buttons), ['SET ALL FLOWS', 'ZERO FUEL', 'ZERO ALL'])
-        bar.buttons['SET ALL FLOWS'].click()
+        # The send has to be held; a click on it does nothing.
+        send = bar.buttons['SET ALL FLOWS']
+        send.click()
+        self.assertEqual(sent, [])
+        with patch.object(type(send), 'HOLD_MS', 20):
+            self.assertTrue(send.begin_hold())
+            for _ in range(80):
+                if not send.is_holding():
+                    break
+                QTest.qWait(25)
+        self.assertEqual(sent, [True])
+        self.assertFalse(send.is_holding())
         bar.buttons['ZERO FUEL'].click()
         bar.buttons['ZERO ALL'].click()
         self.assertEqual(sent, [True])
