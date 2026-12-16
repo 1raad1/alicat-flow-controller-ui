@@ -22,8 +22,8 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from PySide6.QtCore import (QEvent, QPoint, QRectF, Qt, QTimer,
-                            QVariantAnimation, Signal)
+from PySide6.QtCore import (QCoreApplication, QEvent, QPoint, QRectF, Qt,
+                            QTimer, QVariantAnimation, Signal)
 from PySide6.QtGui import QColor, QPainter, QPainterPath
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog,
                                QFrame, QGridLayout, QHBoxLayout, QLabel,
@@ -432,15 +432,25 @@ class SendPreview(QFrame):
         if self.isVisible():
             self._leave.start(int(ms))
 
+    def hideEvent(self, event):
+        self._leave.stop()
+        super().hideEvent(event)
+
     def _fill(self, rows):
         if self._body is not None:
-            self.layout().removeWidget(self._body)
-            self._body.setParent(None)
-            self._body.deleteLater()
-            self._body = None
+            old, self._body = self._body, None
+            self.layout().removeWidget(old)
+            # Hide and clear pending events before detaching: a child shown
+            # on an already-visible preview can still hold a queued Show
+            # event, which after setParent(None) would raise it as a top-level
+            # window and steal activation from the main window.
+            old.hide()
+            QCoreApplication.removePostedEvents(old)
+            old.setParent(None)
+            old.deleteLater()
         if not rows:
             return
-        body = QWidget()
+        body = QWidget(self)
         grid = QGridLayout(body)
         grid.setContentsMargins(0, theme.PAD_XS, 0, 0)
         grid.setHorizontalSpacing(theme.PAD_SM)

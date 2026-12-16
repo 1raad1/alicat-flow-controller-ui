@@ -205,6 +205,8 @@ class MainWindow(QMainWindow):
         self._keys = qt_shortcuts.from_config(qt_config.load()[0])
         #: What the fields held when the hold in progress began.
         self._send_snapshot = None
+        #: The rows read when a hold was accepted, for the preview that follows.
+        self._send_pending_rows = None
         #: Whether the hold in progress was started by the key.
         self._key_hold = False
         # The campaign and fitting worker outlive widgets replaced by a theme
@@ -643,14 +645,21 @@ class MainWindow(QMainWindow):
         rows = self._send_rows()
         ready = any(row_changes(row) for row in rows)
         self._send_snapshot = typed_values(rows) if ready else None
-        self.send_preview.present(rows, self._send_button)
-        if not ready and not self._send_button.underMouse():
-            self.send_preview.leave_after(PREVIEW_LINGER_MS)
+        if ready:
+            self._send_pending_rows = rows
+        else:
+            self._send_pending_rows = None
+            self.send_preview.present(rows, self._send_button)
+            if not self._send_button.underMouse():
+                self.send_preview.leave_after(PREVIEW_LINGER_MS)
         return ready
 
     def _on_send_hold(self):
-        self.send_preview.present(self.send_preview.rows(), self._send_button,
-                                  SendPreview.HOLDING)
+        rows = self._send_pending_rows
+        self._send_pending_rows = None
+        if rows is None:
+            rows = self._send_rows()
+        self.send_preview.present(rows, self._send_button, SendPreview.HOLDING)
 
     def _on_send_release(self):
         """Let go early: nothing is sent, and the preview stays to be read."""
