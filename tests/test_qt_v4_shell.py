@@ -539,6 +539,90 @@ class ShellTests(unittest.TestCase):
             self._release(Qt.Key.Key_F5)
             send.assert_called_once_with()
 
+    def test_holding_again_works_while_the_preview_card_is_still_showing(self):
+        window = self.window
+        tab = window.operation_tab
+        button = window._send_button
+        preview = window.send_preview
+        window.activateWindow()
+        self.app.processEvents()
+        if self.app.activeWindow() is not window:
+            self.skipTest('this platform does not make the window active')
+
+        self._readings({unit: 2.0 for unit in SELECTION})
+        for card in tab._cards.values():
+            card.entry.setText('2.0')
+        tab._cards['A'].entry.setText('3.5')
+
+        with patch.object(tab, 'send_all') as send, \
+                patch.object(HoldButton, 'HOLD_MS', 120):
+            # Release a key hold early: the preview stays visible, and
+            # pressing the key again straight away must still hold and send
+            # without losing window activation.
+            QTest.keyPress(window, Qt.Key.Key_F5)
+            self.app.processEvents()
+            self.assertTrue(button.is_holding())
+            QTest.qWait(40)
+            QTest.keyRelease(window, Qt.Key.Key_F5)
+            self.app.processEvents()
+            self.assertFalse(button.is_holding())
+            self.assertTrue(preview.isVisible())
+            self.assertIs(self.app.activeWindow(), window)
+
+            QTest.keyPress(window, Qt.Key.Key_F5)
+            self.app.processEvents()
+            self.assertTrue(button.is_holding())
+            self.assertIs(self.app.activeWindow(), window)
+            for _ in range(80):
+                if not button.is_holding():
+                    break
+                QTest.qWait(20)
+            send.assert_called_once_with()
+            self.assertFalse(preview.isVisible())
+            self.assertIs(self.app.activeWindow(), window)
+            QTest.keyRelease(window, Qt.Key.Key_F5)
+            self.app.processEvents()
+
+            # Same for the pointer: releasing early leaves the preview up,
+            # and pressing again while it is still showing must hold and send.
+            button.hovered.emit(True)
+            self.app.processEvents()
+            self.assertTrue(preview.isVisible())
+            QTest.mousePress(button, Qt.MouseButton.LeftButton)
+            self.app.processEvents()
+            self.assertTrue(button.is_holding())
+            self.assertIs(self.app.activeWindow(), window)
+            QTest.qWait(40)
+            QTest.mouseRelease(button, Qt.MouseButton.LeftButton)
+            self.app.processEvents()
+            self.assertFalse(button.is_holding())
+            self.assertTrue(preview.isVisible())
+
+            QTest.mousePress(button, Qt.MouseButton.LeftButton)
+            self.app.processEvents()
+            self.assertTrue(button.is_holding())
+            self.assertIs(self.app.activeWindow(), window)
+            for _ in range(80):
+                if not button.is_holding():
+                    break
+                QTest.qWait(20)
+            self.assertEqual(send.call_count, 2)
+            self.assertFalse(preview.isVisible())
+            self.assertIs(self.app.activeWindow(), window)
+            QTest.mouseRelease(button, Qt.MouseButton.LeftButton)
+            self.app.processEvents()
+
+            # Even back-to-back present() calls while already visible must not
+            # orphan a body widget into a top-level window that steals focus.
+            rows = window._send_rows()
+            preview.present(rows, button)
+            self.app.processEvents()
+            preview.present(rows, button)
+            preview.present(rows, button, SendPreview.HOLDING)
+            self.app.processEvents()
+            self.assertIs(self.app.activeWindow(), window)
+            preview.hide()
+
     def test_the_keys_are_changed_in_the_settings_menu_and_remembered(self):
         window = self.window
         saved = self.folder / 'ui_theme.json'
@@ -1230,7 +1314,10 @@ class ShellTests(unittest.TestCase):
             tab._cards['D'].entry.setText('2.0')
             tab._cards['G'].entry.setText('2.0')
             preview.present(tab.send_rows(), button, SendPreview.HOLDING)
-            QTest.qWait(40)
+            for _ in range(20):
+                if button.progress() > 0.0:
+                    break
+                QTest.qWait(20)
             self.assertGreater(button.progress(), 0.0)
             self.assertLess(button.progress(), 1.0)
             QTest.mouseRelease(button, Qt.MouseButton.LeftButton)

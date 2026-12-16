@@ -527,6 +527,10 @@ class GasTableDialog(QDialog):
     def gas_name(self):
         return self._chosen
 
+    def gas_table(self):
+        """The table the dialog is showing, re-read or as it was given."""
+        return dict(self._gases)
+
     # -- internals ------------------------------------------------------
     def _populate(self):
         self._list.clear()
@@ -1194,7 +1198,15 @@ class ConnectionTab(QWidget):
         controller = self._controllers.get(unit)
         gases = controller.supported_gases if controller else {}
         dialog = GasTableDialog(self.session, unit, gases, self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        # A table re-read in the dialog is the one connecting must use: the
+        # gas picked from it is programmed by the index it has there.
+        table = dialog.gas_table()
+        if table and table != dict(gases):
+            if controller is not None:
+                controller.supported_gases = dict(table)
+            self.session.remember_gas_table(unit, table)
+        if not accepted:
             return
         name = (dialog.gas_name() or '').strip()
         if not name:
