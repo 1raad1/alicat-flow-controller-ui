@@ -23,7 +23,7 @@ from ..domain.pressure import validate_pressure_summary, pressure_signature
 from ..domain.tdms_capture import validate_tdms_source
 from ..domain.combustion import CombustionCalculator
 from ..domain.gas_properties import O2_CORRECTION_AIR_PERCENT
-from ..domain.roles import ROLES
+from ..domain.roles import ROLE_LABELS, ROLES
 from mexa_bridge.records import CHANNEL_FIELDS, PROTOCOL, epoch, number
 
 from . import campaign_export
@@ -40,6 +40,56 @@ MAX_TRIALS = 500
 MAX_EXPERIMENT_BYTES = 50_000_000
 FLOW_REL_TOL = .03
 FLOW_ABS_TOL = .05  # SLPM measurement acceptance, NOT a safety threshold
+# The two above are the defaults. The operator may set others for each flow
+# meter, and each saved window records the pairs it was measured with; these
+# are the limits of both. A reading outside its tolerance is recorded with the
+# window as a deviation: it never discards the window.
+FLOW_REL_TOL_RANGE = (0.0, .5)
+FLOW_ABS_TOL_RANGE = (.001, 50.0)
+
+
+def checked_flow_tolerance(relative, absolute):
+    """Return ``(relative, absolute)`` as floats, or raise if out of range."""
+    relative = finite(relative, "Relative flow tolerance")
+    absolute = finite(absolute, "Absolute flow tolerance")
+    if not FLOW_REL_TOL_RANGE[0] <= relative <= FLOW_REL_TOL_RANGE[1]:
+        raise ValueError(
+            f"Relative flow tolerance must be {FLOW_REL_TOL_RANGE[0] * 100:g} to "
+            f"{FLOW_REL_TOL_RANGE[1] * 100:g}% of the target.")
+    if not FLOW_ABS_TOL_RANGE[0] <= absolute <= FLOW_ABS_TOL_RANGE[1]:
+        raise ValueError(
+            f"Absolute flow tolerance must be {FLOW_ABS_TOL_RANGE[0]:g} to "
+            f"{FLOW_ABS_TOL_RANGE[1]:g} SLPM.")
+    return float(relative), float(absolute)
+
+
+def flow_band(target, tolerance=None):
+    """How far a flow may sit from ``target``: the larger of the two limits."""
+    relative, absolute = tolerance or (FLOW_REL_TOL, FLOW_ABS_TOL)
+    return max(absolute, relative * abs(target))
+
+
+DEVIATION_KEYS = frozenset({"band_slpm", "passes", "worst_slpm", "setpoint_passes",
+                            "worst_setpoint_slpm"})
+
+
+def deviation_lines(deviations, targets, samples=None):
+    """One line of words for each flow meter that left its tolerance."""
+    lines = []
+    for role, item in (deviations or {}).items():
+        name, target = ROLE_LABELS.get(role, role), targets.get(role, 0.0)
+        parts = []
+        if item["passes"]:
+            share = f" ({item['worst_slpm'] / target * 100:+.1f}%)" if target else ""
+            parts.append(
+                f"flow off by up to {item['worst_slpm']:+.3g} SLPM{share} against a tolerance of "
+                f"±{item['band_slpm']:.3g}, in {item['passes']}"
+                + (f" of {samples}" if samples else "") + " readings")
+        if item["setpoint_passes"]:
+            parts.append(f"setpoint off by up to {item['worst_setpoint_slpm']:+.3g} SLPM in "
+                         f"{item['setpoint_passes']} readings")
+        lines.append(f"{name}: " + "; ".join(parts))
+    return lines
 MAX_RESPONSE_RUNS = 20
 MAX_RESPONSE_SAMPLES = 4000
 MAX_STORED_FLOW = 1_000_000.0
@@ -488,6 +538,20 @@ class Experiment:
             trial["capture_id"] = str(uuid.uuid4())
             self._commit(data)
         return trial["capture_id"]
+
+    def discard_window(self):
+        """Drop the pending test's saved window so it can be measured again.
+
+        The test keeps its condition and its number. What was attached to the
+        dropped window goes with it; files already written stay on disk.
+        """
+        data, trial = self._pending_copy()
+        if not trial.get("window"):
+            raise ValueError("This test has no saved window to redo.")
+        for key in ("window", "pressure", "pressure_recording", "photo"):
+            trial.pop(key, None)
+        trial["capture_id"] = str(uuid.uuid4())
+        self._commit(data)
 
     def reset_capture(self):
         """Invalidate messages from an abandoned acquisition, retaining the condition."""
@@ -1279,8 +1343,66 @@ def observed_split(flows):
     return rich / (rich + lean)
 
 
-def _validate_role_statistics(statistics, means, targets, samples, kind):
+def _window_tolerances(window, roles):
+    """The tolerance of each role in a saved window; the defaults if it names none.
+
+    A window records one pair for each flow meter. One saved before that
+    records a single pair, or nothing, for all of them.
+    """
+    stored = window.get("tracking_tolerances")
+    if stored is not None:
+        if not isinstance(stored, dict) or set(stored) != set(roles):
+            raise ValueError("Saved flow tolerances do not match the target-flow roles.")
+        result = {}
+        for role, item in stored.items():
+            if not isinstance(item, dict) or set(item) != {"relative", "absolute_slpm"}:
+                raise ValueError("Invalid saved flow tolerance.")
+            result[role] = checked_flow_tolerance(
+                _stored_number(item["relative"], "Relative flow tolerance"),
+                _stored_number(item["absolute_slpm"], "Absolute flow tolerance"))
+        return result
+    shared = checked_flow_tolerance(
+        _stored_number(window.get("tracking_relative_tolerance", FLOW_REL_TOL),
+                       "Relative flow tolerance"),
+        _stored_number(window.get("tracking_absolute_tolerance_slpm", FLOW_ABS_TOL),
+                       "Absolute flow tolerance"))
+    return {role: shared for role in roles}
+
+
+def _window_deviations(window, targets, tolerances):
+    """The recorded excursions of a saved window, checked for form."""
+    deviations = window.get("flow_deviations")
+    if deviations is None:
+        return {}
+    if not isinstance(deviations, dict) or not deviations or not set(deviations) <= set(targets):
+        raise ValueError("Invalid flow-deviation record.")
+    for role, item in deviations.items():
+        if not isinstance(item, dict) or set(item) != DEVIATION_KEYS:
+            raise ValueError("Invalid flow-deviation record.")
+        counts = [item["passes"], item["setpoint_passes"]]
+        if (any(type(count) is not int or not 0 <= count <= window["samples"] for count in counts)
+                or not any(counts)):
+            raise ValueError("Flow-deviation counts do not match the window.")
+        for key in ("worst_slpm", "worst_setpoint_slpm"):
+            if abs(_stored_number(item[key], "Flow deviation")) > MAX_STORED_FLOW:
+                raise ValueError("Flow deviation is out of range.")
+        band = flow_band(_stored_number(targets[role], "Target flow"), tolerances[role])
+        if not np.isclose(_stored_number(item["band_slpm"], "Flow tolerance band"), band,
+                          atol=1e-12, rtol=1e-9):
+            raise ValueError("Flow-deviation band does not match the saved tolerance.")
+    return deviations
+
+
+def _validate_role_statistics(statistics, means, targets, samples, kind, tolerances,
+                              deviations):
+    """Check one window's per-role statistics against themselves and its record.
+
+    A minimum or maximum outside the role's tolerance is accepted only when the
+    window also records that excursion, and the two must agree.
+    """
     label = kind.capitalize()
+    count_key, worst_key = (("passes", "worst_slpm") if kind == "flow" else
+                            ("setpoint_passes", "worst_setpoint_slpm"))
     for role, item in statistics.items():
         if not isinstance(item, dict) or set(item) != {
                 "count", "target_slpm", "mean_slpm", "sd_slpm", "min_slpm", "max_slpm"}:
@@ -1292,16 +1414,23 @@ def _validate_role_statistics(statistics, means, targets, samples, kind):
         sd = _stored_number(item["sd_slpm"], f"{label} standard deviation")
         minimum = _stored_number(item["min_slpm"], f"Minimum {kind}")
         maximum = _stored_number(item["max_slpm"], f"Maximum {kind}")
-        tracking_tolerance = max(FLOW_ABS_TOL, FLOW_REL_TOL * target)
+        tracking_tolerance = flow_band(target, tolerances[role])
         serialization_epsilon = 8 * np.spacing(
             max(1.0, abs(target), tracking_tolerance))
         if (not np.isclose(target, targets[role], atol=1e-12, rtol=1e-12)
                 or not np.isclose(mean, means[role], atol=1e-12, rtol=1e-12)
                 or not 0 <= minimum <= MAX_STORED_FLOW
                 or not minimum - 1e-12 <= mean <= maximum + 1e-12
-                or maximum > MAX_STORED_FLOW or sd < 0
-                or abs(minimum - target) > tracking_tolerance + serialization_epsilon
-                or abs(maximum - target) > tracking_tolerance + serialization_epsilon):
+                or maximum > MAX_STORED_FLOW or sd < 0):
+            raise ValueError(f"Per-role {kind} statistics are inconsistent.")
+        excursion = max(abs(minimum - target), abs(maximum - target))
+        outside = excursion > tracking_tolerance + serialization_epsilon
+        # A line that is off must be commanded off: any setpoint there counts.
+        counted = excursion > 1e-6 if kind == "setpoint" and target == 0 else outside
+        recorded = bool(deviations.get(role, {}).get(count_key, 0))
+        if (outside and not recorded) or (recorded and not counted) or (
+                recorded and not np.isclose(abs(deviations[role][worst_key]), excursion,
+                                            atol=1e-9, rtol=1e-9)):
             raise ValueError(f"Per-role {kind} statistics are inconsistent.")
 
 
@@ -1310,6 +1439,7 @@ def _validate_window_targets(window, config, requested_point):
     statistics = window.get("flow_statistics")
     if (targets is None) != (statistics is None):
         raise ValueError("Target flows and flow statistics must be saved together.")
+    tolerances, deviations = {}, {}
     if targets is not None:
         if not isinstance(targets, dict) or set(targets) != set(window["mean_flows"]):
             raise ValueError("Saved target-flow roles do not match the measured roles.")
@@ -1321,8 +1451,13 @@ def _validate_window_targets(window, config, requested_point):
                 raise ValueError("Saved target flows do not match the requested condition.")
         if not isinstance(statistics, dict) or set(statistics) != set(targets):
             raise ValueError("Flow statistics do not cover every target role.")
+        tolerances = _window_tolerances(window, targets)
+        deviations = _window_deviations(window, targets, tolerances)
         _validate_role_statistics(
-            statistics, window["mean_flows"], targets, window["samples"], "flow")
+            statistics, window["mean_flows"], targets, window["samples"], "flow", tolerances,
+            deviations)
+    elif "flow_deviations" in window:
+        raise ValueError("Flow deviations need the target flows they are measured against.")
     mean_setpoints = window.get("mean_setpoints")
     setpoint_statistics = window.get("setpoint_statistics")
     if (mean_setpoints is None) != (setpoint_statistics is None):
@@ -1334,7 +1469,10 @@ def _validate_window_targets(window, config, requested_point):
                 or set(setpoint_statistics) != set(targets)):
             raise ValueError("Setpoint statistics do not match the target-flow roles.")
         _validate_role_statistics(
-            setpoint_statistics, mean_setpoints, targets, window["samples"], "setpoint")
+            setpoint_statistics, mean_setpoints, targets, window["samples"], "setpoint",
+            tolerances, deviations)
+    elif any(item["setpoint_passes"] for item in deviations.values()):
+        raise ValueError("Setpoint deviations need the setpoint statistics they come from.")
 
 
 def validate_window(window, config, requested_point=None):
@@ -1386,6 +1524,9 @@ def validate_window(window, config, requested_point=None):
         if key in window:
             _bounded_json(window[key], key.replace("_", " "), max_depth=8,
                           max_items=5000, max_bytes=200_000)
+    for key in ("communication_faults", "missed_passes"):
+        if key in window and (type(window[key]) is not int or not 0 < window[key] <= 1_000_000):
+            raise ValueError("Invalid count of controller read faults.")
     flow_log_path = window.get("flow_audit_log")
     if flow_log_path is not None and (not isinstance(flow_log_path, str)
                                       or not flow_log_path or len(flow_log_path) > 4000):
@@ -1528,12 +1669,23 @@ def validate_mexa_result(window, result):
 
 
 class MeasurementWindow:
-    """Accumulate fresh, in-tolerance flow passes; no gas analyser is polled."""
+    """Accumulate fresh flow passes; no gas analyser is polled.
+
+    A pass outside a meter's tolerance is kept and counted in ``deviations``.
+    ``tolerances`` maps a role to its ``(relative, absolute)`` pair; a role it
+    does not name has the defaults.
+    """
 
     def __init__(self, config, targets, assignments, *, rig_context=None,
-                 flow_audit_log=None):
+                 flow_audit_log=None, tolerances=None):
         self.config = config
         self.targets = dict(targets)
+        self.tolerances = {
+            role: checked_flow_tolerance(*((tolerances or {}).get(role)
+                                           or (FLOW_REL_TOL, FLOW_ABS_TOL)))
+            for role in self.targets}
+        self.deviations = {}
+        self.latest = {}
         self.assignments = dict(assignments)
         self.rig_context = deepcopy(rig_context)
         self.flow_audit_log = None if flow_audit_log is None else str(flow_audit_log)
@@ -1544,14 +1696,33 @@ class MeasurementWindow:
     def add(self, stamp, flows, setpoints=None):
         if self.stamps and stamp <= self.stamps[-1]:
             raise ValueError("Polling timestamps must advance throughout the measurement.")
+        checked = {}
         for role, target in self.targets.items():
             value = finite(flows.get(role), f"Flow for {role}")
             setpoint = finite((setpoints or self.targets).get(role), f"Setpoint for {role}")
-            if abs(value - target) > max(FLOW_ABS_TOL, FLOW_REL_TOL * target):
-                raise ValueError(f"{role} is not tracking the proposed flow. Re-settle and start a new window.")
-            if abs(setpoint - target) > (1e-6 if target == 0 else max(
-                    FLOW_ABS_TOL, FLOW_REL_TOL * target)):
-                raise ValueError(f"{role} setpoint changed during the window. Re-settle and start again.")
+            checked[role] = (value - target, setpoint - target)
+        latest = {}
+        for role, (flow_error, setpoint_error) in checked.items():
+            target = self.targets[role]
+            band = flow_band(target, self.tolerances[role])
+            flow_out = abs(flow_error) > band
+            setpoint_out = abs(setpoint_error) > (1e-6 if target == 0 else band)
+            if not flow_out and not setpoint_out:
+                continue
+            item = self.deviations.setdefault(role, {
+                "band_slpm": float(band), "passes": 0, "worst_slpm": 0.0,
+                "setpoint_passes": 0, "worst_setpoint_slpm": 0.0})
+            latest[role] = dict(item, passes=0, setpoint_passes=0, worst_slpm=0.0,
+                                worst_setpoint_slpm=0.0)
+            for out, error, count_key, worst_key in (
+                    (flow_out, flow_error, "passes", "worst_slpm"),
+                    (setpoint_out, setpoint_error, "setpoint_passes", "worst_setpoint_slpm")):
+                if out:
+                    item[count_key] += 1
+                    if abs(error) > abs(item[worst_key]):
+                        item[worst_key] = float(error)
+                    latest[role][count_key], latest[role][worst_key] = 1, float(error)
+        self.latest = latest  # what is outside tolerance on this pass alone
         self.stamps.append(stamp)
         self.rows.append(dict(flows))
         self.setpoint_rows.append(dict(self.targets if setpoints is None else setpoints))
@@ -1586,8 +1757,11 @@ class MeasurementWindow:
                   "setpoint_statistics": setpoint_statistics,
                   "observed_point": point, "power_kw": power, "split_rich": split,
                   "assignments": self.assignments,
-                  "tracking_relative_tolerance": FLOW_REL_TOL,
-                  "tracking_absolute_tolerance_slpm": FLOW_ABS_TOL}
+                  "tracking_tolerances": {
+                      role: {"relative": pair[0], "absolute_slpm": pair[1]}
+                      for role, pair in self.tolerances.items()}}
+        if self.deviations:
+            window["flow_deviations"] = deepcopy(self.deviations)
         if self.rig_context is not None:
             window["rig_start"] = deepcopy(self.rig_context)
         if end_context is not None:

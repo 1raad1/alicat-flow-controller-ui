@@ -95,6 +95,16 @@ class TdmsCaptureTests(unittest.TestCase):
         self.assertFalse(raw["is_spectrum"])
         self.assertTrue(next(row for row in rows if row["group"] == "FFT")["is_spectrum"])
 
+    def test_labview_zero_timestamp_counts_as_no_start_timestamp(self):
+        self.write(start=datetime(1904, 1, 1, tzinfo=timezone.utc))
+        self.assertIsNone(next(row for row in td.inspect_tdms(self.path) if row["group"] == "raw")["start"])
+        with self.assertRaisesRegex(ValueError, "wf_start_time is missing"):
+            td.process_tdms_capture(self.path, self.source, self.capture)
+        result = td.process_tdms_capture(self.path, dict(self.source, use_trigger_time=True), self.capture)
+        self.assertEqual(result["association"]["timing_source"], "trigger")
+        self.assertEqual(result["sample_count"], 5000)
+        self.assertEqual(result["start"], self.start.isoformat())
+
     def test_metadata_processing_calibration_and_unchecked_clipping_provenance(self):
         self.write()
         result = td.process_tdms_capture(self.path, dict(self.source, scale_pa_per_unit=3, offset_pa=10), self.capture)

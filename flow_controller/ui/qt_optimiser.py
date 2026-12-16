@@ -9,7 +9,8 @@ import numpy as np
 from PySide6.QtCore import Qt, QPoint, QPointF, QThread, QTimer, Signal, QRectF, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
+    QFormLayout, QFrame,
     QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMessageBox, QPushButton, QScrollArea, QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget,
 )
@@ -17,13 +18,14 @@ import pyqtgraph as pg
 
 from ..core.campaign_export import new_campaign_path
 from ..core.combustion_prefs import SCOPE_STAGE1
-from ..core.optimisation import MAX_TRIALS, validate_plan
+from ..core.optimisation import (FLOW_ABS_TOL, FLOW_ABS_TOL_RANGE, FLOW_REL_TOL,
+                                 FLOW_REL_TOL_RANGE, MAX_TRIALS, validate_plan)
 from ..core.session import DEFAULT_LOG_DIR
 from ..domain.bayesian import OPTIONAL_VARIABLES, SearchConfig, finite
 from ..domain.convergence import (DEFAULT_CONSECUTIVE, DEFAULT_MIN_IMPROVEMENT_PPM,
                                   MIN_TESTS_PER_VARIABLE)
 from ..domain.gas_properties import O2_CORRECTION_AIR_PERCENT
-from ..domain.roles import ROLE_LABELS
+from ..domain.roles import ROLE_LABELS, ROLES
 from . import qt_motion as motion
 from . import qt_theme as theme
 from .qt_widgets import divider, label, paint_glass, set_variant
@@ -1033,6 +1035,7 @@ class OptimiserPane(QWidget):
         self._build_history()
         self._build_maps()
         self._build_response()
+        self._build_tolerances()
         self.tabs.currentChanged.connect(lambda _index: self._refresh_model())
         panel = QWidget()
         panel.setMinimumWidth(theme.scale(340))
@@ -1196,6 +1199,12 @@ class OptimiserPane(QWidget):
         self._section("Measurement window", layout)
         self.window_label = note("No measurement window saved.")
         layout.addWidget(self.window_label)
+        # What the window recorded outside tolerance. It is kept, not discarded.
+        self.deviation_label = label("", color=theme.WARN, size=9)
+        self.deviation_label.setWordWrap(True)
+        self.deviation_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.deviation_label.hide()
+        layout.addWidget(self.deviation_label)
         line = QHBoxLayout()
         self.finish_button = self._button("Finish window", self.controller.finish_window, line, compact=True)
         self.cancel_button = self._button("Discard window", self.controller.cancel_window, line, compact=True)
@@ -1247,6 +1256,10 @@ class OptimiserPane(QWidget):
                               "may be autocorrelated, so their SD is recorded but not treated as SEM."))
         line = QHBoxLayout()
         self.save_button = self._button("Save result", self._save, line, compact=True)
+        self.redo_button = self._button("Redo window", self._redo, line, compact=True)
+        self.redo_button.setToolTip(
+            "Drop this test's saved window and measure the same test again. The test keeps its "
+            "number and its flows. Files already written stay on disk.")
         self.invalid_button = self._button("Mark test invalid…", self._invalid, line, compact=True)
         line.addStretch(1)
         layout.addLayout(line)
@@ -2073,6 +2086,87 @@ class OptimiserPane(QWidget):
         layout.addStretch(1)
         self._add_tab(page, "Response time")
 
+    def _build_tolerances(self):
+        """How far each flow meter may sit from its target before it is flagged."""
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        layout.addWidget(note(
+            "How far each flow meter, and its setpoint, may sit from a test's target. A reading "
+            "is within tolerance when it is within the larger of the two limits. A reading "
+            "outside is still recorded: the window is kept, the test shows how far it was off, "
+            "and you choose to save the result or redo the window. Not a safety limit."))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        for column, title in enumerate(("Flow meter", "Unit", "% of target", "or SLPM")):
+            head = QLabel(title)
+            head.setObjectName("SectionLabel")
+            grid.addWidget(head, 0, column)
+        self.tolerance_boxes = {}
+        self.tolerance_units = {}
+        for row, (role, title) in enumerate(ROLES, 1):
+            grid.addWidget(_plain_note(title), row, 0)
+            unit = _plain_note("")
+            grid.addWidget(unit, row, 1)
+            percent = QDoubleSpinBox()
+            percent.setDecimals(1)
+            percent.setSingleStep(0.5)
+            percent.setRange(FLOW_REL_TOL_RANGE[0] * 100, FLOW_REL_TOL_RANGE[1] * 100)
+            percent.setSuffix(" %")
+            percent.setAccessibleName(f"{title} tolerance, percent of target")
+            slpm = QDoubleSpinBox()
+            slpm.setDecimals(3)
+            slpm.setSingleStep(0.05)
+            slpm.setRange(*FLOW_ABS_TOL_RANGE)
+            slpm.setSuffix(" SLPM")
+            slpm.setAccessibleName(f"{title} tolerance, SLPM")
+            for column, box in ((2, percent), (3, slpm)):
+                box.setKeyboardTracking(False)
+                box.valueChanged.connect(
+                    lambda _value, name=role: self._tolerance_edited(name))
+                grid.addWidget(box, row, column)
+            self.tolerance_boxes[role] = (percent, slpm)
+            self.tolerance_units[role] = unit
+        grid.setColumnStretch(4, 1)
+        layout.addLayout(grid)
+        line = QHBoxLayout()
+        self.tolerance_reset_button = self._button(
+            f"Reset all to {FLOW_REL_TOL * 100:g} % / {FLOW_ABS_TOL:g} SLPM",
+            self.controller.reset_flow_tolerances, line, compact=True)
+        line.addStretch(1)
+        layout.addLayout(line)
+        layout.addWidget(note(
+            "A meter that is not part of the test, such as the pilot, must read within its SLPM "
+            "limit of zero with a zero setpoint; that still stops a window. The tolerances are "
+            "kept between sessions, cannot change while a window is open, and are saved with "
+            "each window. The response-time test uses them to judge that the flows have settled."))
+        layout.addStretch(1)
+        self._add_tab(page, "Tolerances")
+
+    def _tolerance_edited(self, role):
+        percent, slpm = self.tolerance_boxes[role]
+        self._run(lambda: self.controller.set_flow_tolerance(
+            role, percent.value() / 100, slpm.value()))
+        self._refresh_tolerances(self.controller, None)
+
+    def _refresh_tolerances(self, c, measuring):
+        """Show the controller's tolerances without sending them back to it."""
+        assignments = c.session.assignments
+        for role, (percent, slpm) in self.tolerance_boxes.items():
+            relative, absolute = c.tolerance_for(role)
+            for box, value in ((percent, relative * 100), (slpm, absolute)):
+                if abs(box.value() - value) > 1e-9:
+                    box.blockSignals(True)
+                    box.setValue(value)
+                    box.blockSignals(False)
+                if measuring is not None:
+                    box.setEnabled(not measuring)
+            unit = assignments.get(role)
+            self.tolerance_units[role].setText(str(unit) if unit else "—")
+        if measuring is not None:
+            self.tolerance_reset_button.setEnabled(not measuring)
+
     def _response_said(self, text, *, refused=False):
         """Show the response test's latest word on its own tab.
 
@@ -2209,6 +2303,16 @@ class OptimiserPane(QWidget):
         self.controller.complete(self.inputs["no"].text(), self.inputs["o2"].text(),
                                  sem or None, self.inputs["notes"].text(), self.basis.isChecked())
 
+    def _redo(self):
+        answer = QMessageBox.question(
+            self, "Redo this window?",
+            "Drop the saved measurement window of this test and measure it again?\n\n"
+            "Its pressure record and burner photo are detached with it. No flow command is sent.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer == QMessageBox.StandardButton.Yes:
+            self.controller.redo_window()
+
     def _invalid(self):
         reason, ok = QInputDialog.getText(self, "Mark test invalid", "Reason (excluded from the model):")
         if ok:
@@ -2299,6 +2403,7 @@ class OptimiserPane(QWidget):
         self.finish_button.setEnabled(c.capture is not None and not trigger_capture_active)
         self.cancel_button.setEnabled(capturing)
         self.save_button.setEnabled(bool(window and not capturing and not busy))
+        self.redo_button.setEnabled(bool(window and not capturing and not busy))
         self.disarm_button.setEnabled(armed)
         self.pressure_import_button.setEnabled(bool(window and labview_capture and not pressure
                                                   and not busy and not capturing))
@@ -2425,6 +2530,14 @@ class OptimiserPane(QWidget):
             ("Waiting through the calibrated analyser-response delay before averaging."
              if c.settle_wait else
              ("Window capture in progress." if c.capture else "No measurement window saved.")))
+        off = c.saved_window_deviations(window) if window else c.window_deviations
+        self.deviation_label.setText(
+            ("Not within tolerance throughout. Save the result to keep this window, or press "
+             "Redo window to measure again:\n" if window else
+             "Outside tolerance so far; the window keeps recording:\n")
+            + "\n".join(off) if off else "")
+        self.deviation_label.setVisible(bool(off))
+        self._refresh_tolerances(c, capturing or response_active)
 
         can_store_response = bool(experiment and not busy and not capturing)
         for button in self.response_store_buttons.values():

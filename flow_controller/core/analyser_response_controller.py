@@ -9,7 +9,6 @@ import time
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from .optimisation import FLOW_ABS_TOL, FLOW_REL_TOL
 from ..domain.analyser_response import AnalyserResponseDetector
 from ..domain.bayesian import finite
 from ..domain.roles import RAMP_KEYS, ROLE_LABELS
@@ -117,7 +116,7 @@ class AnalyserResponseController(QObject):
             flow = finite(sample.get("flow"), f"Fresh flow for unit {meta.unit}")
             setpoint = finite(sample.get("sp"), f"Fresh setpoint for unit {meta.unit}")
             target = finite(targets.get(meta.key, setpoint), f"Setpoint for {meta.key}")
-            tolerance = max(FLOW_ABS_TOL, FLOW_REL_TOL * max(abs(target), 1e-12))
+            tolerance = self.owner.flow_band(meta.key, target)
             if abs(flow - target) > tolerance or abs(setpoint - target) > tolerance:
                 raise ValueError(
                     f"{ROLE_LABELS[meta.key]} (unit {meta.unit}) is not settled: it reads "
@@ -197,7 +196,7 @@ class AnalyserResponseController(QObject):
                 setpoint = finite(sample.get("sp"), "setpoint")
             except ValueError:
                 return f"{name} (unit {unit}) has no live flow reading"
-            tolerance = max(FLOW_ABS_TOL, FLOW_REL_TOL * max(abs(target), 1e-12))
+            tolerance = self.owner.flow_band(role, target)
             if abs(flow - target) > tolerance or abs(setpoint - target) > tolerance:
                 return (f"{name} (unit {unit}) reads {flow:g} SLPM with setpoint {setpoint:g}, "
                         f"but the stored value is {target:g} SLPM")
@@ -243,7 +242,7 @@ class AnalyserResponseController(QObject):
                 setpoint = finite(sample.get("sp"), "setpoint")
             except ValueError:
                 return f"{name} (unit {unit}) has no live flow reading"
-            tolerance = max(FLOW_ABS_TOL, FLOW_REL_TOL * max(abs(start), abs(target), 1e-12))
+            tolerance = self.owner.flow_band(role, max(abs(start), abs(target)))
             lower, upper = min(start, target) - tolerance, max(start, target) + tolerance
             if not lower <= flow <= upper or not lower <= setpoint <= upper:
                 return (f"{name} (unit {unit}) read {flow:g} SLPM with setpoint {setpoint:g}; "

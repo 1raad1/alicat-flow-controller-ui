@@ -539,9 +539,13 @@ class ExperimentTests(unittest.TestCase):
             window.finish()
         with self.assertRaises(ValueError):
             window.add(stamp, targets)
-        wrong = dict(targets, rich_air=0)
-        with self.assertRaises(ValueError):
-            window.add(stamp + timedelta(seconds=1), wrong)
+        # A flow off its target is kept and counted, never refused.
+        window.add(stamp + timedelta(seconds=1), dict(targets, rich_air=0))
+        self.assertEqual(window.deviations["rich_air"]["passes"], 1)
+        self.assertEqual(window.deviations["rich_air"]["worst_slpm"], -targets["rich_air"])
+        self.assertEqual(set(window.latest), {"rich_air"})
+        window.add(stamp + timedelta(seconds=2), targets)
+        self.assertEqual((window.deviations["rich_air"]["passes"], window.latest), (1, {}))
 
     def test_exact_bounds_survive_flow_arithmetic_roundoff(self):
         for point in ([.15, 1.05, .5], [.65, 1.6, .85]):

@@ -12,7 +12,7 @@ import copy
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import (
     QColor, QGuiApplication, QIcon, QKeySequence, QPainter, QPainterPath,
     QPen, QShortcut,
@@ -212,7 +212,8 @@ class MainWindow(QMainWindow):
         # The campaign and fitting worker outlive widgets replaced by a theme
         # rebuild. No embedded agent, live-control authority or IPC server is
         # started by the desktop application.
-        self.optimiser = OptimiserController(self.session, self)
+        self.optimiser = OptimiserController(
+            self.session, self, preferences=QSettings('FlowController', 'Optimiser'))
         self.camera = DirectCamera(self)
         self.session.recording_photo = RecordingPhoto(self.session, self.camera)
         self.camera_tab = CameraTab(self.camera)

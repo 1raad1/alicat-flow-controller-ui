@@ -16,7 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np
 from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QCheckBox, QDialog
+from PySide6.QtWidgets import QApplication, QCheckBox, QDialog, QMessageBox
 
 from flow_controller.core.session import FlowSession, MODE_STAGED
 from flow_controller.core.optimiser_controller import OptimiserController
@@ -499,21 +499,23 @@ class QtOptimiserTests(unittest.TestCase):
             self.controller.complete(100, 10, basis_confirmed=False)
         self.assertEqual(self.controller.experiment.pending["status"], "pending")
 
-    def test_flow_loss_at_finish_cannot_commit_a_window(self):
+    def test_a_reading_lost_at_finish_leaves_the_passes_already_kept(self):
         self.controller.start_window(True)
         self.publish(2)
         self.publish(5)
         self.session._latest_samples["A"] = {"flow": None, "sp": None}
-        with self.assertRaises(ValueError):
-            self.controller.finish_window()
-        self.assertIsNone(self.controller.experiment.pending["window"])
+        window = self.controller.finish_window()
+        self.assertEqual(window["samples"], 3)
+        self.assertEqual(window["mean_flows"]["nh3_rich"], self.targets["nh3_rich"])
 
-    def test_missing_reading_discards_capture_not_success(self):
+    def test_a_missing_reading_is_left_out_of_the_averages_not_counted_as_zero(self):
         self.controller.start_window(True)
         self.publish(2, {"A": {"flow": None, "sp": None}})
-        self.assertIsNone(self.controller.capture)
+        self.assertEqual(len(self.controller.capture.rows), 1)
         self.assertIsNone(self.controller.experiment.pending["window"])
-        self.assertIn("discarded", self.controller.last_message)
+        self.assertIn("1 pass skipped for a missing reading", self.controller.window_deviations)
+        with self.assertRaisesRegex(ValueError, "three fresh polling passes"):
+            self.controller.finish_window()
 
     def test_timestamp_gap_and_configuration_change_discard_capture(self):
         self.controller.start_window(True)
@@ -533,13 +535,197 @@ class QtOptimiserTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Exactly one"):
             self.controller.prepare_targets()
 
-    def test_freshness_and_wrong_flow_block_measurements(self):
+    def test_stale_telemetry_and_a_lit_pilot_block_a_window_but_a_wrong_flow_does_not(self):
         self.clock += timedelta(seconds=30)
         with self.assertRaisesRegex(ValueError, "Fresh"):
             self.controller.start_window(True)
-        self.publish(30, {"A": {"flow": 0, "sp": self.targets["nh3_rich"]}})
-        with self.assertRaisesRegex(ValueError, "proposed"):
+        self.publish(30, {"P": {"flow": 1, "sp": 1}})
+        with self.assertRaisesRegex(ValueError, "pilot and all additional gas lines must be off"):
             self.controller.start_window(True)
+        self.publish(31, {"A": {"flow": None, "sp": None}})
+        with self.assertRaisesRegex(ValueError, "Unit A gave no reading"):
+            self.controller.start_window(True)
+        self.publish(32, {"A": {"flow": 0, "sp": self.targets["nh3_rich"]}})
+        self.controller.start_window(True)
+        self.assertIn("NH3 Stage 1 reads 0 SLPM", self.controller.last_message)
+
+    def drifted(self, share, setpoint=None):
+        """Unit A's sample with its flow ``share`` away from the target."""
+        target = self.targets["nh3_rich"]
+        return {"A": {"flow": target * (1 + share), "sp": target if setpoint is None else setpoint}}
+
+    def test_a_flow_outside_tolerance_is_recorded_with_the_window_not_discarded(self):
+        target = self.targets["nh3_rich"]
+        self.publish(0, self.drifted(.05))
+        self.controller.start_window(True)
+        self.assertIn("Outside tolerance, recorded anyway: NH3 Stage 1 reads",
+                      self.controller.last_message)
+        said = []
+        self.controller.progress.connect(said.append)
+        self.publish(2, self.drifted(-.1))
+        self.assertIn("Outside tolerance now: NH3 Stage 1: flow off by up to -", said[-1])
+        self.assertTrue(self.controller.window_deviations)
+        self.publish(5)
+        self.assertNotIn("Outside tolerance now", said[-1])
+        window = self.controller.finish_window()
+        record = window["flow_deviations"]["nh3_rich"]
+        self.assertEqual((record["passes"], record["setpoint_passes"]), (2, 0))
+        self.assertAlmostEqual(record["worst_slpm"], -.1 * target)
+        self.assertAlmostEqual(record["band_slpm"], .03 * target)
+        self.assertEqual(set(window["flow_deviations"]), {"nh3_rich"})
+        self.assertIn("Redo window", self.controller.last_message)
+        # The record and the saved statistics must agree when the file is read back.
+        reopened = Experiment.load(self.controller.experiment.path)
+        saved = reopened.data["trials"][0]
+        for change in (lambda w: w.pop("flow_deviations"),
+                       lambda w: w["flow_deviations"]["nh3_rich"].update(worst_slpm=.01),
+                       lambda w: w["flow_deviations"]["nh3_rich"].update(band_slpm=9.0),
+                       lambda w: w["flow_deviations"].update(
+                           h2_rich=dict(w["flow_deviations"]["nh3_rich"]))):
+            trial = deepcopy(saved)
+            change(trial["window"])
+            with self.assertRaises(ValueError):
+                reopened._validate_loaded_trial(trial, 1, reopened.data, set(), set())
+        self.controller.complete(100, 10, basis_confirmed=True)
+        self.assertIsNone(self.controller.experiment.pending)
+
+    def test_a_changed_setpoint_is_recorded_with_the_window(self):
+        self.controller.start_window(True)
+        self.publish(2, self.drifted(0, setpoint=self.targets["nh3_rich"] * 1.2))
+        self.publish(5)
+        record = self.controller.finish_window()["flow_deviations"]["nh3_rich"]
+        self.assertEqual((record["passes"], record["setpoint_passes"]), (0, 1))
+        self.assertAlmostEqual(record["worst_setpoint_slpm"], .2 * self.targets["nh3_rich"])
+
+    def test_each_meter_has_its_own_tolerance_saved_with_the_window(self):
+        self.controller.set_flow_tolerance("nh3_rich", .08, .05)
+        self.controller.start_window(True)
+        self.publish(2, self.drifted(.07))
+        self.publish(5, {"B": {"flow": self.targets["h2_rich"] * 1.07, "sp": self.targets["h2_rich"]}})
+        window = self.controller.finish_window()
+        self.assertEqual(window["tracking_tolerances"]["nh3_rich"],
+                         {"relative": .08, "absolute_slpm": .05})
+        self.assertEqual(window["tracking_tolerances"]["h2_rich"],
+                         {"relative": .03, "absolute_slpm": .05})
+        self.assertEqual(set(window["flow_deviations"]), {"h2_rich"})
+
+    def test_a_missed_reading_or_a_fault_does_not_end_the_window(self):
+        self.controller.start_window(True)
+        self.publish(1, {"A": {}})
+        self.session.communication_fault.emit("read error on Unit A: ValueError")
+        self.assertIsNotNone(self.controller.capture)
+        self.publish(2)
+        self.publish(5)
+        self.publish(6, {"A": {}})
+        window = self.controller.finish_window()
+        self.assertEqual((window["samples"], window["missed_passes"], window["communication_faults"]),
+                         (3, 2, 1))
+        self.assertNotIn("flow_deviations", window)
+        self.assertIn("2 passes skipped", self.controller.last_message)
+        Experiment.load(self.controller.experiment.path)
+
+    def test_a_meter_that_stays_silent_still_ends_the_window(self):
+        self.controller.start_window(True)
+        self.publish(3, {"A": {}})
+        self.publish(7)
+        self.assertIsNone(self.controller.capture)
+        self.assertIn("gap in flow telemetry", self.controller.last_message)
+
+    def test_a_fault_while_armed_does_not_disarm_labview(self):
+        self.controller.arm_labview(True)
+        self.session.communication_fault.emit("read error on Unit A: ValueError")
+        self.assertTrue(self.controller.labview_armed)
+
+    def test_redo_drops_the_saved_window_and_keeps_the_test(self):
+        with self.assertRaisesRegex(ValueError, "no saved window"):
+            self.controller.redo_window()
+        self.controller.start_window(True)
+        self.publish(2, self.drifted(.1))
+        self.publish(5)
+        self.controller.finish_window()
+        capture_id = self.controller.experiment.pending.get("capture_id")
+        self.controller.redo_window()
+        pending = self.controller.experiment.pending
+        self.assertEqual((pending["number"], pending["status"]), (1, "pending"))
+        self.assertNotIn("window", pending)
+        self.assertNotEqual(pending["capture_id"], capture_id)
+        self.controller.start_window(True)
+        self.publish(7)
+        self.publish(11)
+        self.assertNotIn("flow_deviations", self.controller.finish_window())
+
+    def test_flow_tolerances_are_bounded_remembered_and_fixed_during_a_window(self):
+        from PySide6.QtCore import QSettings
+        store = QSettings(str(Path(self.directory.name) / "optimiser.ini"),
+                          QSettings.Format.IniFormat)
+        controller = OptimiserController(self.session, preferences=store)
+        self.addCleanup(controller.shutdown)
+        self.assertEqual(controller.tolerance_for("nh3_rich"), (.03, .05))
+        for relative, absolute in ((.6, .05), (-.01, .05), (.03, 0), (.03, 51), (float("nan"), .05)):
+            with self.subTest(relative=relative, absolute=absolute), self.assertRaises(ValueError):
+                controller.set_flow_tolerance("nh3_rich", relative, absolute)
+        with self.assertRaises(ValueError):
+            controller.set_flow_tolerance("no_such_meter", .03, .05)
+        controller.set_flow_tolerance("nh3_rich", .1, .2)
+        again = OptimiserController(self.session, preferences=store)
+        self.addCleanup(again.shutdown)
+        self.assertEqual(again.tolerance_for("nh3_rich"), (.1, .2))
+        self.assertEqual(again.tolerance_for("h2_rich"), (.03, .05))
+        store.setValue("flow_tolerance/nh3_rich/relative", 9)
+        fallback = OptimiserController(self.session, preferences=store)
+        self.addCleanup(fallback.shutdown)
+        self.assertEqual(fallback.tolerance_for("nh3_rich"), (.03, .05))
+        again.reset_flow_tolerances()
+        cleared = OptimiserController(self.session, preferences=store)
+        self.addCleanup(cleared.shutdown)
+        self.assertEqual(cleared.flow_tolerances, {})
+
+        self.controller.start_window(True)
+        for change in (lambda: self.controller.set_flow_tolerance("nh3_rich", .1, .2),
+                       self.controller.reset_flow_tolerances):
+            with self.assertRaisesRegex(ValueError, "before changing a flow tolerance"):
+                change()
+        self.assertEqual(self.controller.tolerance_for("nh3_rich"), (.03, .05))
+
+    def test_the_tolerances_tab_edits_each_meter_and_locks_during_a_window(self):
+        pane = OptimiserPane(self.controller)
+        self.addCleanup(pane.close)
+        self.assertEqual(pane.tabs.tabText(pane.tabs.count() - 1), "Tolerances")
+        percent, slpm = pane.tolerance_boxes["rich_air"]
+        self.assertEqual((percent.value(), slpm.value()), (3.0, .05))
+        self.assertEqual(pane.tolerance_units["rich_air"].text(), "C")
+        self.assertEqual(pane.tolerance_units["h2_lean"].text(), "—")
+        percent.setValue(7.5)
+        slpm.setValue(.2)
+        self.assertEqual(self.controller.tolerance_for("rich_air"), (.075, .2))
+        self.assertEqual(self.controller.tolerance_for("nh3_rich"), (.03, .05))
+        self.assertIn("Air Stage 1 tolerance set to ±7.5%", pane.status.text())
+        self.controller.start_window(True)
+        self.assertFalse(percent.isEnabled() or pane.tolerance_reset_button.isEnabled())
+        self.controller.cancel_window()
+        pane.tolerance_reset_button.click()
+        self.assertEqual((percent.value(), slpm.value()), (3.0, .05))
+
+    def test_the_page_shows_how_far_off_a_window_was_and_offers_a_redo(self):
+        pane = OptimiserPane(self.controller)
+        self.addCleanup(pane.close)
+        self.assertTrue(pane.deviation_label.isHidden())
+        self.assertFalse(pane.redo_button.isEnabled())
+        self.controller.start_window(True)
+        self.publish(2, self.drifted(.1))
+        self.assertIn("the window keeps recording", pane.deviation_label.text())
+        self.publish(5)
+        self.controller.finish_window()
+        self.assertFalse(pane.deviation_label.isHidden())
+        self.assertIn("NH3 Stage 1: flow off by up to +", pane.deviation_label.text())
+        self.assertIn("(+10.0%)", pane.deviation_label.text())
+        self.assertTrue(pane.redo_button.isEnabled() and pane.save_button.isEnabled())
+        with patch("flow_controller.ui.qt_optimiser.QMessageBox.question",
+                   return_value=QMessageBox.StandardButton.Yes):
+            pane.redo_button.click()
+        self.assertNotIn("window", self.controller.experiment.pending)
+        self.assertTrue(pane.deviation_label.isHidden())
+        self.assertFalse(pane.redo_button.isEnabled())
 
     def test_worker_returns_one_persisted_trial_without_actuation(self):
         self.controller.invalidate("Skip fixture point")
@@ -664,7 +850,7 @@ class QtOptimiserTests(unittest.TestCase):
         pane = OptimiserPane(self.controller)
         self.addCleanup(pane.close)
         self.assertEqual([pane.tabs.tabText(i) for i in range(pane.tabs.count())],
-                         ["Model", "History", "Maps", "Response time"])
+                         ["Model", "History", "Maps", "Response time", "Tolerances"])
         self.assertIs(pane.splitter.widget(1), pane.tabs.parentWidget())
         self.assertTrue(pane.splitter.widget(0).isAncestorOf(pane.lane_scroll))
         self.assertTrue(pane.splitter.widget(0).isAncestorOf(pane.ask_button))

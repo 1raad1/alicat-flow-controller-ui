@@ -15,15 +15,20 @@ from PySide6.QtCore import QObject, QThread, QTimer, Signal
 from .analyser_response_controller import AnalyserResponseController
 from .campaign_export import (PHASE_DELAY, PHASE_WINDOW, WindowRecorder, initial_test_folders,
                               initial_tests_folder)
-from .optimisation import Experiment, MeasurementWindow, FLOW_ABS_TOL, FLOW_REL_TOL, atomic_save
+from .optimisation import (Experiment, MeasurementWindow, FLOW_ABS_TOL, FLOW_REL_TOL, atomic_save,
+                           checked_flow_tolerance, deviation_lines, flow_band)
 from ..domain.bayesian import finite, suggest
 from ..domain.convergence import DEFAULT_CONSECUTIVE, DEFAULT_MIN_IMPROVEMENT_PPM
 from ..domain.pressure import load_pressure_result, process_pressure_file
 from ..domain.tdms_capture import (validate_tdms_source, folder_snapshot, find_tdms_capture,
                                    index_tdms_folder, locate_tdms_capture, match_tdms_capture,
                                    match_tdms_capture_indexed, process_tdms_capture)
-from ..domain.roles import ROLE_MAP
+from ..domain.roles import ROLE_LABELS, ROLE_MAP
 from mexa_bridge.records import LiveWindow, epoch
+
+
+class MissedReading(ValueError):
+    """One controller gave no usable reading on one pass; the pass is skipped."""
 
 
 def _project_trials_for_suggest(trials):
@@ -176,9 +181,16 @@ class OptimiserController(QObject):
     progress = Signal(str)
     targets_ready = Signal(object)
 
-    def __init__(self, session, parent=None, *, clock=time.monotonic):
+    def __init__(self, session, parent=None, *, clock=time.monotonic, preferences=None):
         super().__init__(parent)
         self.session = session
+        # ``preferences`` is a QSettings to keep the operator's choices in; with
+        # none, they last only as long as this controller.
+        self._preferences = preferences
+        self.flow_tolerances = self._remembered_tolerances()
+        self._was_off = False
+        self._faults = 0   # controller communication faults in the open window
+        self._missed = 0   # passes skipped in it because a reading was missing
         self.experiment = None
         self.worker = None
         self.pressure_worker = None
@@ -220,10 +232,128 @@ class OptimiserController(QObject):
         self._freshness_timer.start()
         for signal in (session.assignments_changed, session.mode_changed,
                        session.connection_changed, session.monitoring_changed,
-                       session.communication_fault, session.sequence_state_changed,
+                       session.sequence_state_changed,
                        session.max_flow_changed, session.unit_ramp_changed,
                        session.zero_started):
             signal.connect(self._configuration_changed)
+        session.communication_fault.connect(self._communication_fault)
+
+    # -- how far each flow meter may sit from its target ----------------
+    def _remembered_tolerances(self):
+        """The tolerances the operator set earlier, by role; a bad entry is dropped."""
+        found = {}
+        if self._preferences is None:
+            return found
+        for role in ROLE_LABELS:
+            relative = self._preferences.value(f"flow_tolerance/{role}/relative")
+            absolute = self._preferences.value(f"flow_tolerance/{role}/absolute_slpm")
+            if relative is None or absolute is None:
+                continue
+            try:
+                found[role] = checked_flow_tolerance(float(relative), float(absolute))
+            except (ValueError, TypeError):
+                pass
+        return found
+
+    def tolerance_for(self, role):
+        """``(relative, absolute)`` for one role: the operator's, else the default."""
+        return self.flow_tolerances.get(role, (FLOW_REL_TOL, FLOW_ABS_TOL))
+
+    def set_flow_tolerance(self, role, relative, absolute):
+        """Set one flow meter's tolerance: a fraction of its target, and SLPM.
+
+        A flow is within tolerance when it is within the larger of the two.
+        One window is measured with one set, so none changes while one is open.
+        """
+        if role not in ROLE_LABELS:
+            raise ValueError("Unknown flow-meter role.")
+        tolerance = checked_flow_tolerance(relative, absolute)
+        if tolerance == self.tolerance_for(role):
+            return
+        response = getattr(self, "response", None)
+        if self.capture or self.settle_wait or (response and response.active):
+            raise ValueError("Finish or discard the measurement before changing a flow tolerance.")
+        self.flow_tolerances[role] = tolerance
+        if self._preferences is not None:
+            self._preferences.setValue(f"flow_tolerance/{role}/relative", tolerance[0])
+            self._preferences.setValue(f"flow_tolerance/{role}/absolute_slpm", tolerance[1])
+        self._say(f"{ROLE_LABELS[role]} tolerance set to ±{tolerance[0] * 100:g}% of its target "
+                  f"or ±{tolerance[1]:g} SLPM, whichever is larger.")
+        self.changed.emit()
+
+    def reset_flow_tolerances(self):
+        """Put every flow meter back on the default tolerance."""
+        response = getattr(self, "response", None)
+        if self.capture or self.settle_wait or (response and response.active):
+            raise ValueError("Finish or discard the measurement before changing a flow tolerance.")
+        self.flow_tolerances = {}
+        if self._preferences is not None:
+            self._preferences.remove("flow_tolerance")
+        self._say(f"Every flow tolerance reset to ±{FLOW_REL_TOL * 100:g}% of its target or "
+                  f"±{FLOW_ABS_TOL:g} SLPM, whichever is larger.")
+        self.changed.emit()
+
+    def flow_band(self, role, target):
+        """How far the meter in ``role`` may sit from ``target`` now, in SLPM."""
+        return flow_band(target, self.tolerance_for(role))
+
+    def _off_target(self, targets, flows, setpoints):
+        """In words, each meter that is outside its tolerance on these readings."""
+        found = []
+        for role, target in targets.items():
+            band = self.flow_band(role, target)
+            flow_error, setpoint_error = flows[role] - target, setpoints[role] - target
+            if abs(flow_error) > band:
+                found.append(f"{ROLE_LABELS.get(role, role)} reads {flows[role]:g} SLPM, "
+                             f"{flow_error:+.3g} from its target of {target:g} ± {band:.3g}")
+            elif abs(setpoint_error) > (1e-6 if target == 0 else band):
+                found.append(f"{ROLE_LABELS.get(role, role)} setpoint is {setpoints[role]:g} SLPM, "
+                             f"{setpoint_error:+.3g} from its target of {target:g}")
+        return found
+
+    def _off_target_note(self, targets, flows, setpoints):
+        found = self._off_target(targets, flows, setpoints)
+        return (" Outside tolerance, recorded anyway: " + "; ".join(found) + ".") if found else ""
+
+    @property
+    def window_deviations(self):
+        """What the open window has recorded outside tolerance so far, in lines."""
+        if self.capture is None:
+            return []
+        return deviation_lines(self.capture.deviations, self.capture.targets,
+                               len(self.capture.rows)) + self._fault_lines(
+                                   self._faults, self._missed)
+
+    @staticmethod
+    def _fault_lines(faults, missed):
+        lines = []
+        if faults:
+            lines.append(f"{faults} controller communication fault{'s' if faults != 1 else ''} "
+                         "during the window")
+        if missed:
+            lines.append(f"{missed} pass{'es' if missed != 1 else ''} skipped for a missing reading")
+        return lines
+
+    @staticmethod
+    def saved_window_deviations(window):
+        """What a saved window recorded outside tolerance, in lines."""
+        if not window:
+            return []
+        return deviation_lines(window.get("flow_deviations"), window.get("target_flows") or {},
+                               window.get("samples")) + OptimiserController._fault_lines(
+                                   window.get("communication_faults", 0),
+                                   window.get("missed_passes", 0))
+
+    def _communication_fault(self, message):
+        """A controller read or write went wrong.  The window carries on.
+
+        The pass a reading is missing from is skipped, and a meter that stays
+        silent ends the window through the telemetry-gap rule.
+        """
+        if self.capture is not None or self.settle_wait is not None:
+            self._faults += 1
+            self.session._log(f"Measurement window continues after a controller fault: {message}.")
+            self.changed.emit()
 
     # -- a burner photo with each window --------------------------------
     @property
@@ -284,10 +414,14 @@ class OptimiserController(QObject):
                 "discarded or the test was already saved. The file is kept.")
 
     def _photo_failed(self, number, message):
-        self.session._log(f"Burner photo failed for test {number}: {message} "
-                          "The measurement window continues.")
-        self._say(f"Burner photo for test {number} failed: {message} "
-                  "The measurement window continues.")
+        self.session._log(f"Burner photo failed for test {number}: {message}")
+        if self.capture is not None or self.settle_wait is not None:
+            # Only while its window is open: afterwards the status line holds
+            # what became of the window, which matters more than the photo.
+            self._say(f"Burner photo for test {number} failed: {message} "
+                      "The measurement window continues.")
+        else:
+            self.changed.emit()
 
     @property
     def busy(self):
@@ -499,14 +633,18 @@ class OptimiserController(QObject):
             role = ROLE_MAP.get(tuple(pair))
             target = targets.get(role, 0.0)
             sample = samples.get(unit, {})
-            value = finite(sample.get("flow"), f"Fresh flow for unit {unit}")
-            setpoint = finite(sample.get("sp"), f"Fresh setpoint for unit {unit}")
-            tolerance = max(FLOW_ABS_TOL, FLOW_REL_TOL * target)
-            setpoint_tolerance = 1e-6 if target == 0 else tolerance
-            if abs(value - target) > tolerance or abs(setpoint - target) > setpoint_tolerance:
-                if role not in targets:
+            try:
+                value = finite(sample.get("flow"), f"Fresh flow for unit {unit}")
+                setpoint = finite(sample.get("sp"), f"Fresh setpoint for unit {unit}")
+            except ValueError as exc:
+                raise MissedReading(f"Unit {unit} gave no reading on this pass: {exc}") from None
+            # A meter that is part of the test may be off its target: that is
+            # recorded with the window, not refused. A line outside the test
+            # must be off, because a lit pilot is a different condition.
+            if role not in targets:
+                tolerance = self.flow_band(role, 0.0)
+                if abs(value) > tolerance or abs(setpoint) > 1e-6:
                     raise ValueError(f"Unit {unit}: pilot and all additional gas lines must be off for this measurement.")
-                raise ValueError(f"Unit {unit} is not at the proposed condition. Re-settle before measuring.")
             if role in targets:
                 flows[role] = value
                 setpoints[role] = setpoint
@@ -556,7 +694,7 @@ class OptimiserController(QObject):
             raise ValueError("Confirm that the burner and all flows are settled before arming LabVIEW.")
         if self.experiment.pending.get("window"):
             raise ValueError("This trial already has a saved window.")
-        self._checked_readings(targets)
+        _stamp, flows, setpoints = self._checked_readings(targets)
         if live:
             self.session.mexa.checked_sample()
         source = self.tdms_source
@@ -568,7 +706,8 @@ class OptimiserController(QObject):
         self.labview_armed = True
         self._labview_started = False
         self._pressure_error = None
-        self._say("LabVIEW trigger armed for this trial. Start the LabVIEW recording when ready.")
+        self._say("LabVIEW trigger armed for this trial. Start the LabVIEW recording when ready."
+                  + self._off_target_note(targets, flows, setpoints))
         self.changed.emit()
         return self.labview_request()
 
@@ -618,7 +757,12 @@ class OptimiserController(QObject):
                 if not self.session.logging_active:
                     raise ValueError("Could not open the flow CSV log. Check its destination before recording again.")
                 targets = self._pending_targets()
-                stamp, flows, setpoints = self._checked_readings(targets)
+                try:
+                    stamp, flows, setpoints = self._checked_readings(targets)
+                except MissedReading:
+                    # LabVIEW is recording now whatever one controller said on
+                    # this pass: open the window and let the next pass fill it.
+                    stamp = flows = setpoints = None
                 live = self._labview_options.get("live", False)
                 baseline = self.session.mexa.checked_sample() if live else None
                 delay = self.experiment.response_delay_seconds if live else 0.0
@@ -629,6 +773,7 @@ class OptimiserController(QObject):
                                     "response_run_id": run.get("id") if delay else None,
                                     "source": deepcopy(self._armed_tdms_source),
                                     "baseline": deepcopy(self._tdms_baseline)}
+                self._faults = self._missed = 0
                 self._begin_window(stamp, flows, setpoints=setpoints, targets=targets, baseline=baseline)
                 self._labview_started = True
                 self.session.labview_stop_deferred = True
@@ -652,6 +797,8 @@ class OptimiserController(QObject):
     def _trigger_ready(self):
         run = self._trigger_run
         if not run or run["stop"] is None or self.labview_tail_remaining_s > 0 or not self.capture:
+            return False
+        if not self.capture.stamps:
             return False
         first, last = self.capture.stamps[0], self.capture.stamps[-1]
         minimum = self.experiment.config.window_seconds
@@ -994,6 +1141,7 @@ class OptimiserController(QObject):
         baseline = self.session.mexa.checked_sample() if live else None
         self._labview_started = False
         self._pressure_error = None
+        self._faults = self._missed = 0
         delay = self.experiment.response_delay_seconds if live else 0.0
         self._recorder = WindowRecorder(self.session)
         self._recorder.add_pass(PHASE_DELAY if delay > 0 else PHASE_WINDOW)
@@ -1019,8 +1167,12 @@ class OptimiserController(QObject):
         flow_log = self.session.log_path if self.session.logging_active else None
         self.capture = MeasurementWindow(
             self.experiment.config, targets, self.session.assignments,
-            rig_context=self._measurement_context(), flow_audit_log=flow_log)
-        self.capture.add(stamp, flows, setpoints)
+            rig_context=self._measurement_context(), flow_audit_log=flow_log,
+            tolerances={role: self.tolerance_for(role) for role in targets})
+        if flows is None:  # the opening pass had a reading missing
+            self._missed += 1
+        else:
+            self.capture.add(stamp, flows, setpoints)
         if self._recorder is None:  # a LabVIEW start comes straight here
             self._recorder = WindowRecorder(self.session)
         self._recorder.add_pass(PHASE_WINDOW)
@@ -1030,7 +1182,8 @@ class OptimiserController(QObject):
         photo = self._request_photo()
         self._say(("Capturing flows and new MEXA samples. Keep the pilot off and condition steady."
                    if live else "Capturing flows. Average raw dry NO and O2 over the same window.")
-                  + photo)
+                  + photo
+                  + (self._off_target_note(targets, flows, setpoints) if flows is not None else ""))
         self.changed.emit()
 
     def _sample(self, _generation):
@@ -1039,7 +1192,14 @@ class OptimiserController(QObject):
         if self.capture is None:
             return
         try:
-            stamp, flows, setpoints = self._checked_readings(self.capture.targets)
+            try:
+                stamp, flows, setpoints = self._checked_readings(self.capture.targets)
+            except MissedReading as exc:
+                # One pass without a reading is left out of the averages. The
+                # gap rule below ends the window if the readings stay away.
+                self._missed += 1
+                self.progress.emit(f"Capturing: pass skipped. {exc}")
+                return
             if (self.capture.stamps and
                     (stamp - self.capture.stamps[-1]).total_seconds() > max(5, 3 * self.session.poll_interval_s)):
                 raise ValueError("A gap in flow telemetry interrupted the measurement.")
@@ -1050,9 +1210,14 @@ class OptimiserController(QObject):
             if self.mexa_capture:
                 self.session.mexa.checked_sample()
             elapsed = (self.capture.stamps[-1] - self.capture.stamps[0]).total_seconds()
+            now_off = deviation_lines(self.capture.latest, self.capture.targets)
             self.progress.emit(f"Capturing: {elapsed:.0f} / {self.experiment.config.window_seconds:g} s minimum; "
                                f"{len(self.capture.rows)} fresh passes"
-                               + (f"; {len(self.mexa_capture.samples)} MEXA samples" if self.mexa_capture else ""))
+                               + (f"; {len(self.mexa_capture.samples)} MEXA samples" if self.mexa_capture else "")
+                               + (". Outside tolerance now: " + "; ".join(now_off) if now_off else ""))
+            if bool(self.capture.latest) != self._was_off:
+                self._was_off = bool(self.capture.latest)
+                self.changed.emit()
             self._maybe_finish_trigger()
         except ValueError as exc:
             self.cancel_window(f"Window discarded: {exc}")
@@ -1063,8 +1228,15 @@ class OptimiserController(QObject):
         trigger = self._trigger_run
         if trigger and not self._trigger_ready():
             raise ValueError("Wait for LabVIEW stop and the complete delayed NO window; keep the condition steady.")
-        self._checked_readings(self.capture.targets)
+        try:
+            self._checked_readings(self.capture.targets)
+        except MissedReading:
+            pass  # the last pass is missing one reading; the passes kept are whole
         window = self.capture.finish(end_context=self._measurement_context())
+        if self._faults:
+            window["communication_faults"] = self._faults
+        if self._missed:
+            window["missed_passes"] = self._missed
         if self.mexa_capture:
             self.session.mexa.checked_sample()
             no_window = dict(window, start=trigger["no_start"].isoformat()) if trigger else window
@@ -1105,8 +1277,14 @@ class OptimiserController(QObject):
         if self._labview_log_owned is not None and self.session.log_path == self._labview_log_owned:
             self.session._udp_stop_logging()
         self._labview_log_owned = None
+        self._faults = self._missed = 0
+        self._was_off = False
+        off = self.saved_window_deviations(window)
         self._say(("Window saved with MEXA means. Review the result and confirm the reporting basis."
                    if window.get("mexa") else "Window saved. Enter its matching uncorrected dry NO and O2 averages.")
+                  + (" It was not within tolerance throughout: " + "; ".join(off)
+                     + ". Save the result to keep it, or press Redo window to measure again."
+                     if off else "")
                   + samples_note)
         self.changed.emit()
         if trigger and trigger["source"]:
@@ -1118,8 +1296,25 @@ class OptimiserController(QObject):
                 self._pressure_failed(f"NO window saved; TDMS check needs attention: {exc}")
         return window
 
+    def redo_window(self):
+        """Drop the saved window of the test in hand and make it ready to measure again."""
+        self._require_idle()
+        experiment = self._require_experiment()
+        number = (experiment.pending or {}).get("number")
+        experiment.discard_window()
+        self.disarm_labview()
+        self._pressure_error = None
+        self._labview_started = False
+        self.session._log(f"Saved window of test {number} dropped at the operator's request.")
+        self._say(f"Saved window of test {number} dropped. Re-settle, then measure the test again.")
+        self.changed.emit()
+
     def cancel_window(self, reason="Window discarded. Re-settle before starting another window."):
         abandoned = self.capture is not None or self.settle_wait is not None
+        if abandoned:
+            self.session._log(str(reason))  # the status line keeps only the latest message
+        self._faults = self._missed = 0
+        self._was_off = False
         self.capture = None
         self.mexa_capture = None
         self.settle_wait = None
@@ -1183,7 +1378,10 @@ class OptimiserController(QObject):
         if self.settle_wait:
             try:
                 baseline = self.session.mexa.checked_sample()
-                stamp, flows, setpoints = self._checked_readings(self.settle_wait["targets"])
+                try:
+                    stamp, flows, setpoints = self._checked_readings(self.settle_wait["targets"])
+                except MissedReading:
+                    return  # try again on the next tick
                 elapsed = self._clock() - self.settle_wait["started"]
                 remaining = max(0.0, self.settle_wait["delay_s"] - elapsed)
                 if remaining > 0:
@@ -1203,15 +1401,22 @@ class OptimiserController(QObject):
         if self.mexa_capture:
             try:
                 self.session.mexa.checked_sample()
-                self._checked_readings(self.capture.targets)
+                self._recheck_readings()
             except ValueError as exc:
                 self.cancel_window(f"Window discarded: {exc}")
         if self._trigger_run:
             try:
-                self._checked_readings(self.capture.targets)
+                self._recheck_readings()
                 self._maybe_finish_trigger()
             except ValueError as exc:
                 self.cancel_window(f"Window discarded: {exc}")
+
+    def _recheck_readings(self):
+        """Between passes: is the rig still in a state the window may go on in?"""
+        try:
+            self._checked_readings(self.capture.targets)
+        except MissedReading:
+            pass  # counted when the pass itself arrives
 
     def complete(self, no_ppm, o2_percent, no_sem=None, notes="", basis_confirmed=False):
         self._require_idle()
