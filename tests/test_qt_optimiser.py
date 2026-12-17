@@ -705,6 +705,12 @@ class QtOptimiserTests(unittest.TestCase):
         self.controller.cancel_window()
         pane.tolerance_reset_button.click()
         self.assertEqual((percent.value(), slpm.value()), (3.0, .05))
+        pane.tolerance_all_percent.setValue(5)
+        pane.tolerance_all_slpm.setValue(.1)
+        pane.tolerance_reset_button.click()
+        self.assertEqual((percent.value(), slpm.value()), (5.0, .1))
+        self.assertEqual(self.controller.tolerance_for("nh3_rich"), (.05, .1))
+        self.assertIn("Every flow tolerance set to ±5%", pane.status.text())
 
     def test_the_page_shows_how_far_off_a_window_was_and_offers_a_redo(self):
         pane = OptimiserPane(self.controller)

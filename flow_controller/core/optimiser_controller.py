@@ -281,6 +281,21 @@ class OptimiserController(QObject):
                   f"or ±{tolerance[1]:g} SLPM, whichever is larger.")
         self.changed.emit()
 
+    def set_all_flow_tolerances(self, relative, absolute):
+        """Put every flow meter on one tolerance: a fraction of its target, and SLPM."""
+        tolerance = checked_flow_tolerance(relative, absolute)
+        response = getattr(self, "response", None)
+        if self.capture or self.settle_wait or (response and response.active):
+            raise ValueError("Finish or discard the measurement before changing a flow tolerance.")
+        self.flow_tolerances = {role: tolerance for role in ROLE_LABELS}
+        if self._preferences is not None:
+            for role in ROLE_LABELS:
+                self._preferences.setValue(f"flow_tolerance/{role}/relative", tolerance[0])
+                self._preferences.setValue(f"flow_tolerance/{role}/absolute_slpm", tolerance[1])
+        self._say(f"Every flow tolerance set to ±{tolerance[0] * 100:g}% of its target or "
+                  f"±{tolerance[1]:g} SLPM, whichever is larger.")
+        self.changed.emit()
+
     def reset_flow_tolerances(self):
         """Put every flow meter back on the default tolerance."""
         response = getattr(self, "response", None)

@@ -2132,8 +2132,25 @@ class OptimiserPane(QWidget):
         layout.addLayout(grid)
         line = QHBoxLayout()
         self.tolerance_reset_button = self._button(
-            f"Reset all to {FLOW_REL_TOL * 100:g} % / {FLOW_ABS_TOL:g} SLPM",
-            self.controller.reset_flow_tolerances, line, compact=True)
+            "Set all to", self._set_all_tolerances, line, compact=True)
+        self.tolerance_all_percent = QDoubleSpinBox()
+        self.tolerance_all_percent.setDecimals(1)
+        self.tolerance_all_percent.setSingleStep(0.5)
+        self.tolerance_all_percent.setRange(
+            FLOW_REL_TOL_RANGE[0] * 100, FLOW_REL_TOL_RANGE[1] * 100)
+        self.tolerance_all_percent.setSuffix(" %")
+        self.tolerance_all_percent.setValue(FLOW_REL_TOL * 100)
+        self.tolerance_all_percent.setAccessibleName("Tolerance for every meter, percent of target")
+        self.tolerance_all_slpm = QDoubleSpinBox()
+        self.tolerance_all_slpm.setDecimals(3)
+        self.tolerance_all_slpm.setSingleStep(0.05)
+        self.tolerance_all_slpm.setRange(*FLOW_ABS_TOL_RANGE)
+        self.tolerance_all_slpm.setSuffix(" SLPM")
+        self.tolerance_all_slpm.setValue(FLOW_ABS_TOL)
+        self.tolerance_all_slpm.setAccessibleName("Tolerance for every meter, SLPM")
+        line.addWidget(self.tolerance_all_percent)
+        line.addWidget(_plain_note("or"))
+        line.addWidget(self.tolerance_all_slpm)
         line.addStretch(1)
         layout.addLayout(line)
         layout.addWidget(note(
@@ -2150,6 +2167,10 @@ class OptimiserPane(QWidget):
             role, percent.value() / 100, slpm.value()))
         self._refresh_tolerances(self.controller, None)
 
+    def _set_all_tolerances(self):
+        self.controller.set_all_flow_tolerances(
+            self.tolerance_all_percent.value() / 100, self.tolerance_all_slpm.value())
+
     def _refresh_tolerances(self, c, measuring):
         """Show the controller's tolerances without sending them back to it."""
         assignments = c.session.assignments
@@ -2165,7 +2186,9 @@ class OptimiserPane(QWidget):
             unit = assignments.get(role)
             self.tolerance_units[role].setText(str(unit) if unit else "—")
         if measuring is not None:
-            self.tolerance_reset_button.setEnabled(not measuring)
+            for widget in (self.tolerance_reset_button, self.tolerance_all_percent,
+                           self.tolerance_all_slpm):
+                widget.setEnabled(not measuring)
 
     def _response_said(self, text, *, refused=False):
         """Show the response test's latest word on its own tab.
