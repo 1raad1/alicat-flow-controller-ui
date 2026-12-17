@@ -233,6 +233,21 @@ class ControlReviewRegressionTests(unittest.TestCase):
                 self.assertLessEqual(steps, MAX_RAMP_STEPS)
                 self.assertAlmostEqual(steps * interval, max(0.5, duration))
 
+    def test_a_batch_ramp_replaces_the_units_own_ramp_setting(self):
+        self.session._live_samples['A'] = {'flow': 0.0}
+        self.session._ramps.start = Mock(return_value=True)
+        for prefs in ({'ramp': 0.01, 'ramp_off': False}, {'ramp_off': True}):
+            with self.subTest(prefs=prefs):
+                self.session.unit_prefs = {'A': dict(prefs)}
+                self.assertTrue(self.session.set_role_setpoint(
+                    'nh3_rich', 10.0, seconds=20.0))
+                args = self.session._ramps.start.call_args.args
+                self.assertAlmostEqual(args[2] * args[3], 20.0)
+                self.assertTrue(self.session.set_role_setpoint(
+                    'nh3_rich', 10.0, rate=2.0))
+                args = self.session._ramps.start.call_args.args
+                self.assertAlmostEqual(args[2] * args[3], 5.0)
+
     def test_declared_slow_rate_reaches_scheduler_without_acceleration(self):
         self.session._live_samples['A'] = {'flow': 0.0}
         self.session.unit_prefs = {'A': {'ramp': 0.01, 'ramp_off': False}}

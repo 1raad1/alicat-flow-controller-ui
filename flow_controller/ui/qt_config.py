@@ -41,6 +41,11 @@ DEFAULTS = {
     # The key of each batch command, as Qt writes a key ('F5', 'Ctrl+F9').
     # '' leaves a command with no key.  Set in the window, under the gear.
     'keys': {'set_all': 'F5', 'zero_fuel': 'F9', 'zero_all': 'F12'},
+    # Set all flows' own ramp, set on the button itself.  ``mode`` is
+    # 'duration' (every line takes ``seconds``) or 'rate' (every line moves
+    # at ``rate`` SLPM/s).  Each mode keeps its own figure.
+    'batch_ramp': {'on': False, 'mode': 'duration', 'seconds': 10.0,
+                   'rate': 0.5},
     'font': {
         # Split family from fallback so the settings dialog can drive the
         # family with an installed-font dropdown while the fallback chain --
@@ -345,6 +350,44 @@ def save_keys(keys, config_path=None):
     raw = loaded if isinstance(loaded, dict) else {}
     raw['keys'] = {name: str(keys.get(name, default) or '')
                    for name, default in DEFAULTS['keys'].items()}
+    return save(raw, target)
+
+
+#: The least and most Set all flows' ramp may be asked for.
+BATCH_RAMP_SECONDS = (0.5, 3600.0)
+BATCH_RAMP_RATE = (0.001, 100.0)
+
+
+def batch_ramp(config):
+    """Set all flows' ramp out of ``config``, with every figure in range."""
+    raw = config.get('batch_ramp')
+    raw = raw if isinstance(raw, dict) else {}
+    default = DEFAULTS['batch_ramp']
+
+    def figure(name, limits):
+        try:
+            value = float(raw.get(name, default[name]))
+        except (TypeError, ValueError):
+            value = default[name]
+        if value != value:
+            value = default[name]
+        return max(limits[0], min(limits[1], value))
+
+    return {'on': raw.get('on') is True,
+            'mode': 'rate' if raw.get('mode') == 'rate' else 'duration',
+            'seconds': figure('seconds', BATCH_RAMP_SECONDS),
+            'rate': figure('rate', BATCH_RAMP_RATE)}
+
+
+def save_batch_ramp(ramp, config_path=None):
+    """Record Set all flows' ramp, leaving the rest of the file.
+
+    Returns an error string, or None.
+    """
+    target = Path(config_path) if config_path else path()
+    loaded = load_json_pref(target, path)
+    raw = loaded if isinstance(loaded, dict) else {}
+    raw['batch_ramp'] = batch_ramp({'batch_ramp': ramp})
     return save(raw, target)
 
 

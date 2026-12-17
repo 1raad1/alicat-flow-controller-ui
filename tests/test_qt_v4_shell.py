@@ -1342,6 +1342,86 @@ class ShellTests(unittest.TestCase):
             self.assertFalse(preview.isVisible())
             self.assertIs(window._tabs.currentWidget(), window.connection_tab)
 
+    def _ramp_send(self, tab):
+        """Hold the send across with one field changed; how it was sent."""
+        self._readings({unit: 2.0 for unit in SELECTION})
+        for card in tab._cards.values():
+            card.entry.setText('2.0')
+        tab._cards['A'].entry.setText('3.5')
+        with patch.object(tab, 'send_all') as send, \
+                patch.object(HoldButton, 'HOLD_MS', 30):
+            self.assertTrue(self.window._send_button.begin_hold())
+            QTest.qWait(200)
+        return send
+
+    def test_the_send_ramps_every_line_once_its_ramp_is_turned_on(self):
+        window = self.window
+        tab = window.operation_tab
+        word = window._ramp_hint
+        fuel = window._safety.buttons['ZERO FUEL']
+        self.assertEqual(word.text(), 'Ramp off')
+        self.assertFalse(window._ramp_options.isVisible())
+        self._ramp_send(tab).assert_called_once_with()
+        stops_at = fuel.mapTo(window, QPoint(0, 0))
+
+        # The word is clicked, and a click on it is not a hold of the button.
+        QTest.mouseClick(word, Qt.MouseButton.LeftButton)
+        self.app.processEvents()
+        self.assertFalse(window._send_button.is_holding())
+        self.assertEqual(word.text(), 'Ramp on')
+        self.assertTrue(window._ramp_options.isVisible())
+        self.assertEqual(fuel.mapTo(window, QPoint(0, 0)), stops_at)
+        self.assertIs(qt_config.batch_ramp(qt_config.load()[0])['on'], True)
+        self._ramp_send(tab).assert_called_once_with(seconds=10.0)
+
+        # The preview says how the lines would be moved.
+        window._send_button.hovered.emit(True)
+        words = [widget.text()
+                 for widget in window.send_preview.findChildren(QLabel)]
+        self.assertIn('Hold to ramp 1 flow over 10 s', words)
+        window._send_button.hovered.emit(False)
+
+        # A figure typed over, then the unit clicked for the other mode.
+        options = window._ramp_options
+        options.entry.setText('25')
+        options.entry.editingFinished.emit()
+        self._ramp_send(tab).assert_called_once_with(seconds=25.0)
+        QTest.mouseClick(options.unit, Qt.MouseButton.LeftButton)
+        self.assertEqual(options.unit.text(), 'SLPM/s')
+        self._ramp_send(tab).assert_called_once_with(rate=0.5)
+        self.assertEqual(qt_config.batch_ramp(qt_config.load()[0]), {
+            'on': True, 'mode': 'rate', 'seconds': 25.0, 'rate': 0.5})
+
+        # Something that is not a figure leaves the one in force.
+        options.entry.setText('fast')
+        options.entry.editingFinished.emit()
+        self.assertEqual(options.entry.text(), '0.5')
+
+        QTest.mouseClick(word, Qt.MouseButton.LeftButton)
+        self.assertEqual(word.text(), 'Ramp off')
+        self._ramp_send(tab).assert_called_once_with()
+
+    def test_a_ramped_send_reaches_the_session_past_each_units_own_ramp(self):
+        window = self.window
+        tab = window.operation_tab
+        self._readings({unit: 2.0 for unit in SELECTION})
+        for card in tab._cards.values():
+            card.entry.setText('2.0')
+        tab._cards['A'].entry.setText('3.5')
+        with patch.object(self.session, 'set_role_setpoint') as set_role:
+            tab.send_all(rate=0.25)
+            tab.send_all()
+        ramped = set_role.call_args_list[:len(SELECTION)]
+        plain = set_role.call_args_list[len(SELECTION):]
+        self.assertTrue(all(call.kwargs == {'rate': 0.25} for call in ramped))
+        self.assertTrue(all(call.kwargs == {} for call in plain))
+        # The pilot would be moved quicker than its own card would move it.
+        tab._cards['G'].entry.setText('4.0')
+        self.assertEqual(
+            tab.lines_ramped_faster_than_protected(seconds=2.0), ['CH4'])
+        self.assertEqual(
+            tab.lines_ramped_faster_than_protected(seconds=60.0), [])
+
     def test_a_field_that_changes_during_the_hold_stops_the_send(self):
         window = self.window
         tab = window.operation_tab

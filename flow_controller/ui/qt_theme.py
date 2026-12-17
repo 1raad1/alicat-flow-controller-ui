@@ -498,6 +498,27 @@ QLabel[face="mono"] {{ font-family: {FONT_MONO}; }}
 #KeyHint[on="StopAll"] {{ color: {mix('#ffffff', STOP, 0.62)}; }}
 #KeyHint:disabled {{ color: rgba(255, 255, 255, 44); }}
 
+/* The send's own ramp.  "Ramp off" or "Ramp on" before the key, written as
+   the key is and brighter while it is on; and, while it is on, the figure
+   and its unit in the tray the shortened button sits in. */
+#RampHint {{ font-size: {pt(8)}pt; color: {TEXT_DIM}; }}
+#RampHint[on="accent"] {{ color: {mix(ON_ACCENT, ACCENT, 0.6)}; }}
+#RampHint[on="plain"] {{ color: {mix(ACCENT_LINE, BG, 0.6)}; }}
+#RampHint[on="accent"][lit="true"] {{ color: {ON_ACCENT}; font-weight: 600; }}
+#RampHint[on="plain"][lit="true"] {{ color: {ACCENT_LINE}; font-weight: 600; }}
+#RampHint:disabled {{ color: rgba(255, 255, 255, 44); }}
+#SendTray[open="true"] {{
+    background-color: {rgba(hex_rgb(ACCENT_LINE) + (10,))};
+    border: 1px solid {BORDER_SOFT};
+    border-radius: {RADIUS_CONTROL}px;
+}}
+#RampUnit {{ font-size: {pt(8)}pt; color: {mix(ACCENT_LINE, BG, 0.75)}; }}
+#RampValue {{ font-family: {FONT_MONO}; font-size: {pt(9)}pt;
+              font-weight: 600; color: {ACCENT_LINE};
+              background: transparent; border: none; border-radius: 0;
+              padding: 0; min-height: 0; }}
+#RampValue:focus {{ border-bottom: 1px solid {ACCENT_LINE}; }}
+
 /* The two stops.  Zero fuel is an orange outline, Zero all a block of pure
    red: the one that shuts everything is the one the eye has to find first. */
 #StopFuel {{
