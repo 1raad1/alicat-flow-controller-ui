@@ -18,7 +18,7 @@ from PySide6.QtGui import (
     QPen, QShortcut,
 )
 from PySide6.QtWidgets import (
-    QAbstractButton, QApplication, QHBoxLayout, QLabel, QLineEdit,
+    QAbstractButton, QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSlider,
     QSplitter, QSplitterHandle, QStackedWidget, QTabBar, QTabWidget,
     QVBoxLayout, QWidget, QWidgetAction,
@@ -26,7 +26,8 @@ from PySide6.QtWidgets import (
 
 from .. import APP_VERSION
 from ..core.optimiser_controller import OptimiserController
-from ..core.session import FlowSession, SEQ_IDLE, SEQ_RECORDING, SEQ_REPLAYING
+from ..core.session import (
+    FlowSession, MANUAL_RAMP_S, SEQ_IDLE, SEQ_RECORDING, SEQ_REPLAYING)
 from . import qt_config
 from . import qt_icons
 from . import qt_motion as motion
@@ -35,8 +36,9 @@ from . import qt_theme as theme
 from .qt_connection_tab import ConnectionTab
 from .qt_logging_tab import LoggingTab
 from .qt_mexa import MexaTab
-from .qt_operation_tab import (OperationTab, SafetyBar, SendPreview,
-                               row_changes, typed_values)
+from .qt_operation_tab import (ClickLabel, OperationTab, RampOptions,
+                               SafetyBar, SendPreview, row_changes,
+                               typed_values)
 from .qt_optimiser import OptimiserTab
 from ..core.camera import DirectCamera
 from ..core.recording_photo import RecordingPhoto
@@ -203,6 +205,9 @@ class MainWindow(QMainWindow):
         #: config file here and changed by ``set_keys``; the theme's copy of
         #: the file is as old as the last change of appearance.
         self._keys = qt_shortcuts.from_config(qt_config.load()[0])
+        #: Set all flows' own ramp: whether it is on, and its two figures.
+        self._batch_ramp = qt_config.batch_ramp(qt_config.load()[0])
+        self._send_unsent = 0
         #: What the fields held when the hold in progress began.
         self._send_snapshot = None
         #: The rows read when a hold was accepted, for the preview that follows.
@@ -572,6 +577,7 @@ class MainWindow(QMainWindow):
         send.hovered.connect(self._on_send_hover)
         self._send_button = send
         self._send_hint = self._key_hint(send, 'SET ALL FLOWS', 'plain')
+        self._build_batch_ramp(stops, send)
         for key, text, name, icon_color in (
                 ('ZERO FUEL', 'Zero fuel', 'StopFuel', theme.STOP_FUEL),
                 ('ZERO ALL', 'Zero all', 'StopAll', '#ffffff')):
@@ -591,6 +597,148 @@ class MainWindow(QMainWindow):
         sidebar.page_requested.connect(self._show_page)
         self.sidebar = sidebar
         return sidebar
+
+    def _build_batch_ramp(self, stops, send):
+        """Give the send its own ramp: a word on the button, figures beside.
+
+        "Ramp off" or "Ramp on" is written before the button's key and is
+        clicked to change.  While it is on the button gives up the right of
+        its row to the figure and its unit, which lie in the tray the button
+        sits in.  The row is no taller either way, so the stops do not move.
+        """
+        word = ClickLabel('', send)
+        word.setObjectName('RampHint')
+        word.setProperty('on', 'plain')
+        word.clicked.connect(self._toggle_batch_ramp)
+        send.layout().setSpacing(theme.scale(8))
+        send.layout().insertWidget(1, word)
+        self._ramp_hint = word
+
+        tray = QFrame()
+        tray.setObjectName('SendTray')
+        line = QHBoxLayout(tray)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(0)
+        column = stops.layout()
+        place = column.indexOf(send)
+        column.removeWidget(send)
+        column.insertWidget(place, tray)
+        # Narrow enough to leave the figures their room in the slimmest
+        # sidebar; what the button says is fitted to the width it is given.
+        send.setMinimumWidth(theme.scale(56))
+        line.addWidget(send, 1)
+        options = RampOptions(
+            self._batch_ramp,
+            {RampOptions.DURATION: qt_config.BATCH_RAMP_SECONDS,
+             RampOptions.RATE: qt_config.BATCH_RAMP_RATE})
+        options.changed.connect(self._on_batch_ramp_changed)
+        line.addWidget(options)
+        self._send_tray = tray
+        self._ramp_options = options
+        send.resized.connect(self._fit_send_text)
+        self._paint_batch_ramp()
+
+    def _paint_batch_ramp(self):
+        """Dress the send's row for its ramp being on or off."""
+        on = self._batch_ramp['on']
+        self._ramp_hint.setText('Ramp on' if on else 'Ramp off')
+        self._ramp_hint.setToolTip(
+            'Set all flows ramps every line by the figure beside it, whatever '
+            'each controller\'s own ramp setting. Click to turn this off.'
+            if on else
+            'Set all flows uses each controller\'s own ramp setting. Click to '
+            'ramp every line together instead.')
+        self._ramp_options.setVisible(on)
+        for widget, name in ((self._ramp_hint, 'lit'),
+                             (self._send_tray, 'open')):
+            if widget.property(name) != on:
+                widget.setProperty(name, on)
+                widget.style().unpolish(widget)
+                widget.style().polish(widget)
+        self._fit_send_text()
+
+    def _toggle_batch_ramp(self):
+        self._send_button.cancel_hold()
+        self.send_preview.hide()
+        self._batch_ramp['on'] = not self._batch_ramp['on']
+        self._paint_batch_ramp()
+        self._save_batch_ramp()
+        pace = self._ramp_pace()
+        self.show_message(
+            f'Set all flows will ramp every line {pace}, whatever each '
+            'controller\'s own ramp setting.' if pace else
+            'Set all flows uses each controller\'s own ramp setting again.')
+
+    def _on_batch_ramp_changed(self):
+        self._send_button.cancel_hold()
+        self._batch_ramp.update(self._ramp_options.ramp())
+        self._save_batch_ramp()
+
+    def _save_batch_ramp(self):
+        error = qt_config.save_batch_ramp(self._batch_ramp)
+        if error:
+            self.show_message(f'Could not save the ramp setting: {error}')
+
+    def _ramp_args(self):
+        """What ``send_all`` is told about the ramp: nothing while it is off."""
+        ramp = self._batch_ramp
+        if not ramp['on']:
+            return {}
+        if ramp['mode'] == RampOptions.RATE:
+            return {'rate': ramp['rate']}
+        return {'seconds': ramp['seconds']}
+
+    def _ramp_pace(self):
+        """``'over 10 s'`` or ``'at 0.5 SLPM/s'``, or ``''`` while it is off."""
+        args = self._ramp_args()
+        if 'seconds' in args:
+            return f"over {args['seconds']:g} s"
+        if 'rate' in args:
+            return f"at {args['rate']:g} SLPM/s"
+        return ''
+
+    def _present_send(self, rows, state=SendPreview.IDLE):
+        """Show the send's preview, saying how it would be ramped if it is."""
+        args = self._ramp_args()
+        if not args:
+            self.send_preview.present(rows, self._send_button, state)
+            return
+        note = ('Every line arrives together. ' if 'seconds' in args else '')
+        note += 'Each controller\'s own ramp setting is not used.'
+        fast = self.operation_tab.lines_ramped_faster_than_protected(**args)
+        if fast:
+            note += (f" {', '.join(fast)} would move faster than the "
+                     f'{MANUAL_RAMP_S:g} s a pilot or air line otherwise '
+                     'takes.')
+        self.send_preview.present(rows, self._send_button, state,
+                                  ramp=self._ramp_pace(), ramp_note=note)
+
+    def _fit_send_text(self):
+        """Write as much of the send's name as its width has room for.
+
+        Only while its ramp is on, when the button has given part of its row
+        away.  Otherwise it says what it has always said.
+        """
+        button = getattr(self, '_send_button', None)
+        if button is None or not hasattr(self, '_ramp_hint'):
+            return
+        count = f' · {self._send_unsent}' if self._send_unsent else ''
+        text = f' Set all flows{count}'
+        if self._batch_ramp['on']:
+            line = button.layout()
+            taken = (self._ramp_hint.sizeHint().width()
+                     + self._send_hint.sizeHint().width() + line.spacing()
+                     + line.contentsMargins().right()
+                     + button.iconSize().width() + theme.scale(12 + 10))
+            room = button.width() - taken
+            metrics = button.fontMetrics()
+            for name in (' Set all flows', ' Set all', ' Set', ''):
+                text = (f'{name}{count}' if name
+                        else f' {self._send_unsent}' if count else '')
+                if metrics.horizontalAdvance(text) <= room:
+                    break
+        if button.text() != text:
+            button.setText(text)
 
     def _key_hint(self, button, name, kind):
         """Write a batch button's key at its right-hand edge.
@@ -650,7 +798,7 @@ class MainWindow(QMainWindow):
             self._send_pending_rows = rows
         else:
             self._send_pending_rows = None
-            self.send_preview.present(rows, self._send_button)
+            self._present_send(rows)
             if not self._send_button.underMouse():
                 self.send_preview.leave_after(PREVIEW_LINGER_MS)
         return ready
@@ -660,13 +808,13 @@ class MainWindow(QMainWindow):
         self._send_pending_rows = None
         if rows is None:
             rows = self._send_rows()
-        self.send_preview.present(rows, self._send_button, SendPreview.HOLDING)
+        self._present_send(rows, SendPreview.HOLDING)
 
     def _on_send_release(self):
         """Let go early: nothing is sent, and the preview stays to be read."""
         self._end_key_hold()
         self._send_snapshot = None
-        self.send_preview.present(self._send_rows(), self._send_button)
+        self._present_send(self._send_rows())
         if not self._send_button.underMouse():
             self.send_preview.leave_after(PREVIEW_LINGER_MS)
 
@@ -676,7 +824,7 @@ class MainWindow(QMainWindow):
         if button.is_holding():
             return
         if over and button.isEnabled():
-            self.send_preview.present(self._send_rows(), button)
+            self._present_send(self._send_rows())
         elif not over:
             self.send_preview.hide()
 
@@ -698,7 +846,7 @@ class MainWindow(QMainWindow):
                               'was held. Nothing was sent.')
             return
         self.send_preview.hide()
-        self.operation_tab.send_all()
+        self.operation_tab.send_all(**self._ramp_args())
 
     # ================================================================== #
     #  Keys                                                              #
@@ -926,8 +1074,8 @@ class MainWindow(QMainWindow):
         button = getattr(self, '_send_button', None)
         if button is None:
             return
-        button.setText(f' Set all flows · {unsent}' if unsent
-                       else ' Set all flows')
+        self._send_unsent = int(unsent or 0)
+        self._fit_send_text()
         variant = 'accent' if unsent else 'plain'
         if button.property('variant') == variant:
             return
@@ -937,7 +1085,8 @@ class MainWindow(QMainWindow):
             button.setIcon(qt_icons.icon(
                 'send', theme.ON_ACCENT if unsent else theme.ACCENT_LINE, 13))
             self._send_hint.setProperty('on', variant)
-            for widget in (button, self._send_hint):
+            self._ramp_hint.setProperty('on', variant)
+            for widget in (button, self._send_hint, self._ramp_hint):
                 widget.style().unpolish(widget)
                 widget.style().polish(widget)
 

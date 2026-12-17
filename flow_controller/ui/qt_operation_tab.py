@@ -37,8 +37,8 @@ from ..core.combustion_prefs import (
     SCOPE_STAGE1, SCOPE_STAGE2,
 )
 from ..core.sequence import Sequence, opening_mismatches
-from ..core.session import (DEFAULT_LOG_DIR, MODE_STAGED, MODE_STANDARD,
-                           SEQ_IDLE)
+from ..core.session import (DEFAULT_LOG_DIR, MANUAL_RAMP_S, MODE_STAGED,
+                           MODE_STANDARD, SEQ_IDLE)
 from ..domain import roles, rql
 from ..domain.graphing import auto_bar_span
 from . import qt_motion as motion
@@ -156,6 +156,8 @@ class HoldButton(motion.FadeButton):
     held = Signal()
     #: The pointer has come onto the button, or left it.
     hovered = Signal(bool)
+    #: The button has been given a different width.
+    resized = Signal()
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -237,6 +239,10 @@ class HoldButton(motion.FadeButton):
         self.cancel_hold()
         super().hideEvent(event)
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.resized.emit()
+
     def changeEvent(self, event):
         if (event.type() == QEvent.Type.EnabledChange
                 and not self.isEnabled()):
@@ -263,6 +269,114 @@ class HoldButton(motion.FadeButton):
         colour.setAlpha(190)
         painter.fillRect(QRectF(max(0.0, width - 2.0), 0, 2.0, self.height()),
                          colour)
+
+
+# ---------------------------------------------------------------------- #
+#  Set all flows' own ramp                                                #
+# ---------------------------------------------------------------------- #
+class ClickLabel(QLabel):
+    """A word that is clicked: written like a key hint, and acts on a click.
+
+    It takes the press, so one that sits inside the hold button does not
+    start a hold.
+    """
+
+    clicked = Signal()
+
+    def __init__(self, text='', parent=None):
+        super().__init__(text, parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if (event.button() == Qt.MouseButton.LeftButton
+                and self.rect().contains(event.position().toPoint())):
+            event.accept()
+            self.clicked.emit()
+        else:
+            super().mouseReleaseEvent(event)
+
+
+class RampOptions(QWidget):
+    """How Set all flows ramps, written beside its button as plain words.
+
+    A figure and its unit.  The figure is typed over where it stands; the
+    unit is clicked to change between a time every line takes (``s``) and a
+    pace every line moves at (``SLPM/s``).  Each keeps its own figure.
+    ``changed`` says the operator altered one; ``ramp`` is what they hold.
+    """
+
+    DURATION, RATE = 'duration', 'rate'
+    UNITS = {DURATION: 's', RATE: 'SLPM/s'}
+
+    changed = Signal()
+
+    def __init__(self, ramp, limits, parent=None):
+        super().__init__(parent)
+        self._limits = dict(limits)
+        self._mode = ramp['mode']
+        self._figures = {self.DURATION: float(ramp['seconds']),
+                         self.RATE: float(ramp['rate'])}
+        line = QHBoxLayout(self)
+        line.setContentsMargins(theme.PAD_XS + 2, 0, theme.PAD_SM, 0)
+        line.setSpacing(theme.PAD_XS)
+        self.entry = QLineEdit()
+        self.entry.setObjectName('RampValue')
+        self.entry.setFrame(False)
+        self.entry.setAlignment(Qt.AlignmentFlag.AlignRight
+                                | Qt.AlignmentFlag.AlignVCenter)
+        self.entry.setFixedWidth(theme.scale(40))
+        self.entry.setAccessibleName('Set all flows ramp')
+        self.entry.editingFinished.connect(self._typed)
+        line.addWidget(self.entry)
+        self.unit = ClickLabel()
+        self.unit.setObjectName('RampUnit')
+        self.unit.clicked.connect(self._flip)
+        line.addWidget(self.unit)
+        self._paint()
+
+    def ramp(self):
+        """``{'mode', 'seconds', 'rate'}`` as they stand."""
+        return {'mode': self._mode, 'seconds': self._figures[self.DURATION],
+                'rate': self._figures[self.RATE]}
+
+    def _paint(self):
+        self.entry.setText(f'{self._figures[self._mode]:g}')
+        self.unit.setText(self.UNITS[self._mode])
+        low, high = self._limits[self._mode]
+        self.entry.setToolTip(
+            (f'Every line takes this long to reach its new set point '
+             if self._mode == self.DURATION else
+             f'Every line moves to its new set point at this pace ')
+            + f'({low:g} to {high:g} {self.UNITS[self._mode]}).')
+        self.unit.setToolTip('Click to ramp by a pace in SLPM/s instead.'
+                             if self._mode == self.DURATION else
+                             'Click to ramp by a time in seconds instead.')
+
+    def _typed(self):
+        low, high = self._limits[self._mode]
+        try:
+            value = float(self.entry.text())
+        except ValueError:
+            value = None
+        if value is not None and math.isfinite(value):
+            value = max(low, min(high, value))
+            if value != self._figures[self._mode]:
+                self._figures[self._mode] = value
+                self.changed.emit()
+        # Whatever was typed, the field shows the figure in force.
+        self._paint()
+
+    def _flip(self):
+        self._mode = (self.RATE if self._mode == self.DURATION
+                      else self.DURATION)
+        self._paint()
+        self.changed.emit()
 
 
 # ---------------------------------------------------------------------- #
@@ -392,8 +506,13 @@ class SendPreview(QFrame):
         """The rows last presented."""
         return list(self._rows)
 
-    def present(self, rows, anchor, state=IDLE):
-        """Show ``rows`` above ``anchor``, worded for ``state``."""
+    def present(self, rows, anchor, state=IDLE, ramp='', ramp_note=''):
+        """Show ``rows`` above ``anchor``, worded for ``state``.
+
+        ``ramp`` is how the send would be ramped -- ``'over 10 s'`` -- when
+        Set all flows has its own ramp on, and ``ramp_note`` what else is to
+        be said about that.
+        """
         self._leave.stop()
         self._rows = list(rows)
         self._anchor = anchor
@@ -411,9 +530,13 @@ class SendPreview(QFrame):
             note = ('Every set-point field already matches what its '
                     'controller holds.' if not invalid else '')
         elif state == self.HOLDING:
-            title, note = f'Setting {flows}: keep holding', ''
+            title = (f'Ramping {flows} {ramp}: keep holding' if ramp
+                     else f'Setting {flows}: keep holding')
+            note = ramp_note
         else:
-            title, note = f'Hold to set {flows}', ''
+            title = (f'Hold to ramp {flows} {ramp}' if ramp
+                     else f'Hold to set {flows}')
+            note = ramp_note
         if invalid:
             # Not a row -- it changes nothing -- but not left unsaid either.
             note = (note + ' ' if note else '') + (
@@ -1014,11 +1137,51 @@ class OperationTab(QWidget):
         self.status.emit(
             f'{roles.ROLE_LABELS.get(key, key)}: ramping {percent}%')
 
-    def send_all(self):
-        for card in self._cards.values():
-            card._emit_setpoint()
+    def send_all(self, *, seconds=None, rate=None):
+        """Send every card's field together.
+
+        ``seconds`` or ``rate`` (SLPM/s) ramps every line that way instead of
+        by its own controller's ramp setting.
+        """
+        if seconds is None and rate is None:
+            for card in self._cards.values():
+                card._emit_setpoint()
+            self.status.emit(
+                f'{len(self._cards)} controller setpoint(s) queued together.')
+            return
+        self._batch_ramp = ({'seconds': seconds} if seconds is not None
+                            else {'rate': rate})
+        try:
+            for card in self._cards.values():
+                card._emit_setpoint()
+        finally:
+            self._batch_ramp = {}
+        pace = (f'over {seconds:g} s' if seconds is not None
+                else f'at {rate:g} SLPM/s')
         self.status.emit(
-            f'{len(self._cards)} controller setpoint(s) queued together.')
+            f'{len(self._cards)} controller setpoint(s) ramped together '
+            f'{pace}.')
+
+    def lines_ramped_faster_than_protected(self, *, seconds=None, rate=None):
+        """The lines a batch ramp would move quicker than they otherwise may.
+
+        A pilot or air line is never moved in less than ``MANUAL_RAMP_S`` by
+        its own card.  The batch ramp can ask for less, and these are the
+        gases of the lines it would do that to.
+        """
+        names = []
+        for unit, card in self._cards.items():
+            key = self._card_keys.get(unit)
+            typed = card.typed_setpoint()
+            if key not in roles.RAMP_KEYS or typed is None:
+                continue
+            journey = abs(typed - self.session.flow_for_role(key))
+            if journey <= 5e-4:
+                continue
+            took = seconds if seconds is not None else journey / rate
+            if took < MANUAL_RAMP_S:
+                names.append(card.title()[0])
+        return names
 
     def unsent_count(self):
         """How many setpoint fields hold something that has not been sent."""
@@ -1903,7 +2066,8 @@ class OperationTab(QWidget):
         key = self._card_keys.get(unit)
         if key is None:
             return
-        self.session.set_role_setpoint(key, value)
+        self.session.set_role_setpoint(
+            key, value, **getattr(self, '_batch_ramp', {}))
 
     def _on_full_scale(self, unit, value):
         """The operator declared this meter's full scale, or asked for auto."""

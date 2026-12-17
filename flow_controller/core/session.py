@@ -1606,13 +1606,19 @@ class FlowSession(QObject):
                 unit = candidate
         return unit
 
-    def set_role_setpoint(self, key, setpoint):
+    def set_role_setpoint(self, key, setpoint, *, seconds=None, rate=None):
         """Apply a setpoint to a role, pacing it if that line is paced.
 
         Whether the move is ramped is decided by the controller's declared ramp
         rate and by whether the line may be stepped at all -- see
         :meth:`ramp_seconds_for`.  A line with neither is written straight out,
         which is what typing a setpoint has always done.
+
+        ``seconds`` or ``rate`` (SLPM/s) is the batch send's own ramp, and
+        replaces all of that for this one move: the controller's declared
+        rate, its ramping being off, and the minimum move time of a line that
+        is otherwise never stepped.  The operator asked for this pace by name,
+        for every line at once.
         """
         unit = self.unit_for_role(key)
         if not unit:
@@ -1633,7 +1639,12 @@ class FlowSession(QObject):
                 f"command ceiling of {maximum:g} SLPM.")
             return False
         start = self.flow_for_role(key)
-        seconds = self.ramp_seconds_for(unit, key, value - start)
+        if seconds is not None:
+            seconds = max(0.0, float(seconds))
+        elif rate is not None:
+            seconds = abs(value - start) / float(rate) if rate > 0.0 else 0.0
+        else:
+            seconds = self.ramp_seconds_for(unit, key, value - start)
         if seconds > 0.0:
             # replace: a setpoint typed while the line is still moving is a
             # change of mind, and the new figure is the one that counts.  The
