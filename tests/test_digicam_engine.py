@@ -2,7 +2,11 @@ from __future__ import annotations
 
 from pathlib import Path
 from enum import Enum
+import hashlib
+import json
+import os
 import struct
+import sys
 import tempfile
 import threading
 from types import SimpleNamespace
@@ -1035,6 +1039,106 @@ class DccEngineTests(unittest.TestCase):
         self.assertFalse(self.engine._canon_sdk_ready)
         self.assertIn("SDK hash mismatch", self.engine._poll_events()[0]["message"])
         self.engine._cleanup_runtime()
+
+    def test_unblock_verified_runtime_removes_zone_identifier_from_verified_dlls(self) -> None:
+        runtime = Path(self.temp_dir.name) / "runtime"
+        canon = runtime / "canon"
+        canon.mkdir(parents=True)
+        managed = runtime / "CameraControl.Devices.dll"
+        native = canon / "EDSDK.dll"
+        managed_bytes = b"verified-managed-dll"
+        native_bytes = b"verified-native-dll"
+        managed.write_bytes(managed_bytes)
+        native.write_bytes(native_bytes)
+        manifest = {
+            "runtime": {
+                "CameraControl.Devices.dll": {
+                    "bytes": len(managed_bytes),
+                    "sha256": hashlib.sha256(managed_bytes).hexdigest(),
+                },
+                "canon/EDSDK.dll": {
+                    "bytes": len(native_bytes),
+                    "sha256": hashlib.sha256(native_bytes).hexdigest(),
+                },
+            }
+        }
+        (runtime / "runtime-lock.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+        if sys.platform == "win32":
+            for dll in (managed, native):
+                with open(f"{dll}:Zone.Identifier", "wb") as stream:
+                    stream.write(b"[ZoneTransfer]\r\nZoneId=3\r\n")
+            DccEngine._unblock_verified_runtime(runtime.resolve())
+            self.assertFalse(os.path.exists(f"{managed}:Zone.Identifier"))
+            self.assertFalse(os.path.exists(f"{native}:Zone.Identifier"))
+            self.assertEqual(managed.read_bytes(), managed_bytes)
+            self.assertEqual(native.read_bytes(), native_bytes)
+        else:
+            removed = []
+            with patch("flow_controller.infrastructure.digicam_engine.os.path.exists", return_value=True), \
+                    patch("flow_controller.infrastructure.digicam_engine.os.remove", side_effect=removed.append):
+                DccEngine._unblock_verified_runtime(runtime.resolve())
+            self.assertEqual(
+                set(removed),
+                {f"{managed.resolve()}:Zone.Identifier", f"{native.resolve()}:Zone.Identifier"},
+            )
+
+    def test_unblock_verified_runtime_rejects_hash_mismatch_without_unblocking_anything(self) -> None:
+        runtime = Path(self.temp_dir.name) / "runtime"
+        runtime.mkdir()
+        good = runtime / "Accord.dll"
+        bad = runtime / "CameraControl.Devices.dll"
+        good_bytes = b"good-dll"
+        good.write_bytes(good_bytes)
+        bad.write_bytes(b"tampered-dll")
+        manifest = {
+            "runtime": {
+                "Accord.dll": {
+                    "bytes": len(good_bytes),
+                    "sha256": hashlib.sha256(good_bytes).hexdigest(),
+                },
+                "CameraControl.Devices.dll": {
+                    "bytes": len(b"expected-dll"),
+                    "sha256": hashlib.sha256(b"expected-dll").hexdigest(),
+                },
+            }
+        }
+        (runtime / "runtime-lock.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+        if sys.platform == "win32":
+            for dll in (good, bad):
+                with open(f"{dll}:Zone.Identifier", "wb") as stream:
+                    stream.write(b"[ZoneTransfer]\r\nZoneId=3\r\n")
+            with self.assertRaisesRegex(RuntimeError, "failed verification before unblocking"):
+                DccEngine._unblock_verified_runtime(runtime.resolve())
+            self.assertTrue(os.path.exists(f"{good}:Zone.Identifier"))
+            self.assertTrue(os.path.exists(f"{bad}:Zone.Identifier"))
+        else:
+            with patch("flow_controller.infrastructure.digicam_engine.os.path.exists", return_value=True), \
+                    patch("flow_controller.infrastructure.digicam_engine.os.remove") as remove:
+                with self.assertRaisesRegex(RuntimeError, "failed verification before unblocking"):
+                    DccEngine._unblock_verified_runtime(runtime.resolve())
+            remove.assert_not_called()
+
+    def test_unblock_verified_runtime_rejects_path_outside_runtime_directory(self) -> None:
+        runtime = Path(self.temp_dir.name) / "runtime"
+        runtime.mkdir()
+        manifest = {
+            "runtime": {
+                "../escape.dll": {
+                    "bytes": 4,
+                    "sha256": hashlib.sha256(b"test").hexdigest(),
+                },
+            }
+        }
+        (runtime / "runtime-lock.json").write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "Invalid camera library path"):
+            DccEngine._unblock_verified_runtime(runtime.resolve())
+
+    def test_unblock_verified_runtime_skips_when_manifest_absent(self) -> None:
+        runtime = Path(self.temp_dir.name) / "runtime"
+        runtime.mkdir()
+        DccEngine._unblock_verified_runtime(runtime.resolve())
 
 
 if __name__ == "__main__":

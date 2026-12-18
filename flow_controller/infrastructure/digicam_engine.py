@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from datetime import datetime
 import ctypes
+import hashlib
 import inspect
+import json
 import os
 from pathlib import Path
 import queue
@@ -192,6 +194,8 @@ class DccEngine:
                 "digiCamControl runtime is missing CameraControl.Devices.dll at "
                 f"{device_dll}. Install or repair the bundled camera runtime."
             )
+        if sys.platform == "win32":
+            self._unblock_verified_runtime(runtime)
         try:
             import pythonnet
 
@@ -246,6 +250,63 @@ class DccEngine:
             return manager
         except Exception as exc:
             raise RuntimeError(f"Could not initialise digiCamControl DeviceManager: {exc}") from exc
+
+    @staticmethod
+    def _unblock_verified_runtime(runtime: Path) -> None:
+        """Remove Windows Mark of the Web from manifest-verified bundled DLLs.
+
+        When an application ZIP downloaded from GitHub is extracted and launched
+        with an existing Python environment (skipping install.bat), Windows leaves
+        a Zone.Identifier alternate data stream on every DLL and .NET Framework
+        refuses to load the managed assemblies. Verify each blocked DLL against
+        runtime-lock.json before clearing its Zone.Identifier stream.
+        """
+        manifest_path = runtime / "runtime-lock.json"
+        if not manifest_path.is_file():
+            return
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise RuntimeError(
+                f"Could not read camera runtime manifest {manifest_path}: {exc}"
+            ) from exc
+        entries = manifest.get("runtime")
+        if not isinstance(entries, dict):
+            return
+
+        blocked: list[tuple[str, Path, str, str]] = []
+        for name, entry in entries.items():
+            if not isinstance(name, str) or not name.lower().endswith(".dll"):
+                continue
+            if not isinstance(entry, dict) or not isinstance(entry.get("sha256"), str):
+                continue
+            path = (runtime / name).resolve()
+            if not path.is_relative_to(runtime):
+                raise RuntimeError(f"Invalid camera library path in manifest: {name}")
+            if not path.is_file():
+                continue
+            ads = f"{path}:Zone.Identifier"
+            if os.path.exists(ads):
+                blocked.append((name, path, ads, entry["sha256"]))
+
+        for name, path, _ads, expected_sha256 in blocked:
+            actual_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+            if actual_sha256.lower() != expected_sha256.lower():
+                raise RuntimeError(
+                    f"Camera library failed verification before unblocking: {name}. "
+                    "Extract a fresh application ZIP or run install.bat."
+                )
+
+        for name, _path, ads, _expected_sha256 in blocked:
+            try:
+                os.remove(ads)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                raise RuntimeError(
+                    f"Could not unblock downloaded camera library {name}: {exc}. "
+                    "Unblock the downloaded ZIP or run install.bat."
+                ) from exc
 
     @staticmethod
     def _pe_architecture(path: Path) -> str | None:
