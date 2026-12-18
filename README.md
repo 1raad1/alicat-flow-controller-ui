@@ -265,8 +265,8 @@ a=a_0+(a_{100}-a_0)\frac{s}{100}
 
 | Method | $a_0$ | $a_{100}$ | Before the slider is first moved |
 | --- | --- | --- | --- |
-| Acrylic system backdrop | 0 | 235 | $s=0$. Windows tints this backdrop itself, so the slider only adds to it. |
-| Composition blur | 128 | 250 | $a=208$ in dark mode ($s=66$) and $a=200$ in light mode ($s=59$) |
+| Acrylic system backdrop | 0 | 235 | $a=60$ in dark mode ($s=26$) and $a=0$ in light mode ($s=0$). Windows tints this backdrop itself, so the window adds only a little. |
+| Composition blur | 128 | 250 | $a=220$ in dark mode ($s=75$) and $a=200$ in light mode ($s=59$) |
 
 The accent is one blue, `#bbd5da`, in both modes. It fills the button for the next step, such as
 **Start Monitoring** and **Start Logging**, and marks a ticked box and a selected row. The fill is
@@ -303,27 +303,28 @@ and its traces in the sequence editor.
 The light colours of H2, Air and CH4 are deeper shades of the dark ones, because a gas name is text
 and the paler tones do not read on a light window.
 
-**Motion.** Seven things are animated. Each moves or fades one small part of the window, so a
+**Motion.** Eight things are animated. Each moves or fades one small part of the window, so a
 frame never has a whole page to repaint. The action itself always happens at once: the tab changes,
 the set point is sent and the button takes its new state before anything has finished moving.
 **Zero fuel** and **Zero all** are not animated.
 
 | What | Motion | Time | Code |
 | --- | --- | --- | --- |
-| Tab highlight in the first row | slides to the tab just chosen | 180 ms | [`qt_motion.py:116`](flow_controller/ui/qt_motion.py#L116) |
-| Menus, and the dialogs and message boxes the application builds itself | fade in | 150 ms | [`qt_motion.py:97`](flow_controller/ui/qt_motion.py#L97) |
-| **Set all flows** | cross-fades between its outline and its filled look | 150 ms | [`qt_motion.py:190`](flow_controller/ui/qt_motion.py#L190), [`qt_main_window.py:1094`](flow_controller/ui/qt_main_window.py#L1094) |
-| Set-point field just sent, on its card and in the sidebar | an accent edge, held for 250 ms and then faded out over 650 ms | 900 ms | [`qt_motion.py:320`](flow_controller/ui/qt_motion.py#L320), [`qt_widgets.py:944`](flow_controller/ui/qt_widgets.py#L944) |
-| Mark beside **Scan A-Z** and beside the connection state | a ring turns while the scan or the connection is under way, then a tick is drawn. The scan's tick stays until the next scan; the connection's is shown for 1.6 s. A scan or connection that fails ends with no tick. | 900 ms a turn, 200 ms for the tick | [`qt_motion.py:340`](flow_controller/ui/qt_motion.py#L340), [`qt_connection_tab.py:758`](flow_controller/ui/qt_connection_tab.py#L758) |
-| Card opening or closing | height | 160 ms | [`qt_widgets.py:393`](flow_controller/ui/qt_widgets.py#L393) |
-| Panels folding for **Controller only view**, **Sequence** and **Plot controls** | width or height | 220 ms | [`qt_motion_panels.py:124`](flow_controller/ui/qt_motion_panels.py#L124) |
+| Tab highlight in the first row | slides to the tab just chosen. Its front edge travels ahead of its back edge, so it stretches on the way and closes up as it lands. | 200 ms | [`qt_motion.py:191`](flow_controller/ui/qt_motion.py#L191) |
+| Menus, and the dialogs and message boxes the application builds itself | fade in | 150 ms | [`qt_motion.py:172`](flow_controller/ui/qt_motion.py#L172) |
+| **Set all flows** | cross-fades between its outline and its filled look | 150 ms | [`qt_motion.py:282`](flow_controller/ui/qt_motion.py#L282), [`qt_main_window.py:1094`](flow_controller/ui/qt_main_window.py#L1094) |
+| Set-point field just sent, on its card and in the sidebar | an accent edge, held for 250 ms and then faded out over 650 ms | 900 ms | [`qt_motion.py:412`](flow_controller/ui/qt_motion.py#L412), [`qt_widgets.py:944`](flow_controller/ui/qt_widgets.py#L944) |
+| Mark beside **Scan A-Z** and beside the connection state | a ring turns while the scan or the connection is under way, its arc growing and shrinking, then a tick is drawn and lands a little past its size before settling. The scan's tick stays until the next scan; the connection's is shown for 1.6 s. A scan or connection that fails ends with no tick. | 900 ms a turn, 200 ms for the tick | [`qt_motion.py:432`](flow_controller/ui/qt_motion.py#L432), [`qt_connection_tab.py:758`](flow_controller/ui/qt_connection_tab.py#L758) |
+| Toast arriving or leaving | fades in while rising 6 px into its place; fades out, sinking, in less time than it came | 150 ms in, 110 ms out | [`qt_toast.py:205`](flow_controller/ui/qt_toast.py#L205) |
+| Card opening or closing | height, fast at first and then settling | 160 ms | [`qt_widgets.py:393`](flow_controller/ui/qt_widgets.py#L393) |
+| Panels folding for **Controller only view**, **Sequence** and **Plot controls** | width or height, fast at first and then settling | 220 ms | [`qt_motion_panels.py:124`](flow_controller/ui/qt_motion_panels.py#L124) |
 
 The standard question and error boxes (for example "Connection failed") and the file choosers are
 drawn by Qt and Windows and open without a fade.
 
-All seven follow the Windows setting **Animation effects** under Settings > Accessibility > Visual
+All eight follow the Windows setting **Animation effects** under Settings > Accessibility > Visual
 effects, which is read each time something is about to move
-([`qt_motion.py:42`](flow_controller/ui/qt_motion.py#L42)). With it off nothing moves: the highlight
+([`qt_motion.py:49`](flow_controller/ui/qt_motion.py#L49)). With it off nothing moves: the highlight
 jumps, windows open whole, the ring stands still and the tick is drawn complete.
 
 **Layout.** Layout controls for the active tab are in the row under the first. Run status is along

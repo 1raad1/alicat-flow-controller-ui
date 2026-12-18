@@ -20,7 +20,7 @@ stale copy of the old palette.
 from __future__ import annotations
 
 from PySide6.QtCore import (
-    QEasingCurve, QPointF, QPropertyAnimation, QRectF, Qt, Signal,
+    QPointF, QPropertyAnimation, QRectF, Qt, Signal,
 )
 from PySide6.QtGui import (
     QBrush, QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen,
@@ -391,7 +391,7 @@ class Card(QFrame):
 
         self._animation = QPropertyAnimation(self.body, b'maximumHeight', self)
         self._animation.setDuration(160)
-        self._animation.setEasingCurve(QEasingCurve.Type.InOutQuad)
+        self._animation.setEasingCurve(motion.EMPHASIS)
         self._animation.finished.connect(self._animation_finished)
 
         self._collapsed = False

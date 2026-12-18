@@ -6,7 +6,7 @@ That avoids the layout churn and focus loss caused by hiding complex panels.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEasingCurve, QRect, QSize, Qt, QVariantAnimation, Signal
+from PySide6.QtCore import QRect, QSize, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import QSplitter, QSplitterHandle, QWidget
 
@@ -137,7 +137,7 @@ class MotionSplitter(QSplitter):
         self._animation.setDuration(self.ANIMATION_DURATION_MS)
         self._animation.setStartValue(0.0)
         self._animation.setEndValue(1.0)
-        self._animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._animation.setEasingCurve(qt_motion.EMPHASIS)
         self._animation.valueChanged.connect(self._animation_step)
         self._animation.finished.connect(self._animation_finished)
         self._animation_active = False

@@ -22,19 +22,26 @@ from PySide6.QtCore import (
     QTimer, QVariantAnimation, Qt,
 )
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap, QRegion
-from PySide6.QtWidgets import QMenu, QPushButton, QTabBar, QWidget
+from PySide6.QtWidgets import (
+    QGraphicsOpacityEffect, QMenu, QPushButton, QTabBar, QWidget,
+)
 
 from . import qt_theme as theme
 
 #: Milliseconds.  Short, because each of these follows something the operator
 #: just did and must not make them wait for it.
 SWAP_MS = 150           # a control changing look; a menu or dialog arriving
-SLIDE_MS = 180          # the tab highlight crossing to the tab just chosen
+LEAVE_MS = 110          # something going away: quicker than it came
+SLIDE_MS = 200          # the tab highlight crossing to the tab just chosen
 SENT_HOLD_MS = 250      # the sent mark at full strength
 SENT_FADE_MS = 650      # and fading out
 TICK_MS = 200           # the tick being drawn
 SPIN_TURN_MS = 900      # one turn of the busy mark
 SPIN_STEP_MS = 33       # between its frames: 30 a second is enough for a ring
+SPIN_BREATH_MS = 1400   # the ring's arc growing and shrinking once
+
+#: Pixels something travels as it arrives or leaves, before scaling.
+RISE = 6
 
 SPI_GETCLIENTAREAANIMATION = 0x1042
 
@@ -55,6 +62,74 @@ def enabled():
     except Exception:       # no answer is not a reason to stop moving
         pass
     return True
+
+
+# ---------------------------------------------------------------------- #
+#  How things move                                                        #
+# ---------------------------------------------------------------------- #
+def _bezier(x1, y1, x2, y2):
+    """The curve a web page would call ``cubic-bezier(x1, y1, x2, y2)``."""
+    curve = QEasingCurve(QEasingCurve.Type.BezierSpline)
+    curve.addCubicBezierSegment(QPointF(x1, y1), QPointF(x2, y2),
+                                QPointF(1.0, 1.0))
+    return curve
+
+
+def _overshoot(amount):
+    curve = QEasingCurve(QEasingCurve.Type.OutBack)
+    curve.setOvershoot(amount)
+    return curve
+
+
+#: Something answering the operator: most of the way there in the first
+#: quarter of its time, then a long settle.  For a panel or a card, which
+#: has far to go and must not feel as if it is being waited for.
+EMPHASIS = _bezier(0.16, 1.0, 0.3, 1.0)
+#: Something going away: it gathers speed and is gone.
+LEAVE = QEasingCurve(QEasingCurve.Type.InCubic)
+#: A mark landing: a little past its size and back.
+POP = _overshoot(2.0)
+#: The two edges of the tab highlight.  The one in front gets there first,
+#: so the block stretches toward the tab it is going to and closes up on it.
+_LEAD = QEasingCurve(QEasingCurve.Type.OutQuart)
+_TRAIL = QEasingCurve(QEasingCurve.Type.OutQuad)
+
+
+class Rise(QGraphicsOpacityEffect):
+    """Draws a widget faded and a few pixels low: arriving, or leaving.
+
+    ``set_share`` takes how much of the widget is there, 0 to 1.  At 1 it is
+    drawn whole and in its place.  The widget's own geometry never changes,
+    so the layout it sits in is not disturbed.
+    """
+
+    def __init__(self, parent=None, distance=None):
+        super().__init__(parent)
+        self._distance = float(theme.scale(RISE) if distance is None
+                               else distance)
+        self._low = 0.0
+
+    def set_share(self, share):
+        share = min(1.0, max(0.0, float(share)))
+        self._low = (1.0 - share) * self._distance
+        self.setOpacity(share)
+        self.update()
+
+    def offset(self):
+        """Pixels below its place the widget is drawn now."""
+        return self._low
+
+    def boundingRectFor(self, rect):
+        reach = math.ceil(self._distance)
+        return rect.adjusted(0, -reach, 0, reach)
+
+    def draw(self, painter):
+        picture = self.sourcePixmap(Qt.CoordinateSystem.LogicalCoordinates)
+        if picture.isNull():
+            return
+        painter.setOpacity(self.opacity())
+        painter.drawPixmap(
+            self.boundingRect().topLeft() + QPointF(0.0, self._low), picture)
 
 
 # ---------------------------------------------------------------------- #
@@ -117,7 +192,10 @@ class SlidingTabBar(QTabBar):
     """A tab bar whose highlight slides to the tab that was chosen.
 
     The sheet draws the tabs and leaves the current one without a block; the
-    block is painted here, under them, at wherever it has got to.
+    block is painted here, under them, at wherever it has got to.  Its front
+    edge travels ahead of its back edge, so it stretches a little on the way
+    and closes up as it lands.  Choosing another tab while it is on its way
+    sends it on from where it is.
     """
 
     #: The ink alpha of the block, the same wash the sheet gives the current
@@ -128,9 +206,13 @@ class SlidingTabBar(QTabBar):
         super().__init__(parent)
         self._pill = None           # where the block is, while it is moving
         self._shown = None          # where it was last painted
+        self._from = self._to = QRectF()
         self._slide = QVariantAnimation(self)
         self._slide.setDuration(SLIDE_MS)
-        self._slide.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._slide.setStartValue(0.0)
+        self._slide.setEndValue(1.0)
+        # Even time: each edge of the block has its own curve, in ``_slid``.
+        self._slide.setEasingCurve(QEasingCurve.Type.Linear)
         self._slide.valueChanged.connect(self._slid)
         self._slide.finished.connect(self._arrived)
         self.currentChanged.connect(self._retarget)
@@ -156,15 +238,25 @@ class SlidingTabBar(QTabBar):
         if (start is not None and not start.isEmpty() and not end.isEmpty()
                 and start != end and self.isVisible() and enabled()):
             self._pill = QRectF(start)
-            self._slide.setStartValue(QRectF(start))
-            self._slide.setEndValue(end)
+            self._from, self._to = QRectF(start), QRectF(end)
             self._slide.start()
         self.update()
 
     def _slid(self, value):
-        if self._pill is not None:
-            self._pill = QRectF(value)
-            self.update()
+        if self._pill is None:
+            return
+        start, end = self._from, self._to
+        lead = _LEAD.valueForProgress(float(value))
+        trail = _TRAIL.valueForProgress(float(value))
+        rightward = end.center().x() >= start.center().x()
+        left = start.left() + (end.left() - start.left()) * (
+            trail if rightward else lead)
+        right = start.right() + (end.right() - start.right()) * (
+            lead if rightward else trail)
+        top = start.top() + (end.top() - start.top()) * lead
+        bottom = start.bottom() + (end.bottom() - start.bottom()) * lead
+        self._pill = QRectF(left, top, right - left, bottom - top)
+        self.update()
 
     def _arrived(self):
         self._pill = None
@@ -448,10 +540,29 @@ class BusyMark(QWidget):
             pen = QPen(QColor(theme.ACCENT_LINE), stroke)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             painter.setPen(pen)
-            turned = (self._clock.elapsed() % SPIN_TURN_MS) / SPIN_TURN_MS
-            angle = -360.0 * turned if self._turn.isActive() else 0.0
-            painter.drawArc(box, int((90 + angle) * 16), int(-100 * 16))
+            angle, span = 0.0, 100.0
+            if self._turn.isActive():
+                elapsed = self._clock.elapsed()
+                angle = -360.0 * (elapsed % SPIN_TURN_MS) / SPIN_TURN_MS
+                # The arc grows and shrinks as it turns, which reads as work
+                # being done where a fixed arc reads as a clock.
+                span += 60.0 * math.sin(
+                    2.0 * math.pi * elapsed / SPIN_BREATH_MS)
+            painter.drawArc(box, int((90 + angle) * 16), int(-span * 16))
             return
+        # The tick lands a little past its size and settles back; the cross
+        # shakes from side to side and comes to rest.  Both end exactly in
+        # place, which is also where they are drawn when nothing may move.
+        middle = side / 2.0
+        if self._state == self.DONE:
+            size = 0.7 + 0.3 * POP.valueForProgress(self._drawn)
+            painter.translate(middle, middle)
+            painter.scale(size, size)
+            painter.translate(-middle, -middle)
+        else:
+            painter.translate(
+                0.1 * side * (1.0 - self._drawn)
+                * math.sin(3.0 * math.pi * self._drawn), 0.0)
         # The tick or the cross, drawn along its length as it arrives.
         strokes = [[QPointF(side * x, side * y) for x, y in points]
                    for points in self.STROKES[self._state]]
