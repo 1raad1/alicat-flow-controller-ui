@@ -155,6 +155,22 @@ class CameraTests(unittest.TestCase):
         self.assertEqual(len(self.engine.threads), 1)
         self.assertNotIn(threading.get_ident(), self.engine.threads)
 
+    def test_photo_requests_are_refused_while_video_is_recording(self):
+        self.connect()
+        self.engine.state['recording'] = True
+        self.camera.action('refresh')
+        self.assertTrue(self.wait_for(lambda: self.camera.state.get('recording')))
+        self.assertTrue(self.wait_for(lambda: not self.camera.busy))
+
+        for request in ('capture', 'capture_no_af', 'timelapse_start', 'bracket_start'):
+            self.assertFalse(self.camera.action(request))
+
+        self.assertIn('Stop the video recording', self.errors[-1])
+        self.assertFalse(any(name.startswith(('capture', 'live_stop'))
+                             for name, _ in self.engine.calls))
+        self.assertTrue(self.camera.action('video_stop'))
+        self.assertTrue(self.wait_for(lambda: not self.camera.busy))
+
     def test_connected_idle_camera_is_pumped_without_starting_preview(self):
         self.connect()
 

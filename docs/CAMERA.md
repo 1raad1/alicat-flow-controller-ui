@@ -34,6 +34,12 @@ toggle controls, including for bulb exposures.
 The video toggle follows successful commands sent by this app. Starting or
 stopping recording on the camera body is not currently reflected in the button.
 
+A Canon camera starts a recording only while live view is delivering frames,
+so start live view before **Start video**. Without it the start reports an
+error and nothing is left pending on the camera. Photo capture and capture
+sequences are refused while a recording started here is under way: a photo
+stops live view and changes the save destination, which the recording needs.
+
 Photos transfer to the selected folder without overwriting an existing filename.
 RAW and JPEG files retain their extensions. Camera video recording follows the
 device's recording behavior; the preview itself is not saved as a video.

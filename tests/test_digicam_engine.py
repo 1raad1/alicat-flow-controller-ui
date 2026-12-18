@@ -152,7 +152,7 @@ class FakeCameraInterfaceProxy:
         object.__setattr__(self, "__implementation__", implementation)
 
     def __getattr__(self, name):
-        if name in {"KeepAlive", "KeepAliveRequested"}:
+        if name in {"Camera", "KeepAlive", "KeepAliveRequested"}:
             raise AttributeError(name)
         return getattr(self.__implementation__, name)
 
@@ -198,6 +198,45 @@ class FakeCanonCamera(FakeCamera):
         camera = getattr(self, "Camera", None)
         if camera is not None and camera.accept_destination_write:
             camera.save_to = 2 if value else 1
+
+
+class FakeActionQueue:
+    def __init__(self) -> None:
+        self.actions = []
+
+    @property
+    def Count(self):
+        return len(self.actions)
+
+    def Clear(self):
+        self.actions.clear()
+
+
+class FakeCanonMovieCamera(FakeCanonCamera):
+    """Canon's driver queues a recording start; a live-view frame read runs it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.Camera.LiveViewqueue = FakeActionQueue()
+        self.host_live_view = False
+        self.movie_starts = 0
+
+    def StartLiveView(self):
+        super().StartLiveView()
+        self.host_live_view = True
+
+    def StartRecordMovie(self):
+        super().StartRecordMovie()
+        self.Camera.LiveViewqueue.actions.append(self._begin_movie)
+
+    def _begin_movie(self):
+        self.movie_starts += 1
+
+    def GetLiveViewImage(self):
+        queued = self.Camera.LiveViewqueue.actions
+        if self.host_live_view and queued:
+            queued.pop(0)()
+        return super().GetLiveViewImage()
 
 
 class FakeManager:
@@ -456,6 +495,31 @@ class DccEngineTests(unittest.TestCase):
         camera.Manufacturer = "Nikon Corporation"
         self.assertFalse(self.engine.snapshot()["capture_preserves_live_view"])
 
+    def test_canon_capture_handling_reaches_the_driver_through_an_interface_proxy(self) -> None:
+        # Python.NET hands out ICameraDevice proxies, which hide the driver's
+        # Camera field; the Canon handling has to look behind them.
+        camera = FakeCanonCamera(secondary="Unknown", save_to=2)
+        camera.CaptureInSdRam = True
+        camera.destination_events.clear()
+        self.use_camera(FakeCameraInterfaceProxy(camera))
+        self.assertTrue(self.engine.open()["capture_preserves_live_view"])
+
+        self.engine.execute(
+            "capture", {"capture_in_ram": True, "live_view_capture": True})
+
+        # Live view stays up, the shot does not wait on autofocus, and an
+        # unchanged destination is not sent to the camera again.
+        self.assertEqual([name for name, _args in camera.calls], ["capture_no_af"])
+        self.assertEqual(camera.destination_events, [])
+
+        self.manager.PhotoCaptured.fire(FakeCaptureEvent(camera))
+        self.engine.poll_events()
+        camera.CapturePhoto = lambda: (_ for _ in ()).throw(RuntimeError("no focus"))
+        with self.assertRaisesRegex(RuntimeError, "Canon capture failed"):
+            self.engine.execute("capture", {})
+        # A failed shot must release the shutter, or the camera stays busy.
+        self.assertEqual(camera.Camera.reset_calls, 1)
+
     def test_canon_capture_target_verifies_host_and_card_destinations(self) -> None:
         camera = FakeCanonCamera(save_to=2)
         self.use_camera(camera)
@@ -698,6 +762,33 @@ class DccEngineTests(unittest.TestCase):
         self.manager.SelectedCameraDevice = equivalent
 
         self.assertTrue(self.engine.snapshot()["recording"])
+
+    def test_canon_video_start_runs_the_queued_start_before_reporting_recording(self) -> None:
+        camera = FakeCanonMovieCamera()
+        self.use_camera(FakeCameraInterfaceProxy(camera))
+        self.engine.open()
+        self.engine.execute("live_start", {})
+
+        self.engine.execute("video_start", {})
+
+        self.assertEqual(camera.movie_starts, 1)
+        self.assertEqual(camera.Camera.LiveViewqueue.Count, 0)
+        self.assertTrue(self.engine.snapshot()["recording"])
+
+    def test_canon_video_start_without_live_view_fails_and_leaves_nothing_queued(self) -> None:
+        camera = FakeCanonMovieCamera()
+        self.use_camera(FakeCameraInterfaceProxy(camera))
+        self.engine.open()
+
+        with self.assertRaisesRegex(RuntimeError, "Start live view"):
+            self.engine.execute("video_start", {})
+
+        self.assertFalse(self.engine.snapshot()["recording"])
+        self.assertEqual(camera.Camera.LiveViewqueue.Count, 0)
+        # The dropped start must not fire once live view is running later.
+        self.engine.execute("live_start", {})
+        self.engine.frame()
+        self.assertEqual(camera.movie_starts, 0)
 
     def test_close_ends_active_bulb_before_manager_shutdown(self) -> None:
         self.engine.open()
