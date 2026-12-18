@@ -46,6 +46,10 @@ LENGTH_SCALE_BOUNDS = (.03, 3.0)
 # never change which point is suggested.
 LCB_MULTIPLIER = 2.0
 ELSEWHERE_RADIUS = 0.15
+# How far a measured thermal input may sit from a fixed one and still count as
+# it, as a fraction: a campaign's default, and the range it may be set within.
+FIXED_POWER_TOLERANCE = 0.03
+FIXED_POWER_TOLERANCE_RANGE = (0.0, .5)
 # Baseline fantasies averaged by noisy expected improvement.
 MONTE_CARLO_DRAWS = 128
 
@@ -75,6 +79,7 @@ class SearchConfig:
     candidate_pool_size: int | None = None
     throughput: str = "power"
     inlet_area_mm2: float | None = None
+    power_tolerance: float = FIXED_POWER_TOLERANCE
 
     def __post_init__(self):
         if self.throughput not in THROUGHPUTS:
@@ -90,6 +95,12 @@ class SearchConfig:
             object.__setattr__(self, "inlet_area_mm2", area)
         for name in ("power_kw", "split_rich", "reference_o2", "window_seconds"):
             object.__setattr__(self, name, finite(getattr(self, name), name))
+        tolerance = finite(self.power_tolerance, "Thermal input tolerance")
+        low, high = FIXED_POWER_TOLERANCE_RANGE
+        if not low <= tolerance <= high:
+            raise ValueError(f"Thermal input tolerance must be {low * 100:g} to {high * 100:g}% "
+                             "of the fixed thermal input.")
+        object.__setattr__(self, "power_tolerance", tolerance)
         if self.power_kw <= 0:
             raise ValueError("Thermal input must be greater than zero.")
         if not 0 < self.split_rich <= 1:
@@ -370,6 +381,49 @@ def fit_gp(x, response, sem, scale, seed=0):
     return gp, centre
 
 
+def power_offsets(config, tests):
+    """Each test's measured thermal input as a fraction off the set one, or
+    ``None`` when the model needs no thermal-input axis.
+
+    A fixed thermal input is a target. While every test is within the
+    campaign's ``power_tolerance`` of it the input counts as the target and
+    the model has no such axis. Once a flow that fell short has moved a test
+    further off, each test is placed at its measured input, so that test is
+    not mistaken for one at the set value.
+    """
+    if not (getattr(config, "throughput", None) == "power"
+            and getattr(config, "optimise_power", True) is False):
+        return None
+    offsets = np.array([finite(t["window"].get("power_kw", config.power_kw),
+                               "Measured thermal input") / config.power_kw - 1
+                        for t in tests], dtype=float)
+    tolerance = getattr(config, "power_tolerance", FIXED_POWER_TOLERANCE)
+    return offsets if np.any(np.abs(offsets) > tolerance) else None
+
+
+def model_inputs(config, tests):
+    """Normalised model coordinates of completed tests, one row each.
+
+    The searched variables are scaled to 0..1 over their bounds. A last column
+    of ``power_offsets`` is added when there are any; it is a narrow axis, a
+    few hundredths wide unless a flow fell well short.
+    """
+    bounds = np.asarray(config.bounds, dtype=float)
+    lower, span = bounds[:, 0], bounds[:, 1] - bounds[:, 0]
+    x = (np.asarray([config.observed_vector(t["window"]) for t in tests], dtype=float)
+         .reshape(len(tests), len(lower)) - lower) / span
+    offsets = power_offsets(config, tests)
+    return x if offsets is None else np.column_stack((x, offsets))
+
+
+def model_queries(normalised, inputs):
+    """Normalised search points as model coordinates matching ``inputs``: on a
+    thermal-input axis they sit at the set value."""
+    u = np.asarray(normalised, dtype=float)
+    extra = inputs.shape[1] - u.shape[1]
+    return np.column_stack((u, np.zeros((len(u), extra)))) if extra else u
+
+
 def latent_prediction(gp, points):
     """Latent posterior mean and variance at ``points``, in standardised units."""
     from scipy.linalg import solve_triangular
@@ -440,13 +494,18 @@ def suggest(config, trials, limits=None, seed=0, pool_size=None):
         int(math.ceil(math.log2(pool_size))))
     sobol_count = len(pool)
     completed = [t for t in trials if t["status"] == "completed"]
+    # A completed test counts where the meters put it, which may be off its
+    # request and outside the bounds; candidates always stay inside them.
+    observed = [config.observed_vector(trial["window"]) for trial in completed]
     if completed:
-        best = min(completed, key=lambda t: t["result"]["corrected_no"])
-        centre = (np.asarray(best["point"]) - lower) / span
+        best = min(range(len(completed)), key=lambda i: completed[i]["result"]["corrected_no"])
+        centre = np.clip((np.asarray(observed[best]) - lower) / span, 0, 1)
         pool = np.vstack((pool, np.clip(
             centre + rng.normal(0, .08, (128, dimensions)), 0, 1)))
     generated_count = len(pool)
-    tried = np.array([(np.asarray(t["point"]) - lower) / span for t in trials])
+    # Neither a request already made nor a condition already measured is proposed again.
+    tried = np.array([(np.asarray(point) - lower) / span
+                      for point in [t["point"] for t in trials] + observed])
     pool_distance = None
     if len(tried):
         from scipy.spatial import cKDTree
@@ -462,10 +521,11 @@ def suggest(config, trials, limits=None, seed=0, pool_size=None):
             pool_distance = pool_distance[feasible_mask]
     if not len(pool):
         raise ValueError("No candidate in this sampling pool fits the current flow ceilings. Review bounds and limits.")
-    observed = [config.observed_vector(trial["window"]) for trial in completed]
+    offsets = power_offsets(config, completed)
     training_payload = [{
         "id": trial.get("id"),
         "observed": vector,
+        **({} if offsets is None else {"power_kw": trial["window"]["power_kw"]}),
         "corrected_no": trial["result"]["corrected_no"],
         "corrected_sem": trial["result"].get("corrected_sem"),
     } for trial, vector in zip(completed, observed)]
@@ -491,18 +551,25 @@ def suggest(config, trials, limits=None, seed=0, pool_size=None):
         return {"point": (lower + pool[index] * span).tolist(),
                 "method": "Space-filling initial design", **provenance}
 
-    x = (np.array(observed) - lower) / span
+    x = model_inputs(config, completed)
     y = np.array([t["result"]["corrected_no"] for t in completed])
     scale = max(float(y.std()), 1.0)
     errors = np.array([t["result"].get("corrected_sem") or 0 for t in completed])
-    tested, unique_idx = np.unique(x, axis=0, return_index=True)
+    power_axis = x.shape[1] > dimensions
+    if power_axis:
+        # The best so far is judged where the tests were run, at the set thermal
+        # input: a test that ran short of it is not the value to beat.
+        tested, unique_idx = np.unique(model_queries(x[:, :dimensions], x), axis=0), None
+    else:
+        tested, unique_idx = np.unique(x, axis=0, return_index=True)
     with threadpool_limits(limits=1):
         gp, centre = fit_gp(x, y, errors, scale, seed)
         acquisition, mean, std, tested_mean = _noisy_expected_improvement(
-            gp, tested, pool, rng, baseline_train_idx=unique_idx)
+            gp, tested, model_queries(pool, x), rng, baseline_train_idx=unique_idx)
     index = int(np.argmax(acquisition))
     best_index = int(np.argmin(tested_mean))
-    best_location = tested[best_index]
+    best_location = tested[best_index, :dimensions]
+    length_scales = np.atleast_1d(gp.kernel_.k1.k2.length_scale).astype(float).tolist()
     elsewhere = np.max(np.abs(pool - best_location[None, :]), axis=1) > ELSEWHERE_RADIUS
     lower_bound = (mean - LCB_MULTIPLIER * std) * scale + centre
     provenance.update({
@@ -515,13 +582,17 @@ def suggest(config, trials, limits=None, seed=0, pool_size=None):
         "algorithm_version": "fcbo-matern52-nei-v1",
         "fitted_kernel": str(gp.kernel_),
         "signal_variance": float(gp.kernel_.k1.k1.constant_value),
-        "matern_length_scales": np.atleast_1d(
-            gp.kernel_.k1.k2.length_scale).astype(float).tolist(),
+        "matern_length_scales": length_scales[:dimensions],
         "white_noise_level": float(gp.kernel_.k2.noise_level),
         "response_centre_ppm": centre,
         "response_scale_ppm": scale,
         "monte_carlo_draws": MONTE_CARLO_DRAWS,
     })
+    if power_axis:
+        # Both in fractions of the set thermal input. The tolerance can change
+        # during a campaign, so the one this model was fitted under is kept.
+        provenance["thermal_input_length_scale"] = length_scales[dimensions]
+        provenance["thermal_input_tolerance"] = config.power_tolerance
     return {"point": (lower + pool[index] * span).tolist(),
             "method": "Bayesian noisy expected improvement",
             "predicted_no": float(mean[index] * scale + centre),

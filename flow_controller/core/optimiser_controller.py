@@ -16,7 +16,7 @@ from .analyser_response_controller import AnalyserResponseController
 from .campaign_export import (PHASE_DELAY, PHASE_WINDOW, WindowRecorder, initial_test_folders,
                               initial_tests_folder)
 from .optimisation import (Experiment, MeasurementWindow, FLOW_ABS_TOL, FLOW_REL_TOL, atomic_save,
-                           checked_flow_tolerance, deviation_lines, flow_band)
+                           campaign_departures, checked_flow_tolerance, deviation_lines, flow_band)
 from ..domain.bayesian import finite, suggest
 from ..domain.convergence import DEFAULT_CONSECUTIVE, DEFAULT_MIN_IMPROVEMENT_PPM
 from ..domain.pressure import load_pressure_result, process_pressure_file
@@ -210,6 +210,7 @@ class OptimiserController(QObject):
         self.settle_wait = None
         self._recorder = None
         self._capture_delay = 0.0
+        self._capture_started = None    # on ``clock``, when a hand-started window began
         self._response_run_id = None
         self._last_tail_label = None
         self._clock = clock
@@ -359,6 +360,12 @@ class OptimiserController(QObject):
                                    window.get("communication_faults", 0),
                                    window.get("missed_passes", 0))
 
+    def window_departures(self, window):
+        """Where a saved window's measured condition leaves this campaign, in sentences."""
+        if not window or self.experiment is None:
+            return []
+        return campaign_departures(window, self.experiment.config)
+
     def _communication_fault(self, message):
         """A controller read or write went wrong.  The window carries on.
 
@@ -470,6 +477,20 @@ class OptimiserController(QObject):
         self._say(f"Plan extended to {total} completed tests. No flows changed.")
         self.changed.emit()
         return total
+
+    def set_power_tolerance(self, tolerance):
+        """Set how far a measured thermal input may sit from the campaign's
+        fixed one and still count as it, as a fraction of the fixed input."""
+        experiment = self._require_experiment()
+        if tolerance == experiment.config.power_tolerance:
+            return
+        # A suggestion being fitted, or a window being judged, keeps one value.
+        self._require_idle()
+        kept = experiment.set_power_tolerance(tolerance)
+        self._say(f"Thermal input tolerance set to ±{kept * 100:g}% of the fixed "
+                  f"{experiment.config.power_kw:g} kW, from the next suggestion on. "
+                  "No flows changed.")
+        self.changed.emit()
 
     def load(self, path):
         self._require_idle()
@@ -754,6 +775,30 @@ class OptimiserController(QObject):
             return 0.0
         return max(0.0, run["deadline"] - self._clock())
 
+    @property
+    def capture_timeline(self):
+        """Where the running measurement is, in seconds from its start.
+
+        ``stop_s`` is when LabVIEW stopped, None until it has. ``end_s`` is when
+        the NO recording may end: the minimum window, and after a LabVIEW stop
+        the later of that and the stop plus the analyser's response delay.
+        None when no measurement is running.
+        """
+        if self.capture is None and self.settle_wait is None:
+            return None
+        run = self._trigger_run
+        started = run["started"] if run else self._capture_started
+        if started is None or not self.experiment:
+            return None
+        delay = float(run["delay_s"] if run else
+                      self.settle_wait["delay_s"] if self.settle_wait else self._capture_delay)
+        stopped = run is not None and run.get("stop") is not None
+        return {"now_s": max(0.0, self._clock() - started), "labview": run is not None,
+                "delay_s": delay,
+                "stop_s": run["stopped"] - started if stopped else None,
+                "end_s": (run["deadline"] - started if stopped else
+                          delay + self.experiment.config.window_seconds)}
+
     def configure_tdms_source(self, source):
         self._require_idle()
         experiment = self._require_experiment()
@@ -798,6 +843,7 @@ class OptimiserController(QObject):
                 run = self._trigger_run
                 if run["stop"] is None:
                     run["stop"] = datetime.now().astimezone(timezone.utc)
+                    run["stopped"] = self._clock()
                     run["deadline"] = max(self._clock() + run["delay_s"],
                                           run["started"] + run["delay_s"] + self.experiment.config.window_seconds)
                     self._say("LabVIEW recording stopped. Keep the condition steady while delayed NO recording finishes.")
@@ -1158,6 +1204,7 @@ class OptimiserController(QObject):
         self._pressure_error = None
         self._faults = self._missed = 0
         delay = self.experiment.response_delay_seconds if live else 0.0
+        self._capture_started = self._clock()
         self._recorder = WindowRecorder(self.session)
         self._recorder.add_pass(PHASE_DELAY if delay > 0 else PHASE_WINDOW)
         if delay > 0:
@@ -1295,11 +1342,14 @@ class OptimiserController(QObject):
         self._faults = self._missed = 0
         self._was_off = False
         off = self.saved_window_deviations(window)
-        self._say(("Window saved with MEXA means. Review the result and confirm the reporting basis."
+        departures = self.window_departures(window)
+        self._say(("Window saved with MEXA means. Review the result and save it."
                    if window.get("mexa") else "Window saved. Enter its matching uncorrected dry NO and O2 averages.")
                   + (" It was not within tolerance throughout: " + "; ".join(off)
                      + ". Save the result to keep it, or press Redo window to measure again."
                      if off else "")
+                  + (" " + " ".join(departures) + " The test is kept at its measured condition, "
+                     "which is where the model is fitted." if departures else "")
                   + samples_note)
         self.changed.emit()
         if trigger and trigger["source"]:
@@ -1445,10 +1495,10 @@ class OptimiserController(QObject):
                   "This is not a total-NOx or combustion-efficiency measurement.")
         self.changed.emit()
 
-    def complete_from_mexa(self, notes="", basis_confirmed=False):
+    def complete_from_mexa(self, notes=""):
+        """Save the pending test from its live MEXA window. No basis confirmation
+        is asked for: the capture only accepts validated, uncorrected dry readings."""
         self._require_idle()
-        if not basis_confirmed:
-            raise ValueError("Confirm the saved MEXA window contains uncorrected dry readings")
         experiment = self._require_experiment()
         measurement = ((experiment.pending or {}).get("window") or {}).get("mexa")
         if not measurement:

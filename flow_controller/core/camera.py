@@ -109,6 +109,12 @@ class DirectCamera(QObject):
         if name != 'connect' and (self._thread is None or not self._thread.is_alive()):
             self.error.emit('Discover and select a USB camera first.')
             return False
+        if self.state.get('recording') and name in (
+                'capture', 'capture_no_af', 'timelapse_start', 'bracket_start'):
+            # A photo first stops live view and changes where the camera saves,
+            # either of which can end or corrupt the recording under way.
+            self.error.emit('Stop the video recording before taking a photo.')
+            return False
         if name == 'disconnect':
             self.stop_preview()
             self._control.cancel_workflow.set()

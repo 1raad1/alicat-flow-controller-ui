@@ -654,7 +654,9 @@ class DccEngine:
     @staticmethod
     def _canon_camera(device: object) -> object | None:
         if "canon" in str(_value(device, "Manufacturer", default="")).casefold():
-            return _value(device, "Camera")
+            # Camera is a field of the Canon driver class, not an ICameraDevice
+            # member, so the interface proxies Python.NET hands out hide it.
+            return _value(_value(device, "__implementation__", default=device), "Camera")
         return None
 
     @classmethod
@@ -863,6 +865,7 @@ class DccEngine:
         elif action == "video_start":
             self._require_capability(device, action, ("RecordMovie",))
             self._invoke(device, action, ("StartRecordMovie",))
+            self._run_queued_recording_start(device)
             self._recording_camera_id = self._camera_id(device)
         elif action == "video_stop":
             self._require_capability(device, action, ("RecordMovie",))
@@ -889,6 +892,30 @@ class DccEngine:
         else:
             raise ValueError(f"Unknown camera action {action!r}")
         return {"ok": True, "action": action}
+
+    def _run_queued_recording_start(self, device: object) -> None:
+        # Canon's StartRecordMovie only queues the start, and the queue runs
+        # one action per live-view frame read. Run it now, or drop it: left
+        # queued it would start a recording, unasked and unreported, whenever
+        # live view next delivers a frame.
+        pending = _value(self._canon_camera(device), "LiveViewqueue")
+        if pending is None:
+            return
+        try:
+            waiting = int(pending.Count)
+            while waiting:
+                self._invoke(device, "live view", ("GetLiveViewImage",))
+                remaining = int(pending.Count)
+                if remaining >= waiting:
+                    raise RuntimeError(
+                        "Video did not start: the camera starts a recording only "
+                        "while live view is delivering frames. Start live view, "
+                        "then start the video."
+                    )
+                waiting = remaining
+        except Exception:
+            pending.Clear()
+            raise
 
     @staticmethod
     def _set_property_value(prop: object, requested: str) -> None:

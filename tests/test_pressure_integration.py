@@ -455,8 +455,14 @@ class PressureControllerIntegrationTests(unittest.TestCase):
         return path
 
     def test_plain_stop_defers_csv_for_delayed_no_and_retries_preserve_deadline(self):
+        self.assertIsNone(self.controller.capture_timeline)
         request = self.begin_plain_live()
         run, capture, log = self.controller._trigger_run, self.controller.capture, self.session.log_path
+        running = self.controller.capture_timeline
+        self.assertTrue(running["labview"])
+        self.assertIsNone(running["stop_s"])
+        self.assertEqual(running["end_s"],
+                         running["delay_s"] + self.controller.experiment.config.window_seconds)
         self.live_sample(1)
         self.session._on_udp_command("log")
         self.assertIs(self.controller._trigger_run, run)
@@ -468,6 +474,9 @@ class PressureControllerIntegrationTests(unittest.TestCase):
         self.assertTrue(self.session.labview_stop_deferred)
         self.assertTrue(self.session.logging_active)
         self.assertEqual(self.controller.labview_tail_remaining_s, 6)
+        stopped = self.controller.capture_timeline
+        self.assertEqual(stopped["stop_s"], stopped["now_s"])
+        self.assertEqual(stopped["end_s"] - stopped["now_s"], 6)
         with self.assertRaisesRegex(ValueError, "complete delayed NO"):
             self.controller.finish_window()
         self.live_sample(3)
@@ -575,7 +584,7 @@ class PressureControllerIntegrationTests(unittest.TestCase):
         self.assertIn("Pressure recording found: capture.tdms", self.controller.last_message)
         self.assertEqual(self.controller.pressure_backlog(), [])
         self.assertEqual(trial["window"]["mexa"]["duration_s"], 5)
-        self.controller.complete_from_mexa(basis_confirmed=True)
+        self.controller.complete_from_mexa()
         saved = self.controller.experiment.trials[0]
         self.assertNotIn("pressure", saved["condition_log"])
         self.assertEqual([t["id"] for t in self.controller.pressure_backlog()], [saved["id"]])
@@ -614,7 +623,7 @@ class PressureControllerIntegrationTests(unittest.TestCase):
         self.assertFalse(self.controller._pressure_error)
         self.assertNotIn("TDMS", self.controller.last_message)
         self.assertNotIn("pressure", self.controller.experiment.pending)
-        self.controller.complete_from_mexa(basis_confirmed=True)
+        self.controller.complete_from_mexa()
         self.assertEqual(self.controller.pressure_backlog(), [])
 
     def test_configure_source_repairs_saved_pending_window_then_direct_file_retry(self):
@@ -638,7 +647,7 @@ class PressureControllerIntegrationTests(unittest.TestCase):
         self.await_import()
         trial = self.controller.experiment.pending
         self.assertEqual(trial["pressure_recording"]["path"], str(path), self.controller.last_message)
-        self.controller.complete_from_mexa(basis_confirmed=True)
+        self.controller.complete_from_mexa()
         self.controller.read_pressure_recordings()
         self.await_import()
         trial = self.controller.experiment.trials[0]
@@ -675,7 +684,7 @@ class PressureControllerIntegrationTests(unittest.TestCase):
             self.complete_plain_live_window()
             self.await_import()
         # Saved with no recording found: it stays on the list of tests to read.
-        self.controller.complete_from_mexa(basis_confirmed=True)
+        self.controller.complete_from_mexa()
         self.assertEqual(len(self.controller.pressure_backlog()), 1)
         self.controller.read_pressure_recordings()
         self.await_import()

@@ -134,11 +134,11 @@ def font_pt(size):
 #: The alpha of the tint the window lays over Windows' blur, at the two ends
 #: of the Tint slider.  Where the blur is the accent the window
 #: always lays a tint; over the system backdrop, which is tinted already, the
-#: slider starts from none.
+#: slider can take it down to none.
 FROST_ALPHA_RANGE = {'accent': (128, 250), 'backdrop': (0, 235)}
 
 
-def _blur_setting(value):
+def _tint_setting(value):
     """A saved tint strength as a number from 0 to 100, or ``None``."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -154,16 +154,17 @@ def frost_alpha(glass, method, strength=None):
     """
     if method not in FROST_ALPHA_RANGE:
         return 0
-    strength = _blur_setting(strength)
+    strength = _tint_setting(strength)
     if strength is None:
-        return int(glass['frost_alpha']) if method == 'accent' else 0
+        return int(glass['frost_alpha' if method == 'accent'
+                         else 'backdrop_alpha'])
     low, high = FROST_ALPHA_RANGE[method]
     return round(low + (high - low) * strength / 100)
 
 
-def blur_strength(glass, method, strength=None):
+def tint_strength(glass, method, strength=None):
     """Where the slider stands: the chosen strength, or the configured look's."""
-    chosen = _blur_setting(strength)
+    chosen = _tint_setting(strength)
     if chosen is not None:
         return round(chosen)
     if method not in FROST_ALPHA_RANGE:
@@ -183,17 +184,17 @@ _CACHED_GLASS = None
 _CACHED_FROST_METHOD = None
 
 
-def set_blur(strength):
+def set_tint(strength):
     """Change the tint strength in place.
 
     Only the window's tint depends on it, and that is read each time the
     window is painted, so nothing has to be rebuilt: the caller repaints.
     """
-    CONFIG['blur'] = strength
+    CONFIG['tint'] = strength
     glass = _CACHED_GLASS if _CACHED_GLASS is not None else qt_config.resolved(CONFIG)['glass']
     method = _CACHED_FROST_METHOD if _CACHED_FROST_METHOD is not None else qt_win_frame.frost_method()
     globals().update(
-        BLUR=blur_strength(glass, method, strength),
+        TINT=tint_strength(glass, method, strength),
         FROST_TINT=frost_tint(glass, method, strength) if FROSTED else None)
 
 
@@ -299,10 +300,10 @@ def apply(config=None):
         INK=ink, WELL=hex_rgb(glass['well']),
         WELL_GAIN=float(glass['well_gain']),
         FROSTED=frosted, OPAQUE=opaque,
-        BLUR=blur_strength(glass, method, palette.get('blur')),
+        TINT=tint_strength(glass, method, palette.get('tint')),
         # The window's own tint: all the tint there is where the blur comes
         # with none, and the chosen tint strength everywhere.
-        FROST_TINT=(frost_tint(glass, method, palette.get('blur'))
+        FROST_TINT=(frost_tint(glass, method, palette.get('tint'))
                     if frosted else None),
         GLASS_TINT=(tint(glass['tint'], glass['tint_alpha'])
                     if frosted else lift),

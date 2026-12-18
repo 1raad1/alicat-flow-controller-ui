@@ -11,9 +11,10 @@ from unittest.mock import patch
 
 import numpy as np
 
-from flow_controller.domain.bayesian import SearchConfig, corrected_no, suggest
+from flow_controller.domain.bayesian import (SearchConfig, corrected_no, model_inputs, model_queries,
+                                             power_offsets, suggest)
 from flow_controller.core.optimisation import (
-    Experiment, MeasurementWindow, observed_condition, validate_window,
+    Experiment, MeasurementWindow, campaign_departures, observed_condition, validate_window,
 )
 
 
@@ -508,13 +509,14 @@ class ExperimentTests(unittest.TestCase):
     def test_legacy_three_variable_file_loads_without_new_config_fields(self):
         data = deepcopy(self.experiment.data)
         data["schema"] = 1
-        for key in ("optimise_power", "optimise_split", "candidate_pool_size"):
+        for key in ("optimise_power", "optimise_split", "candidate_pool_size", "power_tolerance"):
             data["config"].pop(key, None)
         self.path.write_text(json.dumps(data), encoding="utf-8")
         reopened = Experiment.load(self.path)
         self.assertEqual(reopened.config.variable_names,
                          ("h2_fraction", "phi_stage1", "phi_overall"))
         self.assertEqual(reopened.config.dimensions, 3)
+        self.assertEqual(reopened.config.power_tolerance, .03)
 
     def test_extended_csv_exports_requested_and_observed_variables(self):
         settings = extended_config()
@@ -546,6 +548,121 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(set(window.latest), {"rich_air"})
         window.add(stamp + timedelta(seconds=2), targets)
         self.assertEqual((window.deviations["rich_air"]["passes"], window.latest), (1, {}))
+
+    def test_a_flow_that_falls_short_is_saved_and_fitted_at_its_measured_condition(self):
+        # The H2 lines reach a fifth of their targets: the measured H2 fraction
+        # is below the search bounds and the thermal input well under 10 kW.
+        self.experiment.add_trial({"point": self.point, "method": "test"})
+        targets = self.config.targets(self.point)
+        flows = {role: value * (.2 if role.startswith("h2") else 1)
+                 for role, value in targets.items()}
+        capture = MeasurementWindow(self.config, targets, {})
+        stamp = datetime(2026, 8, 27, 12)
+        for seconds in (0, 2, 5):
+            capture.add(stamp + timedelta(seconds=seconds), flows)
+        window = capture.finish()
+        departures = campaign_departures(window, self.config)
+        self.assertTrue(any("H2 fraction" in item for item in departures), departures)
+        self.assertTrue(any("thermal input" in item for item in departures), departures)
+        self.assertLess(window["observed_point"][0], self.config.bounds[0][0])
+        self.assertLess(window["power_kw"], 9)
+
+        self.experiment.record_window(window)
+        self.experiment.complete(80, 5)
+        reopened = Experiment.load(self.path)
+        short = reopened.trials[0]
+        self.assertEqual(short["status"], "completed")
+        self.assertEqual(short["point"], self.point)
+
+        # The search trains on the measured point and still proposes inside the bounds.
+        trials = [short] + [
+            synthetic_trial(self.config, point, value) for point, value in (
+                ([.4, 1.3, .6], 60), ([.5, 1.5, .8], 45), ([.2, 1.1, .55], 70), ([.6, 1.4, .75], 50))]
+        answer = suggest(self.config, trials, seed=3, pool_size=128)
+        self.assertEqual(answer["method"], "Bayesian noisy expected improvement")
+        self.assertEqual(answer["training_trial_count"], 5)
+        self.config.request(answer["point"])
+        without = suggest(self.config, trials[1:], seed=3, pool_size=128)
+        self.assertNotEqual(answer["training_data_sha256"], without["training_data_sha256"])
+        # A test off the fixed thermal input gives the model that axis; the
+        # search variables keep one length scale each.
+        self.assertIn("thermal_input_length_scale", answer)
+        self.assertEqual(answer["thermal_input_tolerance"], .03)
+        self.assertNotIn("thermal_input_tolerance", without)
+        self.assertNotIn("thermal_input_length_scale", without)
+        self.assertEqual(len(answer["matern_length_scales"]), 3)
+        self.assertEqual(len(answer["best_model_point"]), 3)
+        self.assertIsNone(power_offsets(self.config, trials[1:]))
+        offsets = power_offsets(self.config, trials)
+        self.assertAlmostEqual(offsets[0], window["power_kw"] / 10 - 1)
+        np.testing.assert_allclose(offsets[1:], 0, atol=1e-9)
+        inputs = model_inputs(self.config, trials)
+        self.assertEqual(inputs.shape, (5, 4))
+        np.testing.assert_array_equal(model_queries(inputs[:, :3], inputs)[:, 3], 0)
+
+    def test_the_low_no_of_a_test_short_of_power_is_not_taken_as_the_value_to_beat(self):
+        # NO falls steeply with thermal input here and is flat in the search
+        # variables. The model has to credit the low reading to the low input.
+        from flow_controller.domain.response_maps import predict_slice
+        points = ([.3, 1.2, .7], [.4, 1.3, .6], [.5, 1.5, .8], [.2, 1.1, .55], [.6, 1.4, .75],
+                  [.35, 1.45, .65], [.55, 1.15, .6], [.25, 1.35, .8])
+        trials = []
+        for index, point in enumerate(points):
+            trial = synthetic_trial(self.config, point, 100.0)
+            short = (0, .1, .2, .3)[index] if index < 4 else 0
+            window = trial["window"]
+            window["power_kw"] *= 1 - short
+            trial["result"]["corrected_no"] = 100.0 - 200 * short
+            trials.append(trial)
+        answer = suggest(self.config, trials, seed=5, pool_size=128)
+        self.assertGreater(answer["best_model_no"], 85)
+        fit = predict_slice(self.config, trials, [points[3]])
+        self.assertGreater(fit["mean"][0], 85)
+
+    def test_the_thermal_input_tolerance_is_the_campaigns_and_decides_the_model_axis(self):
+        for value in (-.01, .51, float("nan"), "wide", True):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "tolerance"):
+                config(power_tolerance=value)
+        self.assertEqual((config(power_tolerance=0).power_tolerance,
+                          config(power_tolerance="0.5").power_tolerance), (0, .5))
+        # One test 5 % short of the fixed 10 kW, the rest on it.
+        trials = [synthetic_trial(self.config, point, value) for point, value in (
+            (self.point, 55), ([.4, 1.3, .6], 60), ([.5, 1.5, .8], 45), ([.2, 1.1, .55], 70),
+            ([.6, 1.4, .75], 50))]
+        short = trials[0]["window"]
+        short["power_kw"] *= .95
+        for tolerance, flagged in ((.03, "by more than 3%"), (.045, "by more than 4.5%"),
+                                   (0, "by more than 0%"), (.05001, None), (.1, None)):
+            with self.subTest(tolerance=tolerance):
+                settings = config(power_tolerance=tolerance)
+                named = [item for item in campaign_departures(short, settings)
+                         if "thermal input" in item]
+                self.assertEqual(len(named), flagged is not None)
+                answer = suggest(settings, trials, seed=3, pool_size=128)
+                if flagged is None:
+                    self.assertIsNone(power_offsets(settings, trials))
+                    self.assertEqual(model_inputs(settings, trials).shape, (5, 3))
+                    self.assertNotIn("thermal_input_tolerance", answer)
+                else:
+                    self.assertIn(flagged, named[0])
+                    self.assertEqual(model_inputs(settings, trials).shape, (5, 4))
+                    self.assertEqual(answer["thermal_input_tolerance"], tolerance)
+
+    def test_a_campaigns_thermal_input_tolerance_can_be_changed_and_is_saved(self):
+        self.assertEqual(self.experiment.data["config"]["power_tolerance"], .03)
+        revision = self.experiment.revision
+        self.assertEqual(self.experiment.set_power_tolerance(.03), .03)
+        self.assertEqual(self.experiment.revision, revision)
+        self.assertEqual(self.experiment.set_power_tolerance("0.08"), .08)
+        self.assertEqual(self.experiment.config.power_tolerance, .08)
+        self.assertEqual(self.experiment.config.bounds, self.config.bounds)
+        self.assertEqual(Experiment.load(self.path).config.power_tolerance, .08)
+        with self.assertRaisesRegex(ValueError, "0 to 50%"):
+            self.experiment.set_power_tolerance(.6)
+        self.assertEqual(Experiment.load(self.path).config.power_tolerance, .08)
+        searched = Experiment.create(self.path.with_name("searched.fcbo.json"), extended_config())
+        with self.assertRaisesRegex(ValueError, "no fixed thermal input"):
+            searched.set_power_tolerance(.08)
 
     def test_exact_bounds_survive_flow_arithmetic_roundoff(self):
         for point in ([.15, 1.05, .5], [.65, 1.6, .85]):

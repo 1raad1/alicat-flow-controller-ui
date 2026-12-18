@@ -150,13 +150,13 @@ class BulkVelocityThroughputTests(unittest.TestCase):
             self.assertAlmostEqual(float(row["power_kw"]), log["variables"]["power_kw"])
             self.assertAlmostEqual(float(row["observed_power_kw"]), float(row["power_kw"]) * .99)
 
-    def test_measured_velocity_outside_the_limits_is_rejected(self):
+    def test_measured_velocity_outside_the_limits_is_kept_and_named(self):
         settings = velocity_config()
         targets = settings.targets(POINT)
         window = {"observed_point": POINT[:3],
                   "mean_flows": {role: flow * 2 for role, flow in targets.items()}}
         self.assertAlmostEqual(settings.observed_vector(window)[3], 12.0)
-        from flow_controller.core.optimisation import validate_window
+        from flow_controller.core.optimisation import campaign_departures, validate_window
         capture = MeasurementWindow(settings, targets, {})
         from datetime import datetime, timedelta
         start = datetime(2026, 9, 3, 12)
@@ -164,8 +164,10 @@ class BulkVelocityThroughputTests(unittest.TestCase):
             capture.add(start + timedelta(seconds=seconds), targets)
         saved = capture.finish()
         tighter = velocity_config(bounds=BOUNDS[:3] + ((6.5, 9.0),))
-        with self.assertRaisesRegex(ValueError, "bulk_velocity is outside"):
-            validate_window(saved, tighter)
+        validate_window(saved, tighter)
+        self.assertEqual(campaign_departures(saved, settings), [])
+        (departure,) = campaign_departures(saved, tighter)
+        self.assertRegex(departure, "bulk velocity .* is outside the campaign bounds 6.5 to 9")
 
 
 class SearchIgnoresPressureTests(unittest.TestCase):

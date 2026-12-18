@@ -55,8 +55,20 @@ class MotionTests(unittest.TestCase):
         self.assertIn(motion.enabled(), (True, False))
 
     def test_nothing_here_takes_longer_than_a_second(self):
-        for name in ('SWAP_MS', 'SLIDE_MS', 'TICK_MS'):
+        for name in ('SWAP_MS', 'SLIDE_MS', 'TICK_MS', 'LEAVE_MS'):
             self.assertLessEqual(getattr(motion, name), 200, name)
+        # Going is quicker than coming.
+        self.assertLess(motion.LEAVE_MS, motion.SWAP_MS)
+
+    def test_the_curves_start_and_end_exactly_in_place(self):
+        for curve in (motion.EMPHASIS, motion.LEAVE, motion.POP):
+            self.assertAlmostEqual(curve.valueForProgress(0.0), 0.0)
+            self.assertAlmostEqual(curve.valueForProgress(1.0), 1.0)
+        # Most of the way in the first quarter of the time.
+        self.assertGreater(motion.EMPHASIS.valueForProgress(0.25), 0.7)
+        # Past its size on the way, and never by much.
+        peak = max(motion.POP.valueForProgress(step / 50) for step in range(51))
+        self.assertTrue(1.0 < peak < 1.2, peak)
         self.assertLessEqual(motion.SENT_HOLD_MS + motion.SENT_FADE_MS, 1000)
 
     # -- the tab highlight ------------------------------------------------
@@ -86,6 +98,33 @@ class MotionTests(unittest.TestCase):
         QTest.qWait(motion.SLIDE_MS + 80)
         self.assertFalse(bar.is_sliding())
         self.assertEqual(bar.highlight_rect().toRect(), last)
+
+    def test_the_highlight_stretches_toward_the_tab_and_closes_up(self):
+        self._moving()
+        bar = self._bar()
+        bar.grab()
+        first = bar.highlight_rect()
+        last = bar.tabRect(2).adjusted(2, 0, -2, 0)
+        bar.setCurrentIndex(2)
+        # A third of the way: the front edge is ahead of the back one.
+        bar._slide.setCurrentTime(motion.SLIDE_MS // 3)
+        stretched = bar.highlight_rect()
+        covered = lambda now, start, end: (now - start) / (end - start)
+        self.assertGreater(
+            covered(stretched.right(), first.right(), last.right() + 1),
+            covered(stretched.left(), first.left(), last.left()))
+        self.assertGreater(stretched.width(), min(first.width(), last.width()))
+        # Going back from there starts where it is, and the other edge leads.
+        bar.grab()
+        bar.setCurrentIndex(0)
+        self.assertEqual(bar.highlight_rect(), stretched)
+        bar._slide.setCurrentTime(motion.SLIDE_MS // 3)
+        back = bar.highlight_rect()
+        self.assertGreater(
+            covered(back.left(), stretched.left(), first.left()),
+            covered(back.right(), stretched.right(), first.right()))
+        QTest.qWait(motion.SLIDE_MS + 80)
+        self.assertEqual(bar.highlight_rect().toRect(), first.toRect())
 
     def test_the_highlight_jumps_with_animations_off(self):
         self._moving(False)
@@ -124,6 +163,32 @@ class MotionTests(unittest.TestCase):
         self._shown(dialog)
         self.assertEqual(dialog.windowOpacity(), 1.0)
         self.assertEqual(dialog.findChildren(QVariantAnimation), [])
+
+    def test_something_rising_is_drawn_low_and_faint_then_in_place(self):
+        holder = QWidget()
+        holder.resize(120, 80)
+        holder.setStyleSheet('background: #000000;')
+        block = QWidget(holder)
+        block.setStyleSheet('background: #ff0000;')
+        block.setGeometry(10, 20, 100, 30)
+        effect = motion.Rise(block, distance=6)
+        block.setGraphicsEffect(effect)
+        self._shown(holder)
+
+        def rows():
+            image = holder.grab().toImage()
+            return [y for y in range(image.height())
+                    if image.pixelColor(60, y).red() > 0]
+
+        effect.set_share(0.5)
+        self.assertEqual(effect.offset(), 3.0)
+        self.assertEqual(effect.opacity(), 0.5)
+        self.assertEqual((rows()[0], rows()[-1]), (23, 52))
+        effect.set_share(1.0)
+        self.assertEqual(effect.offset(), 0.0)
+        self.assertEqual((rows()[0], rows()[-1]), (20, 49))
+        # The widget itself has not moved: its layout is left alone.
+        self.assertEqual(block.geometry().top(), 20)
 
     # -- a button changing look -------------------------------------------
     def test_a_button_changes_at_once_and_fades_its_drawing(self):
@@ -203,6 +268,10 @@ class MotionTests(unittest.TestCase):
         self.assertFalse(mark._turn.isActive())
         self.assertLess(mark._drawn, 1.0)
         self.assertFalse(mark.grab().isNull())
+        mark.fail()                         # the cross paints part-drawn too
+        mark._tick.setCurrentTime(motion.TICK_MS // 2)
+        self.assertFalse(mark.grab().isNull())
+        mark.succeed(hold_ms=120)
         QTest.qWait(60)
         self.assertEqual(mark.state(), mark.DONE)
         QTest.qWait(motion.TICK_MS + 150)

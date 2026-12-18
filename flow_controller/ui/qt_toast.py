@@ -23,7 +23,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
-    QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QPushButton,
+    QFrame, QHBoxLayout, QLabel, QPushButton,
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
@@ -129,8 +129,6 @@ class Toast(QFrame):
         self._leave.setSingleShot(True)
         self._leave.timeout.connect(self.leave)
         self._fade = QVariantAnimation(self)
-        self._fade.setDuration(motion.SWAP_MS)
-        self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._fade.valueChanged.connect(self._faded)
         self._fade.finished.connect(self._settled)
 
@@ -176,7 +174,7 @@ class Toast(QFrame):
 
     # -- arriving and leaving --------------------------------------------- #
     def arrive(self):
-        """Fade in from clear, if the toast can be seen and things may move."""
+        """Rise into place from clear, if it can be seen and things may move."""
         if motion.enabled() and self.isVisible():
             self._fade_between(0.0, 1.0)
 
@@ -187,7 +185,7 @@ class Toast(QFrame):
         self._leaving = False
 
     def leave(self):
-        """Fade out and report ``closed``; at once when nothing may move."""
+        """Sink away and report ``closed``; at once when nothing may move."""
         if self._leaving:
             return
         self._leaving = True
@@ -208,9 +206,15 @@ class Toast(QFrame):
         # The effect is there for the length of the fade and no longer: under
         # it every repaint of the busy ring would redraw the whole toast.
         self._fade.stop()
-        effect = QGraphicsOpacityEffect(self)
-        effect.setOpacity(start)
+        effect = motion.Rise(self)
+        effect.set_share(start)
         self.setGraphicsEffect(effect)
+        # Leaving is quicker than arriving, and gathers speed where arriving
+        # slows: the operator has finished with a toast that is going.
+        arriving = end > start
+        self._fade.setDuration(motion.SWAP_MS if arriving else motion.LEAVE_MS)
+        self._fade.setEasingCurve(QEasingCurve.Type.OutCubic if arriving
+                                  else QEasingCurve.Type.InCubic)
         self._fade.setStartValue(float(start))
         self._fade.setEndValue(float(end))
         self._fade.start()
@@ -218,7 +222,7 @@ class Toast(QFrame):
     def _faded(self, value):
         effect = self.graphicsEffect()
         if effect is not None:
-            effect.setOpacity(float(value))
+            effect.set_share(float(value))
 
     def _settled(self):
         self.setGraphicsEffect(None)

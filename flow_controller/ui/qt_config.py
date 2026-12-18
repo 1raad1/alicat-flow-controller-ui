@@ -34,10 +34,10 @@ DEFAULTS = {
     # True paints the window in ``bg`` with nothing showing through it, on a
     # machine that could have frosted it.
     'opaque': False,
-    # The Tint slider, 0 to 100 (``qt_theme.frost_tint``); the key keeps the
-    # slider's first name, so a saved choice survives.  ``None`` is the look
-    # the ``glass`` section describes.
-    'blur': None,
+    # The Tint slider, 0 to 100 (``qt_theme.frost_tint``).  ``None`` is the
+    # look the ``glass`` section describes.  A file saved under the slider's
+    # first name, ``blur``, is still read (``_renamed``).
+    'tint': None,
     # The key of each batch command, as Qt writes a key ('F5', 'Ctrl+F9').
     # '' leaves a command with no key.  Set in the window, under the gear.
     'keys': {'set_all': 'F5', 'zero_fuel': 'F9', 'zero_all': 'F12'},
@@ -152,7 +152,10 @@ DEFAULTS = {
         # Laid over the whole window where Windows supplies a blur and no
         # tint of its own (Windows 10): without it the desktop shows through
         # at full strength and nothing on top of it can be read.
-        'frost': '#14171c',       'frost_alpha': 208,
+        'frost': '#14171c',       'frost_alpha': 220,
+        # Laid over the Windows 11 backdrop, which is tinted already, until
+        # the Tint slider is first moved: a little more of the same dark.
+        'backdrop_alpha': 60,
         # Sheets when not frosted.
         'sheet': '#ffffff',       'opaque_alpha': 13,
 
@@ -230,6 +233,7 @@ DEFAULTS = {
             'tint_soft': '#ffffff',   'tint_soft_alpha': 138,
             'tint_bar': '#ffffff',    'tint_bar_alpha': 0,
             'frost': '#eef0f3',       'frost_alpha': 200,
+            'backdrop_alpha': 0,
             'sheet': '#ffffff',       'opaque_alpha': 170,
             'ink': '#000000',
             'well': '#ffffff',        'well_gain': 1.7,
@@ -282,6 +286,14 @@ def merge(base, override):
     return result
 
 
+def _renamed(raw):
+    """``raw`` with the Tint slider's first key, ``blur``, under ``tint``."""
+    if isinstance(raw, dict) and 'blur' in raw:
+        old = raw.pop('blur')
+        raw.setdefault('tint', old)
+    return raw
+
+
 def load(config_path=None):
     """Read the config, falling back to defaults for anything missing.
 
@@ -297,7 +309,7 @@ def load(config_path=None):
             raw = json.load(handle)
     except (OSError, ValueError) as exc:
         return defaults(), f'{target.name}: {exc}'
-    return merge(DEFAULTS, raw), None
+    return merge(DEFAULTS, _renamed(raw)), None
 
 
 def resolved(config):
@@ -320,7 +332,7 @@ def save_mode(mode, config_path=None):
     return save_appearance(mode=mode, config_path=config_path)
 
 
-def save_appearance(mode=None, opaque=None, blur=None, config_path=None):
+def save_appearance(mode=None, opaque=None, tint=None, config_path=None):
     """Record the choices the window offers, leaving the rest of the file.
 
     A choice left as ``None`` is not touched.  Returns an error string, or
@@ -329,13 +341,13 @@ def save_appearance(mode=None, opaque=None, blur=None, config_path=None):
     """
     target = Path(config_path) if config_path else path()
     loaded = load_json_pref(target, path)
-    raw = loaded if isinstance(loaded, dict) else {}
+    raw = _renamed(loaded) if isinstance(loaded, dict) else {}
     if mode is not None:
         raw['mode'] = mode if mode in MODES else MODES[0]
     if opaque is not None:
         raw['opaque'] = bool(opaque)
-    if blur is not None:
-        raw['blur'] = max(0, min(100, int(blur)))
+    if tint is not None:
+        raw['tint'] = max(0, min(100, int(tint)))
     return save(raw, target)
 
 

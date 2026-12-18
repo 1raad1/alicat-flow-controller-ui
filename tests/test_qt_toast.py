@@ -153,15 +153,21 @@ class ToastTests(unittest.TestCase):
         toast = window.toasts.post(OK, 'Photo saved', hold_ms=0)
         self.assertIsNotNone(toast.graphicsEffect())
         self.assertLess(toast.graphicsEffect().opacity(), 1.0)
+        # It comes up from a little below its place, which it already holds.
+        self.assertGreater(toast.graphicsEffect().offset(), 0.0)
+        place = toast.geometry()
         QTest.qWait(motion.SWAP_MS + 120)
         # Arrived: drawn directly, so the busy ring costs only itself.
         self.assertIsNone(toast.graphicsEffect())
         self.assertEqual(window.toasts.toasts(), [toast])
+        self.assertEqual(toast.geometry(), place)
 
         toast.leave()
         self.assertTrue(toast.is_leaving())
         self.assertEqual(window.toasts.toasts(), [toast])
-        QTest.qWait(motion.SWAP_MS + 120)
+        # Going takes less time than coming did.
+        self.assertEqual(toast._fade.duration(), motion.LEAVE_MS)
+        QTest.qWait(motion.LEAVE_MS + 120)
         self.assertEqual(window.toasts.toasts(), [])
 
     def test_new_words_call_off_a_leave_that_had_started(self):
