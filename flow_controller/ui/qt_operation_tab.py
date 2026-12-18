@@ -1104,7 +1104,7 @@ class OperationTab(QWidget):
     def _load_optimiser_targets(self, targets):
         """Populate fields only; never emit a setpoint request here."""
         for unit, card in self._cards.items():
-            card.entry.setText(f"{targets.get(self._card_keys[unit], 0.0):.6f}")
+            card.entry.setText(f"{targets.get(self._card_keys[unit], 0.0):.2f}")
         request = self.session.autocalc_request
         for name, value in (
                 ('Power (kW)', request.power_kw),

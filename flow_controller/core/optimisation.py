@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import csv
+from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -14,7 +15,7 @@ import uuid
 
 import numpy as np
 
-from ..domain.bayesian import SearchConfig, corrected_no, finite
+from ..domain.bayesian import VARIABLE_LABELS, SearchConfig, corrected_no, finite
 from ..domain.convergence import (DEFAULT_CONSECUTIVE, DEFAULT_MIN_IMPROVEMENT_PPM,
                                   assess_convergence, default_min_tests,
                                   validate_convergence_settings)
@@ -369,6 +370,24 @@ class Experiment:
         data["plan"] = plan
         self._commit(data)
         return new
+
+    def set_power_tolerance(self, tolerance):
+        """Set how far a measured thermal input may sit from the fixed one and
+        still count as it, as a fraction; returns the value kept.
+
+        It decides which tests are flagged and whether the model takes on a
+        thermal-input axis, so it applies to every test from the next
+        suggestion on. Tests already saved are untouched.
+        """
+        if self.config.throughput != "power" or self.config.optimise_power:
+            raise ValueError("This campaign has no fixed thermal input to hold a tolerance on.")
+        config = replace(self.config, power_tolerance=tolerance)
+        if config.power_tolerance != self.config.power_tolerance:
+            data = dict(self.data)
+            data["config"] = dict(data["config"], power_tolerance=config.power_tolerance)
+            self._commit(data)
+            self.config = config
+        return config.power_tolerance
 
     def _commit(self, data, *, defer_exports=False):
         data["schema"] = SCHEMA
@@ -771,10 +790,9 @@ class Experiment:
                     raise ValueError("This campaign has reached its 500-test limit.")
                 window = deepcopy(original["window"])
                 validate_window(window, self.config)
-                if (not self.config.optimise_split and abs(
-                        observed_split(window["mean_flows"]) / self.config.split_rich - 1) > .03):
-                    raise ValueError("Measured stage-1 fuel split differs from this campaign's "
-                                     "fixed split by more than 3%.")
+                departures = campaign_departures(window, self.config)
+                if departures:
+                    raise ValueError(departures[0])
                 point = self._imported_point(window)
                 self.config.request(point)
                 previous = original["result"]
@@ -1475,19 +1493,44 @@ def _validate_window_targets(window, config, requested_point):
         raise ValueError("Setpoint deviations need the setpoint statistics they come from.")
 
 
+def campaign_departures(window, config):
+    """Where a window's measured condition leaves the campaign, one sentence each.
+
+    A campaign's own test is saved and fitted at its measured point all the
+    same, so these are shown to the operator, not enforced. A test imported
+    from another campaign is refused on any of them.
+    """
+    found = []
+    observed = config.observed_vector(window)
+    for name, value, (lower, upper) in zip(config.variable_names, observed, config.bounds):
+        if not lower - 1e-10 <= value <= upper + 1e-10:
+            found.append(f"Measured {VARIABLE_LABELS[name]} {value:.4g} is outside the campaign "
+                         f"bounds {lower:.4g} to {upper:.4g}.")
+    # With a searched bulk velocity the thermal input differs at every point.
+    if (config.throughput == "power" and not config.optimise_power
+            and abs(window["power_kw"] / config.power_kw - 1) > config.power_tolerance):
+        found.append(f"Measured thermal input {window['power_kw']:.4g} kW differs from this "
+                     f"campaign's fixed {config.power_kw:.4g} kW by more than "
+                     f"{config.power_tolerance * 100:g}%.")
+    if not config.optimise_split:
+        split = observed_split(window["mean_flows"])
+        if abs(split / config.split_rich - 1) > .03:
+            found.append(f"Measured stage-1 fuel split {split * 100:.4g}% differs from this "
+                         f"campaign's fixed {config.split_rich * 100:.4g}% by more than 3%.")
+    return found
+
+
 def validate_window(window, config, requested_point=None):
     if not isinstance(window, dict):
         raise ValueError("Capture and finish a valid flow-measurement window first.")
     if len(window["observed_point"]) != 3:
         raise ValueError("Measured operating point must have three coordinates.")
-    for value, (lower, upper) in zip(window["observed_point"], config.bounds[:3]):
-        if not lower - 1e-10 <= finite(value, "Measured coordinate") <= upper + 1e-10:
-            raise ValueError("Measured operating point is outside the campaign bounds.")
-    # With a searched bulk velocity the thermal input differs at every point;
-    # the measured velocity is checked against its own bounds further down.
-    if (config.throughput == "power" and not config.optimise_power
-            and abs(finite(window["power_kw"], "Measured power") / config.power_kw - 1) > .03):
-        raise ValueError("Measured thermal input differs from the experiment by more than 3%.")
+    # The measured condition may lie off the request, outside the search bounds
+    # or away from a fixed thermal input: it is what the rig ran, and the model
+    # is fitted there. ``campaign_departures`` says where it does.
+    for value in window["observed_point"]:
+        finite(value, "Measured coordinate")
+    finite(window["power_kw"], "Measured power")
     if (type(window["samples"]) is not int or window["samples"] < 3
             or not config.window_seconds <= finite(window["duration_s"], "Window duration") <= 3600):
         raise ValueError("Measurement window is too short or has fewer than three fresh polling passes.")
@@ -1510,10 +1553,8 @@ def validate_window(window, config, requested_point=None):
             or abs(power - window["power_kw"]) > 1e-8
             or ("split_rich" in window and abs(split - window["split_rich"]) > 1e-8)):
         raise ValueError("Measured coordinates do not match the saved flow averages.")
-    observed = config.observed_vector(window)
-    for name, value, (lower, upper) in zip(config.variable_names, observed, config.bounds):
-        if not lower - 1e-10 <= value <= upper + 1e-10:
-            raise ValueError(f"Measured {name} is outside the campaign bounds.")
+    for name, value in zip(config.variable_names, config.observed_vector(window)):
+        finite(value, f"Measured {VARIABLE_LABELS[name]}")
     _validate_window_targets(window, config, requested_point)
     assignments = window.get("assignments")
     if not isinstance(assignments, dict):

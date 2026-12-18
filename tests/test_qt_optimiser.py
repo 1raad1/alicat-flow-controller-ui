@@ -16,14 +16,15 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np
 from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QCheckBox, QDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QCheckBox, QDialog, QLabel, QMessageBox
 
 from flow_controller.core.session import FlowSession, MODE_STAGED
 from flow_controller.core.optimiser_controller import OptimiserController
 from flow_controller.domain.bayesian import SearchConfig
 from flow_controller.ui.qt_main_window import MainWindow
 from flow_controller.domain.response_maps import predict_slice
-from flow_controller.ui.qt_optimiser import ExperimentDialog, OptimiserPane, SLICE_POINTS
+from flow_controller.ui.qt_optimiser import (ExperimentDialog, OptimiserPane, SLICE_POINTS,
+                                                _TargetRow)
 from flow_controller.ui.qt_operation_tab import OperationTab
 from flow_controller.core.optimisation import Experiment
 from mexa_bridge.protocol import simulated_cycle
@@ -90,7 +91,8 @@ class QtOptimiserTests(unittest.TestCase):
         self.controller.prepare_targets()
         self.assertTrue(self.session.setpoint_queue.empty())
         for unit, card in tab._cards.items():
-            self.assertAlmostEqual(float(card.entry.text()), self.targets.get(tab._card_keys[unit], 0), places=5)
+            target = self.targets.get(tab._card_keys[unit], 0)
+            self.assertEqual(card.entry.text(), f"{target:.2f}")
         self.assertEqual(float(tab._cards["P"].entry.text()), 0)
 
     def test_new_experiment_initial_points_follow_active_dimensions(self):
@@ -174,6 +176,27 @@ class QtOptimiserTests(unittest.TestCase):
         self.assertEqual(dialog.config.variable_names[-2:], ("power_kw", "split_rich"))
         self.assertEqual(dialog.config.bounds[-2:], ((8.0, 12.0), (.75, 1.0)))
         self.assertEqual(dialog.config.candidate_pool_size, 2048)
+        # A searched thermal input has no tolerance to enter: the row is hidden and unread.
+        self.assertFalse(dialog.settings_form.isRowVisible(dialog.entries["power_tolerance"]))
+        self.assertEqual(dialog.config.power_tolerance, .03)
+
+    def test_new_experiment_dialog_sets_the_thermal_input_tolerance(self):
+        dialog = ExperimentDialog(self.settings)
+        self.addCleanup(dialog.close)
+        entry = dialog.entries["power_tolerance"]
+        self.assertEqual(entry.text(), "3")
+        self.assertTrue(dialog.settings_form.isRowVisible(entry))
+        dialog.approved.setChecked(True)
+        entry.setText("60")
+        dialog.accept()
+        self.assertIsNone(dialog.config)
+        self.assertIn("Thermal input tolerance must be 0 to 50%", dialog.error.text())
+        entry.setText("7.5")
+        dialog.accept()
+        self.assertEqual(dialog.config.power_tolerance, .075)
+        again = ExperimentDialog(dialog.config)
+        self.addCleanup(again.close)
+        self.assertEqual(again.entries["power_tolerance"].text(), "7.5")
 
     def test_power_dimension_round_trips_through_controller_window(self):
         settings = SearchConfig(
@@ -389,7 +412,7 @@ class QtOptimiserTests(unittest.TestCase):
         self.assertEqual(window["mexa"]["samples"], 3)
         self.assertEqual(window["mexa"]["no_ppm"], 103)
         self.assertTrue(self.session.setpoint_queue.empty())
-        self.controller.complete_from_mexa("live test", basis_confirmed=True)
+        self.controller.complete_from_mexa("live test")
         reopened = Experiment.load(self.controller.experiment.path)
         self.assertEqual(reopened.trials[0]["result"]["source"], "mexa_stream")
         self.assertEqual(reopened.trials[0]["result"]["no_ppm"], 103)
@@ -400,8 +423,6 @@ class QtOptimiserTests(unittest.TestCase):
         self.finish_live()
         with self.assertRaisesRegex(ValueError, "saved MEXA means"):
             self.controller.complete(1, 5, basis_confirmed=True)
-        with self.assertRaises(ValueError):
-            self.controller.complete_from_mexa(basis_confirmed=False)
         self.assertIsNotNone(self.controller.experiment.pending)
 
     def test_live_link_loss_discards_window_without_touching_flows(self):
@@ -457,7 +478,7 @@ class QtOptimiserTests(unittest.TestCase):
     def test_live_save_stores_utc_and_rejects_tampered_means_on_reload(self):
         import json
         self.finish_live()
-        self.controller.complete_from_mexa(basis_confirmed=True)
+        self.controller.complete_from_mexa()
         experiment = self.controller.experiment
         self.assertTrue(experiment.trials[0]["window"]["start"].endswith("+00:00"))
         experiment.data["trials"][0]["window"]["mexa"]["no_ppm"] += 1
@@ -470,6 +491,65 @@ class QtOptimiserTests(unittest.TestCase):
         self.session.mexa.interrupted.emit("Disconnected")
         self.assertIsNotNone(self.controller.capture)
 
+    def test_live_view_shows_the_analyser_reading_only_while_there_is_one(self):
+        pane = OptimiserPane(self.controller)
+        self.addCleanup(pane.close)
+        pane.show()
+        self.assertTrue(pane.live_box.isHidden())
+        reference = self.controller.experiment.config.reference_o2
+        with patch("mexa_bridge.records.time.time", side_effect=lambda: self.clock.timestamp()):
+            self.mexa(1, no_ppm=120.0, o2_percent=5.0)
+            sample = self.mexa(2, no_ppm=130.0, o2_percent=5.0)
+            self.assertFalse(pane.live_box.isHidden())
+            self.assertEqual(pane.live_values["no"].text(), "130 ppm")
+            self.assertEqual(pane.live_values["o2"].text(), "5.00 %")
+            self.assertEqual(pane.live_values["corrected"].text(),
+                             f"{130 * (20.9 - reference) / (20.9 - 5):.4g} ppm")
+            self.assertIn(f"{reference:g}", pane.live_captions["corrected"].text())
+            self.assertEqual(list(pane._live_curve.getData()[1]), [120.0, 130.0])
+            self.assertEqual(pane.live_status.text(), "Usable for live capture.")
+            # Folded, the heading keeps the NO and the rest is put away.
+            self.addCleanup(setattr, OptimiserPane, "_live_folded", False)
+            pane.live_toggle.click()
+            self.assertTrue(pane.live_body.isHidden())
+            self.assertEqual(pane.live_brief.text(), "NO 130 ppm")
+            self.assertFalse(pane.live_box.isHidden())
+            pane.live_toggle.click()
+            self.assertFalse(pane.live_body.isHidden())
+            self.assertTrue(pane.live_brief.isHidden())
+            # A reading nothing has followed is not shown as the current value.
+            self.clock += timedelta(seconds=30)
+            self.session.mexa.changed.emit()
+            self.assertEqual(pane.live_values["no"].text(), "—")
+            self.assertIn("Stale", pane.live_status.text())
+        self.assertIsNotNone(sample)
+        self.session.mexa.latest = None
+        self.session.mexa.changed.emit()
+        self.assertTrue(pane.live_box.isHidden())
+        self.assertTrue(self.session.setpoint_queue.empty())
+
+    def test_the_test_in_hand_draws_its_running_window_against_time(self):
+        pane = OptimiserPane(self.controller)
+        self.addCleanup(pane.close)
+        pane.show()
+        timeline = pane.capture_timeline
+        self.assertTrue(timeline.isHidden())
+        self.controller.start_window(True)
+        self.assertFalse(timeline.isHidden())
+        self.assertIn("minimum window", timeline.caption.text())
+        for state, said in (
+                (dict(now_s=5, labview=True, delay_s=8, stop_s=None, end_s=38), "starts in 3 s"),
+                (dict(now_s=47, labview=True, delay_s=8, stop_s=None, end_s=38), "runs on for 8 s"),
+                (dict(now_s=64, labview=True, delay_s=8, stop_s=60, end_s=68), "stopped at 60 s"),
+                (dict(now_s=70, labview=True, delay_s=8, stop_s=60, end_s=68), "Waiting"),
+                (dict(now_s=40, labview=False, delay_s=0, stop_s=None, end_s=30), "Finish window")):
+            timeline.set_timeline(state)
+            timeline.canvas.grab()  # it paints in every state
+            self.assertIn(said, timeline.caption.text())
+        self.controller.cancel_window()
+        self.assertTrue(timeline.isHidden())
+        self.assertTrue(self.session.setpoint_queue.empty())
+
     def test_live_ui_uses_saved_values_and_locks_inputs(self):
         window = self.finish_live()
         pane = OptimiserPane(self.controller)
@@ -477,7 +557,9 @@ class QtOptimiserTests(unittest.TestCase):
         self.assertTrue(pane.inputs["no"].isReadOnly())
         self.assertAlmostEqual(float(pane.inputs["no"].text()), window["mexa"]["no_ppm"])
         self.assertFalse(pane.live.isEnabled())
-        pane.basis.setChecked(True)
+        # A live window needs no basis confirmation: the tickbox is gone and unticked.
+        self.assertTrue(pane.basis.isHidden())
+        self.assertFalse(pane.basis.isChecked())
         pane._save()
         self.assertIsNone(self.controller.experiment.pending)
 
@@ -485,7 +567,7 @@ class QtOptimiserTests(unittest.TestCase):
         self.finish_live()
         self.controller.load(self.controller.experiment.path)
         self.session.mexa.disconnect_bridge()
-        self.controller.complete_from_mexa(basis_confirmed=True)
+        self.controller.complete_from_mexa()
         self.assertEqual(self.controller.experiment.trials[0]["result"]["source"], "mexa_stream")
 
     def test_raw_readings_cannot_be_saved_without_window_and_basis_confirmation(self):
@@ -553,6 +635,26 @@ class QtOptimiserTests(unittest.TestCase):
         """Unit A's sample with its flow ``share`` away from the target."""
         target = self.targets["nh3_rich"]
         return {"A": {"flow": target * (1 + share), "sp": target if setpoint is None else setpoint}}
+
+    def test_a_flow_that_never_arrives_is_saved_at_the_condition_it_measured(self):
+        # Stage-1 NH3 sits at 40 % of its target for the whole window.
+        self.publish(0, self.drifted(-.6))
+        self.controller.start_window(True)
+        self.publish(2, self.drifted(-.6))
+        self.publish(5, self.drifted(-.6))
+        window = self.controller.finish_window()
+        departures = self.controller.window_departures(window)
+        self.assertTrue(any("thermal input" in item for item in departures), departures)
+        self.assertIn("kept at its measured condition", self.controller.last_message)
+        self.controller.complete(100, 10, basis_confirmed=True)
+        trial = Experiment.load(self.controller.experiment.path).trials[0]
+        self.assertEqual(trial["status"], "completed")
+        self.assertAlmostEqual(trial["window"]["mean_flows"]["nh3_rich"],
+                               .4 * self.targets["nh3_rich"])
+        pane = OptimiserPane(self.controller)
+        self.addCleanup(pane.close)
+        shown = [item.text() for item in pane._entries[trial["id"]][1].findChildren(QLabel)]
+        self.assertTrue(any("thermal input" in text and "differs" in text for text in shown), shown)
 
     def test_a_flow_outside_tolerance_is_recorded_with_the_window_not_discarded(self):
         target = self.targets["nh3_rich"]
@@ -712,6 +814,27 @@ class QtOptimiserTests(unittest.TestCase):
         self.assertEqual(self.controller.tolerance_for("nh3_rich"), (.05, .1))
         self.assertIn("Every flow tolerance set to ±5%", pane.status.text())
 
+    def test_the_tolerances_tab_sets_the_campaigns_thermal_input_tolerance(self):
+        pane = OptimiserPane(self.controller)
+        self.addCleanup(pane.close)
+        box = pane.power_tolerance_box
+        self.assertEqual(box.value(), 3.0)
+        self.assertTrue(box.isEnabled())
+        box.setValue(8)
+        self.assertEqual(self.controller.experiment.config.power_tolerance, .08)
+        self.assertEqual(Experiment.load(self.controller.experiment.path).config.power_tolerance,
+                         .08)
+        self.assertIn("Thermal input tolerance set to ±8% of the fixed 10 kW", pane.status.text())
+        # One window is judged against one value.
+        self.controller.start_window(True)
+        self.assertFalse(box.isEnabled())
+        with self.assertRaisesRegex(ValueError, "Finish the calculation or measurement"):
+            self.controller.set_power_tolerance(.02)
+        self.controller.cancel_window()
+        self.assertTrue(box.isEnabled())
+        self.assertEqual((box.value(), self.controller.experiment.config.power_tolerance),
+                         (8.0, .08))
+
     def test_the_page_shows_how_far_off_a_window_was_and_offers_a_redo(self):
         pane = OptimiserPane(self.controller)
         self.addCleanup(pane.close)
@@ -752,7 +875,12 @@ class QtOptimiserTests(unittest.TestCase):
         self.assertEqual(pane._entries, {})
         self.assertFalse(pane.current_item.isHidden())
         self.assertEqual(pane.current_title.text(), "Test 01")
-        self.assertIn("NH3 Stage 1", pane.current_targets.text())
+        shown = [row.role for row in pane.current_targets.findChildren(_TargetRow)]
+        self.assertIn("nh3_rich", shown)
+        self.assertFalse([role for role in shown if role.endswith("pilot")])
+        headings = [item.text() for item in pane.current_targets.findChildren(QLabel)]
+        self.assertIn("STAGE 1", headings)
+        self.assertNotIn("PILOT", headings)
         self.assertEqual(pane.start_button.property("variant"), "accent")
         self.assertIsNone(pane.ask_button.property("variant"))
 
@@ -768,12 +896,22 @@ class QtOptimiserTests(unittest.TestCase):
         self.assertTrue(pane._entries[first][1].last)
         self.assertTrue(pane.current_item.isHidden())
         self.assertEqual(pane.ask_button.property("variant"), "accent")
+        # The finished test shows the condition its meters recorded over the asked one.
+        window = self.controller.experiment.trials[0]["window"]
+        shown = [item.text() for item in pane._entries[first][1].findChildren(QLabel)]
+        self.assertIn("Measured over the window", shown)
+        self.assertIn(f"{window['observed_point'][1]:.4g}", shown)
+        self.assertIn(f"{window['power_kw']:.4g} kW", shown)
+        self.assertTrue(any(text.startswith("target ") for text in shown))
+        self.assertTrue(any(text.startswith("Measured flows ") for text in shown))
 
         self.controller.experiment.add_trial({"point": [.4, 1.1, .8], "method": "test"})
         self.controller.invalidate("flame lifted")
         second = self.controller.experiment.trials[1]["id"]
         self.assertEqual(list(pane._entries), [first, second])
         self.assertEqual(pane._entries[second][1].state, "invalid")
+        self.assertNotIn("Measured over the window", [
+            item.text() for item in pane._entries[second][1].findChildren(QLabel)])
         self.assertFalse(pane._entries[first][1].last)
         # An entry already drawn is kept, not rebuilt, when nothing about it changed.
         kept = pane._entries[first][1]

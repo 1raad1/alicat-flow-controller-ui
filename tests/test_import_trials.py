@@ -5,6 +5,7 @@ import csv
 from datetime import datetime, timedelta
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
@@ -126,15 +127,15 @@ class ImportEarlierTestsTests(unittest.TestCase):
         self.assertEqual(self.source.import_trials(third.path)[0], [])
 
     def test_tests_recorded_at_other_fixed_settings_are_skipped(self):
-        for changes, reason in (({"power_kw": 12}, "thermal input differs"),
-                                ({"split_rich": .8}, "fuel split differs"),
+        for changes, reason in (({"power_kw": 12}, "thermal input .* differs"),
+                                ({"split_rich": .8}, "fuel split .* differs"),
                                 ({"window_seconds": 30}, "too short")):
             with self.subTest(changes=changes):
                 target = self.target(f"{reason[:5]}.json", **changes)
                 imported, skipped = target.import_trials(self.source.path)
                 self.assertEqual(imported, [])
                 self.assertEqual(len(skipped), 5)
-                self.assertTrue(all(reason in text for _number, text in skipped), skipped)
+                self.assertTrue(all(re.search(reason, text) for _number, text in skipped), skipped)
                 self.assertEqual(target.trials, [])
 
     def test_import_needs_another_file_and_no_pending_test(self):
@@ -157,7 +158,7 @@ class ImportEarlierTestsTests(unittest.TestCase):
                              bounds=BOUNDS + ((low, high),), initial_points=5)
         imported, skipped = target.import_trials(self.source.path)
         self.assertEqual(len(imported), 4)
-        self.assertIn("bulk_velocity is outside", skipped[0][1])
+        self.assertRegex(skipped[0][1], "bulk velocity .* is outside the campaign bounds")
         for trial in imported:
             number = trial["imported_from"]["trial_number"]
             self.assertEqual(len(trial["point"]), 4)
@@ -269,7 +270,7 @@ class QtImportTests(unittest.TestCase):
         self.assertEqual(self.controller.import_trials([source.path, missing]), 4)
         message = self.controller.last_message
         self.assertIn("Imported 4 earlier tests", message)
-        self.assertIn("Skipped 1: 1 × Measured operating point is outside", message)
+        self.assertIn("Skipped 1: 1 × Measured H2 fraction 0.6 is outside", message)
         self.assertIn("Not read: missing.fcbo.json", message)
         self.assertEqual(pane.history.count(), 4)
         self.assertIn("· imported", pane.history.item(0).text())

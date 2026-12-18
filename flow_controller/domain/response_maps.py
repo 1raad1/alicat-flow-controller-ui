@@ -12,7 +12,7 @@ import threading
 
 import numpy as np
 
-from .bayesian import finite, fit_gp, latent_prediction
+from .bayesian import finite, fit_gp, latent_prediction, model_inputs, model_queries
 
 
 PRESSURE_METRICS = ("rms_pa", "dominant_amplitude_pa")
@@ -106,7 +106,7 @@ def predict_maps(config, trials, points, metric="rms_pa"):
     lower, span = bounds[:, 0], bounds[:, 1] - bounds[:, 0]
 
     def coordinates(tests):
-        return (np.asarray([config.observed_vector(t["window"]) for t in tests]) - lower) / span
+        return model_inputs(config, tests)
 
     completed_coords = coordinates(completed)
     no = np.asarray([finite(t["result"]["corrected_no"], "Corrected NO") for t in completed])
@@ -135,7 +135,7 @@ def predict_maps(config, trials, points, metric="rms_pa"):
     with threadpool_limits(limits=1):
         for name, coords, response, errors, scale in responses:
             gp, centre = _fit_gp_cached(coords, response, errors, scale)
-            mean, variance = latent_prediction(gp, x)
+            mean, variance = latent_prediction(gp, model_queries(x, coords))
             result[name + "_mean"] = (mean * scale + centre).tolist()
             result[name + "_sd"] = (np.sqrt(variance) * scale).tolist()
     return result
@@ -167,7 +167,7 @@ def predict_slice(config, trials, points):
         raise ValueError(f"The model needs {MIN_SLICE_TESTS} completed tests.")
     bounds = np.asarray(config.bounds, dtype=float)
     lower, span = bounds[:, 0], bounds[:, 1] - bounds[:, 0]
-    train = (np.asarray([config.observed_vector(t["window"]) for t in completed]) - lower) / span
+    train = model_inputs(config, completed)
     no = np.asarray([finite(t["result"]["corrected_no"], "Corrected NO") for t in completed])
     sem = np.asarray([0 if t["result"].get("corrected_sem") is None
                       else finite(t["result"]["corrected_sem"], "Corrected NO SEM")
@@ -175,7 +175,7 @@ def predict_slice(config, trials, points):
     if np.any(sem < 0):
         raise ValueError("Corrected NO SEM must be nonnegative.")
     scale = max(float(no.std()), 1.0)
-    x = (np.asarray(points, dtype=float).reshape(-1, len(lower)) - lower) / span
+    x = model_queries((np.asarray(points, dtype=float).reshape(-1, len(lower)) - lower) / span, train)
     with threadpool_limits(limits=1):
         gp, centre = _fit_gp_cached(train, no, sem, scale)
         mean, variance = latent_prediction(gp, x)

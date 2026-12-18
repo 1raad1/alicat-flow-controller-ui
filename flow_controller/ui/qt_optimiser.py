@@ -1,13 +1,15 @@
 """Operator-approved Bayesian experiments with live or manual NO/O2 measurements."""
 
+from collections import deque
 from pathlib import Path
 from copy import deepcopy
 from datetime import datetime
+import time
 
 import numpy as np
 
 from PySide6.QtCore import Qt, QPoint, QPointF, QThread, QTimer, Signal, QRectF, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
+from PySide6.QtGui import QBrush, QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
     QFormLayout, QFrame,
@@ -19,16 +21,18 @@ import pyqtgraph as pg
 from ..core.campaign_export import new_campaign_path
 from ..core.combustion_prefs import SCOPE_STAGE1
 from ..core.optimisation import (FLOW_ABS_TOL, FLOW_ABS_TOL_RANGE, FLOW_REL_TOL,
-                                 FLOW_REL_TOL_RANGE, MAX_TRIALS, validate_plan)
+                                 FLOW_REL_TOL_RANGE, MAX_TRIALS, campaign_departures,
+                                 validate_plan)
 from ..core.session import DEFAULT_LOG_DIR
-from ..domain.bayesian import OPTIONAL_VARIABLES, SearchConfig, finite
+from ..domain.bayesian import (FIXED_POWER_TOLERANCE, FIXED_POWER_TOLERANCE_RANGE,
+                               OPTIONAL_VARIABLES, SearchConfig, corrected_no, finite)
 from ..domain.convergence import (DEFAULT_CONSECUTIVE, DEFAULT_MIN_IMPROVEMENT_PPM,
                                   MIN_TESTS_PER_VARIABLE)
 from ..domain.gas_properties import O2_CORRECTION_AIR_PERCENT
-from ..domain.roles import ROLE_LABELS, ROLES
+from ..domain.roles import ROLE_LABELS, ROLES, STAGES
 from . import qt_motion as motion
 from . import qt_theme as theme
-from .qt_widgets import divider, label, paint_glass, set_variant
+from .qt_widgets import divider, label, mono, paint_glass, set_text_color, set_variant, ui_font
 
 
 SUFFIX = ".fcbo.json"
@@ -42,6 +46,15 @@ HISTORY_PRESSURE_METRIC = "rms_pa"
 LANE_WIDTH = 780
 #: Width the model's views start at, beside the lane.
 MODEL_WIDTH = 440
+#: How far back the live NO trace beside the lane reaches, in seconds.
+LIVE_TRACE_SECONDS = 300
+#: Longest step between two live readings drawn as one line, in seconds. A
+#: longer one is a break in the link, and the trace is broken there too.
+LIVE_TRACE_GAP_SECONDS = 5
+#: Room every chart keeps for its left axis and for its bottom one, numbers and
+#: label together, in logical pixels.
+PLOT_AXIS_WIDTH = 58
+PLOT_AXIS_HEIGHT = 44
 #: Points along the axis of the model view's slice.
 SLICE_POINTS = 61
 #: Half-width of the band drawn round the model's mean, in standard deviations.
@@ -531,8 +544,14 @@ def style_plot(plot, height=None):
         axis = item.getAxis(side)
         axis.setPen(pg.mkPen(QColor(*theme.veil(40))))
         axis.setTextPen(pg.mkPen(theme.TEXT_MUTED))
-        axis.setStyle(tickLength=-4)
+        axis.setStyle(tickLength=-4, tickTextOffset=theme.scale(5))
         axis.enableAutoSIPrefix(False)
+    # The room each axis takes is fixed, not fitted to its numbers, so the
+    # plotting areas of charts stacked in a panel begin and end on the same
+    # lines whatever each one is showing.
+    item.getAxis("left").setWidth(theme.scale(PLOT_AXIS_WIDTH))
+    item.getAxis("bottom").setHeight(theme.scale(PLOT_AXIS_HEIGHT))
+    item.layout.setContentsMargins(0, theme.scale(4), theme.scale(4), 0)
     return plot
 
 
@@ -605,6 +624,8 @@ class ExperimentDialog(QDialog):
                     "planned": "Plan and stopping"}
         for key, title, value in (
             ("power", "Thermal input (kW)", getattr(request, "power_kw", 10)),
+            ("power_tolerance", "Thermal input tolerance (± %)",
+             100 * getattr(request, "power_tolerance", FIXED_POWER_TOLERANCE)),
             ("split", "Stage-1 fuel split (%)", 100 * getattr(request, "split_rich", 1)),
             ("reference", "Reporting reference O2 (dry vol%)", getattr(request, "reference_o2", 15)),
             ("window", "Minimum averaging window (s)", getattr(request, "window_seconds", 30)),
@@ -649,6 +670,10 @@ class ExperimentDialog(QDialog):
                 form.addRow(self.reference_status)
             else:
                 form.addRow(title, entry)
+        self.entries["power_tolerance"].setToolTip(
+            "How far a test's measured thermal input may sit from the fixed value and still "
+            "count as it. A test further off is flagged, and the model then places every test "
+            "at its measured input. It can be changed later on the Tolerances tab.")
         self.entries["planned"].setToolTip(
             "Completed tests after which Suggest next test pauses until you extend the plan. "
             "Defaults to ten per searched variable. Leave blank for an open-ended campaign. "
@@ -771,6 +796,7 @@ class ExperimentDialog(QDialog):
             set_variant(toggle, "chosen" if searched else "")
         fixed = {"power": not velocity and not power_toggle.isChecked(),
                  "split": not self.optional["split_rich"][0].isChecked()}
+        fixed["power_tolerance"] = fixed["power"]
         for key, shown in fixed.items():
             self.entries[key].setEnabled(shown)
             self.settings_form.setRowVisible(self.entries[key], shown)
@@ -831,7 +857,12 @@ class ExperimentDialog(QDialog):
                 candidate_pool_size=pool,
                 throughput="bulk_velocity" if selected["bulk_velocity"] else "power",
                 inlet_area_mm2=(finite(self.entries["inlet_area"].text(), "Stage 1 inlet area")
-                                if selected["bulk_velocity"] else self._stored_area))
+                                if selected["bulk_velocity"] else self._stored_area),
+                # Only a fixed thermal input has a tolerance; a hidden entry is not read.
+                power_tolerance=(finite(self.entries["power_tolerance"].text(),
+                                        "Thermal input tolerance") / 100
+                                 if self.entries["power_tolerance"].isEnabled()
+                                 else FIXED_POWER_TOLERANCE))
             planned = (whole("planned", "Planned completed tests")
                        if self.entries["planned"].text().strip() else None)
             min_tests = whole("min_tests", "Minimum completed tests before convergence")
@@ -881,6 +912,33 @@ def point_values(config, point):
     return pairs
 
 
+def measured_values(config, window, point):
+    """A saved window's condition, from its mean meter flows, as (caption, value,
+    note) with the requested value as the note. None when it cannot be worked out."""
+    try:
+        observed = dict(zip(config.variable_names, config.observed_vector(window)))
+        values = [f"{observed['h2_fraction'] * 100:.4g} %", f"{observed['phi_stage1']:.4g}",
+                  f"{observed['phi_overall']:.4g}",
+                  f"{finite(window['power_kw'], 'Measured thermal input'):.4g} kW"]
+        if config.throughput == "bulk_velocity":
+            values.append(f"{observed['bulk_velocity']:.4g} m/s")
+        if config.optimise_split:
+            values.append(f"{observed['split_rich'] * 100:.4g} %")
+        return [(caption, value, f"target {asked}")
+                for (caption, asked), value in zip(point_values(config, point), values)]
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def measured_flows_text(window):
+    """The mean flow each meter read over a saved window, on one line."""
+    flows = window.get("mean_flows") or {}
+    shown = [(ROLE_LABELS.get(key, key), value) for key, value in flows.items() if value > 0]
+    if not shown:
+        return ""
+    return "Measured flows " + "  ·  ".join(f"{name} {value:.4g}" for name, value in shown) + "  SLPM"
+
+
 def targets_text(config, point):
     """The flows a point asks for, on one line."""
     try:
@@ -901,17 +959,92 @@ def _clock(stamp):
         return ""
 
 
-def _value_grid(pairs):
-    """Small captions over monospace values, side by side."""
+class _TargetRow(QFrame):
+    """One line's target flow, drawn like that controller's row in the sidebar:
+    the gas in its own colour, the figure in the reading face, on a faint
+    rounded ground. Its stage is the heading over its group, not on the row."""
+
+    def __init__(self, role, value, parent=None):
+        super().__init__(parent)
+        self.role = role
+        gas = ROLE_LABELS.get(role, role).partition(" ")[0]
+        self.setToolTip(ROLE_LABELS.get(role, role))
+        line = QHBoxLayout(self)
+        line.setContentsMargins(theme.PAD_SM, 4, theme.PAD_SM, 4)
+        line.setSpacing(theme.PAD_SM)
+        line.addWidget(label(gas, color=theme.GAS_COLORS.get(gas, theme.TEXT), size=10, bold=True))
+        line.addStretch(1)
+        figure = label(f"{value:.4g}", color=theme.TEXT_BRIGHT, size=11, monospace=True)
+        figure.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        line.addWidget(figure)
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(*theme.veil(11)))
+        painter.drawRoundedRect(QRectF(self.rect()), theme.RADIUS_CONTROL, theme.RADIUS_CONTROL)
+
+
+def target_rows(config, point):
+    """The flows a point asks for, one sidebar-style row per line that flows."""
+    holder = QWidget()
+    column = QVBoxLayout(holder)
+    column.setContentsMargins(0, 0, 0, 0)
+    column.setSpacing(4)
+    head = QHBoxLayout()
+    head.addWidget(label("Target flows", color=theme.TEXT_DIM, size=8))
+    head.addStretch(1)
+    head.addWidget(label("SLPM", color=theme.TEXT_DIM, size=8, monospace=True))
+    column.addLayout(head)
+    try:
+        targets = config.targets(point)
+    except ValueError as exc:
+        problem = label(str(exc), color=theme.WARN, size=9)
+        problem.setWordWrap(True)
+        column.addWidget(problem)
+        return holder
+    # All on one line, each stage's lines together under its name as in the
+    # sidebar, with a wider gap between stages. Lines the point leaves at zero
+    # are loaded as zero too, but listing them hides the ones that carry the test.
+    line = QHBoxLayout()
+    line.setSpacing(theme.scale(14))
+    staged = {role for _stage, roles in STAGES for role in roles}
+    groups = list(STAGES) + [("Other", [role for role in targets if role not in staged])]
+    for stage, roles in groups:
+        rows = [_TargetRow(role, targets[role]) for role in roles if targets.get(role, 0) > 0]
+        if not rows:
+            continue
+        group = QVBoxLayout()
+        group.setSpacing(2)
+        heading = label(stage.upper(), color=theme.TEXT_DIM, size=7, bold=True)
+        heading.setContentsMargins(theme.PAD_SM, 0, 0, 0)
+        group.addWidget(heading)
+        together = QHBoxLayout()
+        together.setSpacing(4)
+        for row in rows:
+            together.addWidget(row, 1)
+        group.addLayout(together)
+        line.addLayout(group, len(rows))
+    column.addLayout(line)
+    return holder
+
+
+def _value_grid(pairs, size=10):
+    """Small captions over monospace values, side by side. A third item in a
+    pair is a dim note under its value."""
     holder = QWidget()
     row = QHBoxLayout(holder)
     row.setContentsMargins(0, 0, 0, 0)
     row.setSpacing(theme.scale(20))
-    for caption, value in pairs:
+    for caption, value, *note_text in pairs:
         cell = QVBoxLayout()
         cell.setSpacing(1)
         cell.addWidget(label(caption, color=theme.TEXT_DIM, size=8))
-        cell.addWidget(label(value, color=theme.TEXT_BRIGHT, size=10, monospace=True))
+        cell.addWidget(label(value, color=theme.TEXT_BRIGHT, size=size, bold=size > 10,
+                             monospace=True))
+        if note_text:
+            cell.addWidget(label(note_text[0], color=theme.TEXT_DIM, size=8, monospace=True))
         row.addLayout(cell)
     row.addStretch(1)
     return holder
@@ -922,6 +1055,185 @@ class _Sheet(QFrame):
 
     def paintEvent(self, _event):
         paint_glass(self, radius=theme.RADIUS_TILE)
+
+
+class _Canvas(QWidget):
+    """A blank widget drawn by the function it is given."""
+
+    def __init__(self, paint, parent=None):
+        super().__init__(parent)
+        self._paint = paint
+
+    def paintEvent(self, event):
+        self._paint(event)
+
+
+class _CaptureTimeline(QWidget):
+    """The running measurement drawn against time, with a mark that slides
+    along at the present moment.
+
+    One row is LabVIEW's TDMS recording, from its start to its stop. The row
+    under it is the NO recording: the analyser's response delay first, then the
+    averaging, which runs on past the LabVIEW stop by that same delay. A window
+    started by hand has only the NO row.
+    """
+
+    GUTTER, ROW, GAP, HEAD, FOOT = 104, 12, 7, 16, 18
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._timeline = None
+        self._received = 0.0
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(4)
+        self.caption = note("")
+        column.addWidget(self.caption)
+        self.canvas = _Canvas(self._paint)
+        column.addWidget(self.canvas)
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._tick)
+        self.hide()
+
+    def set_timeline(self, timeline):
+        """Show ``OptimiserController.capture_timeline``, or hide for None."""
+        self._timeline = timeline
+        self._received = time.monotonic()
+        self.setVisible(timeline is not None)
+        if timeline is None:
+            self._timer.stop()
+            return
+        rows = 2 if timeline["labview"] else 1
+        self.canvas.setFixedHeight(theme.scale(
+            self.HEAD + rows * self.ROW + (rows - 1) * self.GAP + self.FOOT))
+        if not self._timer.isActive() and self.isVisible():
+            # Without animations the mark still moves, a step at a time.
+            self._timer.start(40 if motion.enabled() else 500)
+        self._tick()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._timeline is not None:
+            self.set_timeline(self._timeline)
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._timer.stop()
+
+    def now(self):
+        """Seconds from the measurement's start, carried on between refreshes."""
+        if self._timeline is None:
+            return 0.0
+        return self._timeline["now_s"] + time.monotonic() - self._received
+
+    def caption_text(self):
+        timeline, now = self._timeline, self.now()
+        delay, stop, end = timeline["delay_s"], timeline["stop_s"], timeline["end_s"]
+        if not timeline["labview"]:
+            if now < delay:
+                return f"Analyser response delay: averaging starts in {delay - now:.0f} s."
+            if now < end:
+                return f"Averaging NO: {end - now:.0f} s to the minimum window."
+            return "Minimum window reached. Press Finish window when ready."
+        if stop is None:
+            text = f"LabVIEW is recording: {now:.0f} s."
+            if now < delay:
+                return text + f" NO averaging starts in {delay - now:.0f} s."
+            if now < end:
+                return text + f" The minimum NO window needs {end - now:.0f} s more."
+            return text + (f" Stop it from LabVIEW; NO recording then runs on for {delay:g} s."
+                           if delay else " Stop it from LabVIEW when ready.")
+        if now < end:
+            return (f"LabVIEW stopped at {stop:.0f} s. NO recording runs on for {end - now:.0f} s. "
+                    "Keep the condition steady.")
+        return "LabVIEW stopped. Waiting for the last fresh NO and flow readings."
+
+    def _tick(self):
+        if self._timeline is None:
+            return
+        text = self.caption_text()
+        if text != self.caption.text():
+            self.caption.setText(text)
+        self.canvas.update()
+
+    def _paint(self, _event):
+        timeline = self._timeline
+        if timeline is None:
+            return
+        painter = QPainter(self.canvas)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        s = theme.scale
+        now = self.now()
+        delay, stop, end = timeline["delay_s"], timeline["stop_s"], timeline["end_s"]
+        # The axis always holds the end still to come and the present moment,
+        # so a recording that runs long draws its bars shorter, not off the end.
+        span = max(end, now, 1.0) * 1.04
+        left, right = s(self.GUTTER), self.canvas.width() - s(6)
+        row, radius = s(self.ROW), s(3)
+
+        def x(seconds):
+            return left + (right - left) * min(max(seconds, 0.0), span) / span
+
+        def bar(top, start, finish, brush, pen=Qt.PenStyle.NoPen):
+            if finish <= start:
+                return
+            painter.setPen(pen)
+            painter.setBrush(brush)
+            painter.drawRoundedRect(QRectF(x(start), top, x(finish) - x(start), row), radius, radius)
+
+        track = QColor(*theme.veil(20))
+        muted, accent, ok = QColor(theme.TEXT_MUTED), QColor(theme.ACCENT_LINE), QColor(theme.OK)
+        painter.setFont(ui_font(8))
+        top = s(self.HEAD)
+        rows = []
+        if timeline["labview"]:
+            rows.append(("TDMS recording", top))
+            bar(top, 0, span, track)
+            bar(top, 0, now if stop is None else stop, accent)
+            top += row + s(self.GAP)
+        rows.append(("NO recording", top))
+        bar(top, 0, span, track)
+        if delay > 0:   # the analyser has not caught up yet: not averaged
+            bar(top, 0, delay, QBrush(QColor(*theme.veil(70)), Qt.BrushStyle.BDiagPattern))
+        faint = QColor(ok)
+        faint.setAlpha(60)
+        bar(top, delay, end, faint)                         # what must be recorded
+        bar(top, delay, now, ok)                            # what has been
+        bottom = top + row
+        painter.setPen(muted)
+        for title, y in rows:
+            painter.drawText(QRectF(0, y - s(2), left - s(8), row + s(4)),
+                             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, title)
+
+        # Marks under the rows, the ones that matter most first. Each gets its
+        # line; a caption that would run into one already drawn is left out.
+        marks = [(end, f"NO ends {end:.0f} s" if stop is not None else f"minimum {end:.0f} s")]
+        if stop is not None:
+            marks.append((stop, f"stop {stop:.0f} s"))
+        if delay > 0:
+            marks.append((delay, f"NO from {delay:g} s"))
+        marks.append((0.0, "start"))
+        painter.setFont(mono(8))
+        metrics = painter.fontMetrics()
+        taken = []
+        for seconds, text in marks:
+            painter.setPen(QPen(QColor(*theme.veil(60)), 1, Qt.PenStyle.DashLine))
+            painter.drawLine(QPointF(x(seconds), s(self.HEAD) - s(2)), QPointF(x(seconds), bottom + s(3)))
+            width = metrics.horizontalAdvance(text)
+            at = min(max(x(seconds) - width / 2, left), right - width)
+            if any(at < other_end + s(8) and other < at + width + s(8) for other, other_end in taken):
+                continue
+            taken.append((at, at + width))
+            painter.setPen(muted)
+            painter.drawText(QPointF(at, bottom + s(self.FOOT) - s(3)), text)
+
+        # The present moment.
+        bright = QColor(theme.TEXT_BRIGHT)
+        painter.setPen(QPen(bright, 1.6))
+        painter.drawLine(QPointF(x(now), s(self.HEAD) - s(3)), QPointF(x(now), bottom + s(3)))
+        text = f"{now:.0f} s"
+        width = metrics.horizontalAdvance(text)
+        painter.drawText(QPointF(min(max(x(now) - width / 2, left), right - width), s(self.HEAD) - s(6)), text)
 
 
 class _TimelineItem(QWidget):
@@ -991,6 +1303,10 @@ class OptimiserPane(QWidget):
     model's views (history, maps, response time) are beside the lane.
     """
 
+    #: Whether the live analyser view is folded. Kept on the class so the
+    #: choice outlasts the pane, which is rebuilt when the appearance changes.
+    _live_folded = False
+
     def __init__(self, controller, parent=None):
         super().__init__(parent)
         self.controller = controller
@@ -1008,6 +1324,8 @@ class OptimiserPane(QWidget):
         self._entries = {}          # trial id -> (what it was drawn from, its entry)
         self._lane_state = None     # what the lane last scrolled to the end for
         self._shown_pending = None
+        self.mexa = getattr(getattr(controller, "session", None), "mexa", None)
+        self._live_trace = deque()  # (monotonic arrival time, NO ppm or NaN)
         self.status = note(controller.last_message)
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.tabs = QTabWidget()
@@ -1041,7 +1359,8 @@ class OptimiserPane(QWidget):
         panel.setMinimumWidth(theme.scale(340))
         side = QVBoxLayout(panel)
         side.setContentsMargins(12, 10, 14, 8)
-        side.addWidget(self.tabs)
+        side.addWidget(self._build_live())
+        side.addWidget(self.tabs, 1)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setChildrenCollapsible(False)
@@ -1058,6 +1377,9 @@ class OptimiserPane(QWidget):
         controller.message.connect(self.status.setText)
         controller.progress.connect(self.status.setText)
         controller.response.changed.connect(self.refresh)
+        if self.mexa is not None:
+            self.mexa.sample_received.connect(self._live_sample)
+            self.mexa.changed.connect(self._refresh_live)
         self.refresh()
 
     def _button(self, title, callback, layout, compact=False):
@@ -1088,8 +1410,140 @@ class OptimiserPane(QWidget):
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.viewport().setAutoFillBackground(False)
+        # No side margins: the charts line up with the live one above the tabs.
+        page.layout().setContentsMargins(0, theme.scale(8), 0, 0)
         scroll.setWidget(page)
         self.tabs.addTab(scroll, title)
+
+    # -- the analyser's live reading, above the model's views ------------ #
+    def _build_live(self):
+        """What the analyser reads now, and its NO over the last minutes.
+
+        It sits above the tabs, not on one, so the reading that says whether
+        the flame has settled stays in view whichever model view is open. It is
+        hidden while the analyser link gives no reading. Its heading folds it
+        down to one line that still gives the NO.
+        """
+        self.live_box = QWidget()
+        outer = QVBoxLayout(self.live_box)
+        outer.setContentsMargins(0, 0, 0, 8)
+        outer.setSpacing(6)
+        head = QHBoxLayout()
+        self.live_toggle = QPushButton()
+        self.live_toggle.setCheckable(True)
+        self.live_toggle.setFlat(True)
+        self.live_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.live_toggle.setFont(ui_font(9, True))
+        self.live_toggle.setStyleSheet(
+            f"QPushButton {{ color: {theme.TEXT_BRIGHT}; background: transparent; border: none; "
+            f"padding: 0; min-height: 0; text-align: left; font-size: {theme.font_pt(9)}pt; "
+            "font-weight: bold; }")
+        self.live_toggle.setAccessibleName("Show or hide the live analyser view")
+        head.addWidget(self.live_toggle)
+        head.addStretch(1)
+        self.live_brief = label("", color=theme.TEXT_BRIGHT, size=10, bold=True, monospace=True)
+        head.addWidget(self.live_brief)
+        outer.addLayout(head)
+        self.live_body = QWidget()
+        column = QVBoxLayout(self.live_body)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(6)
+        outer.addWidget(self.live_body)
+        cells = QHBoxLayout()
+        cells.setSpacing(theme.scale(20))
+        self.live_values = {}
+        self.live_captions = {}
+        for key, caption, size in (("no", "Raw dry NO", 20), ("o2", "Dry O2", 13),
+                                   ("corrected", "Corrected NO", 13)):
+            cell = QVBoxLayout()
+            cell.setSpacing(1)
+            self.live_captions[key] = label(caption, color=theme.TEXT_DIM, size=8)
+            self.live_values[key] = label("—", color=theme.TEXT_BRIGHT, size=size, bold=True,
+                                          monospace=True)
+            cell.addWidget(self.live_captions[key])
+            cell.addStretch(1)
+            cell.addWidget(self.live_values[key])
+            cells.addLayout(cell)
+        cells.addStretch(1)
+        column.addLayout(cells)
+        self.live_status = label("", color=theme.TEXT_MUTED, size=8)
+        self.live_status.setWordWrap(True)
+        column.addWidget(self.live_status)
+        self.live_plot = style_plot(pg.PlotWidget(), 130)
+        axis_label(self.live_plot, "left", "NO", "ppm")
+        axis_label(self.live_plot, "bottom", "Seconds before the latest reading")
+        self.live_plot.setXRange(-LIVE_TRACE_SECONDS, 0, padding=0)
+        self._live_curve = pg.PlotDataItem(pen=pg.mkPen(QColor(theme.ACCENT_LINE), width=2),
+                                           connect="finite")
+        self.live_plot.addItem(self._live_curve)
+        column.addWidget(self.live_plot)
+        outer.addWidget(divider())
+        self.live_toggle.toggled.connect(self._fold_live)
+        self.live_toggle.setChecked(OptimiserPane._live_folded)
+        self._fold_live(OptimiserPane._live_folded)
+        self.live_box.hide()
+        return self.live_box
+
+    def _fold_live(self, folded):
+        """Fold the live view down to its heading, or open it again."""
+        OptimiserPane._live_folded = bool(folded)
+        self.live_toggle.setText(("▸" if folded else "▾") + "  Live analyser")
+        self.live_toggle.setToolTip("Show the readings and the trace" if folded else
+                                    "Fold down to one line")
+        self.live_body.setVisible(not folded)
+        self.live_brief.setVisible(bool(folded))
+        self._refresh_live()
+
+    def _live_sample(self, sample):
+        """Keep one arriving reading for the trace."""
+        trace = self._live_trace
+        if trace and sample.received_mono - trace[-1][0] > LIVE_TRACE_GAP_SECONDS:
+            trace.append((trace[-1][0], float("nan")))
+        value = sample.packet.get("no_ppm")
+        trace.append((sample.received_mono, float("nan") if value is None else float(value)))
+        while trace and sample.received_mono - trace[0][0] > LIVE_TRACE_SECONDS:
+            trace.popleft()
+        self._refresh_live()
+
+    def _refresh_live(self):
+        """Show the analyser's latest reading, or hide the view without one."""
+        sample = self.mexa.latest if self.mexa is not None else None
+        self.live_box.setVisible(sample is not None)
+        if sample is None or not self.isVisible():
+            return
+        p = sample.packet
+        freshness = sample.freshness_problem()
+        problem = sample.problem(freshness=freshness)
+        no = None if freshness else p["no_ppm"]
+        o2 = None if freshness else p["o2_percent"]
+        experiment = self.controller.experiment
+        reference = experiment.config.reference_o2 if experiment else None
+        corrected = None
+        if reference is not None and no is not None and o2 is not None:
+            try:
+                corrected = corrected_no(no, o2, reference)[0]
+            except ValueError:
+                pass
+        self.live_captions["corrected"].setText(
+            "Corrected NO" if reference is None else f"NO at {reference:g} % O2")
+        color = theme.WARN if problem else theme.SKY if p["simulated"] else theme.OK
+        for key, text in (("no", "—" if no is None else f"{no:.4g} ppm"),
+                          ("o2", "—" if o2 is None else f"{o2:.2f} %"),
+                          ("corrected", "—" if corrected is None else f"{corrected:.4g} ppm")):
+            self.live_values[key].setText(text)
+            set_text_color(self.live_values[key], color)
+        self.live_brief.setText("NO —" if no is None else f"NO {no:.4g} ppm")
+        set_text_color(self.live_brief, color)
+        if self.live_toggle.isChecked():
+            return  # folded: the readings and the trace are not on show
+        # With no fault, say whether a live window would accept this reading.
+        unusable = problem or sample.problem(experimental=True, freshness=freshness)
+        self.live_status.setText(
+            unusable or ("Usable for live capture." if sample.log_path else
+                         "Receiver logging is off, so live capture cannot use this reading."))
+        latest = self._live_trace[-1][0] if self._live_trace else 0
+        self._live_curve.setData([stamp - latest for stamp, _value in self._live_trace],
+                                 [value for _stamp, value in self._live_trace])
 
     # -- the campaign, above the lane ----------------------------------- #
     def _build_header(self):
@@ -1190,15 +1644,18 @@ class OptimiserPane(QWidget):
         layout.setSpacing(8)
         self.current_point = QVBoxLayout()
         layout.addLayout(self.current_point)
-        self.current_targets = label("", color=theme.TEXT_MUTED, size=8, monospace=True)
-        self.current_targets.setWordWrap(True)
-        self.current_targets.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        # The flows the operator sets next, a row each as in the sidebar.
+        self.current_targets = QWidget()
+        targets = QVBoxLayout(self.current_targets)
+        targets.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.current_targets)
 
         layout.addWidget(divider())
         self._section("Measurement window", layout)
         self.window_label = note("No measurement window saved.")
         layout.addWidget(self.window_label)
+        self.capture_timeline = _CaptureTimeline()
+        layout.addWidget(self.capture_timeline)
         # What the window recorded outside tolerance. It is kept, not discarded.
         self.deviation_label = label("", color=theme.WARN, size=9)
         self.deviation_label.setWordWrap(True)
@@ -1363,12 +1820,25 @@ class OptimiserPane(QWidget):
         body = QVBoxLayout(sheet)
         body.setContentsMargins(14, 11, 14, 12)
         body.setSpacing(8)
-        body.addWidget(_value_grid(point_values(config, trial["point"])))
-        targets = label(targets_text(config, trial["point"]), color=theme.TEXT_MUTED, size=8,
-                        monospace=True)
-        targets.setWordWrap(True)
-        body.addWidget(targets)
+        # A test with a saved window shows the condition the meters recorded,
+        # which is the point the model is fitted on, over the one asked for.
         window = trial.get("window")
+        measured = measured_values(config, window, trial["point"]) if window else None
+        if measured:
+            body.addWidget(label("Measured over the window", color=theme.TEXT_MUTED, size=8))
+        body.addWidget(_value_grid(measured or point_values(config, trial["point"])))
+        flows = [targets_text(config, trial["point"])]
+        if measured and measured_flows_text(window):
+            flows.append(measured_flows_text(window))
+        for text in flows:
+            line = label(text, color=theme.TEXT_MUTED, size=8, monospace=True)
+            line.setWordWrap(True)
+            body.addWidget(line)
+        if measured:
+            for sentence in campaign_departures(window, config):
+                line = label(sentence, color=theme.WARN, size=8)
+                line.setWordWrap(True)
+                body.addWidget(line)
         if window:
             mexa = window.get("mexa")
             line = QHBoxLayout()
@@ -1470,10 +1940,14 @@ class OptimiserPane(QWidget):
         if pending and pending["id"] != self._shown_pending:
             while self.current_point.count():
                 self._discard(self.current_point.takeAt(0).widget())
-            self.current_point.addWidget(_value_grid(point_values(experiment.config, pending["point"])))
+            self.current_point.addWidget(
+                _value_grid(point_values(experiment.config, pending["point"]), size=13))
             self.current_title.setText(f"Test {pending['number']:02d}")
             self.current_method.setText(pending["method"])
-            self.current_targets.setText(targets_text(experiment.config, pending["point"]))
+            targets = self.current_targets.layout()
+            while targets.count():
+                self._discard(targets.takeAt(0).widget())
+            targets.addWidget(target_rows(experiment.config, pending["point"]))
         self._shown_pending = pending["id"] if pending else None
         self._mark_next(self.new_button if experiment is None else
                         self.ask_button if not pending else
@@ -1517,7 +1991,7 @@ class OptimiserPane(QWidget):
         row.addWidget(self.model_axis)
         layout.addLayout(row)
         self.model_plot = style_plot(pg.PlotWidget(), 220)
-        axis_label(self.model_plot, "left", "Corrected dry NO", "ppm")
+        axis_label(self.model_plot, "left", "NO", "ppm")
         line = QColor(theme.ACCENT_LINE)
         wash = QColor(line)
         wash.setAlpha(58)
@@ -1554,7 +2028,7 @@ class OptimiserPane(QWidget):
         layout.addWidget(divider())
         layout.addWidget(self._section_label("Lowest NO against tests"))
         self.plot = style_plot(pg.PlotWidget(), 170)
-        axis_label(self.plot, "left", "Corrected dry NO", "ppm")
+        axis_label(self.plot, "left", "NO", "ppm")
         axis_label(self.plot, "bottom", "Test number")
         layout.addWidget(self.plot)
         layout.addWidget(note("Points are the tests. The green line is the lowest value "
@@ -1726,6 +2200,7 @@ class OptimiserPane(QWidget):
         super().showEvent(event)
         if self._dirty:
             self.refresh()
+        self._refresh_live()
         QTimer.singleShot(0, self._refresh_model)
 
     def _build_maps(self):
@@ -2158,6 +2633,32 @@ class OptimiserPane(QWidget):
             "limit of zero with a zero setpoint; that still stops a window. The tolerances are "
             "kept between sessions, cannot change while a window is open, and are saved with "
             "each window. The response-time test uses them to judge that the flows have settled."))
+        heading = QLabel("Fixed thermal input")
+        heading.setObjectName("SectionLabel")
+        layout.addWidget(heading)
+        line = QHBoxLayout()
+        self.power_tolerance_box = QDoubleSpinBox()
+        self.power_tolerance_box.setDecimals(1)
+        self.power_tolerance_box.setSingleStep(0.5)
+        self.power_tolerance_box.setRange(
+            FIXED_POWER_TOLERANCE_RANGE[0] * 100, FIXED_POWER_TOLERANCE_RANGE[1] * 100)
+        self.power_tolerance_box.setPrefix("± ")
+        self.power_tolerance_box.setSuffix(" %")
+        self.power_tolerance_box.setValue(FIXED_POWER_TOLERANCE * 100)
+        self.power_tolerance_box.setKeyboardTracking(False)
+        self.power_tolerance_box.setAccessibleName(
+            "Thermal input tolerance, percent of the fixed thermal input")
+        self.power_tolerance_box.valueChanged.connect(self._power_tolerance_edited)
+        line.addWidget(self.power_tolerance_box)
+        # The label takes the rest of the row, and wraps when the panel is narrow.
+        line.addWidget(_plain_note("of the campaign's fixed value"), 1)
+        layout.addLayout(line)
+        layout.addWidget(note(
+            "A test whose measured thermal input is further than this from the campaign's "
+            "fixed value is flagged, and from then on the model places every test at its "
+            "measured input instead of at the fixed value. Saved with the campaign; a change "
+            "applies from the next suggestion. A campaign that searches thermal input or "
+            "bulk velocity has no fixed value, so the setting is not used."))
         layout.addStretch(1)
         self._add_tab(page, "Tolerances")
 
@@ -2165,6 +2666,10 @@ class OptimiserPane(QWidget):
         percent, slpm = self.tolerance_boxes[role]
         self._run(lambda: self.controller.set_flow_tolerance(
             role, percent.value() / 100, slpm.value()))
+        self._refresh_tolerances(self.controller, None)
+
+    def _power_tolerance_edited(self, percent):
+        self._run(lambda: self.controller.set_power_tolerance(percent / 100))
         self._refresh_tolerances(self.controller, None)
 
     def _set_all_tolerances(self):
@@ -2189,6 +2694,15 @@ class OptimiserPane(QWidget):
             for widget in (self.tolerance_reset_button, self.tolerance_all_percent,
                            self.tolerance_all_slpm):
                 widget.setEnabled(not measuring)
+        config = c.experiment.config if c.experiment else None
+        fixed_power = bool(config and config.throughput == "power" and not config.optimise_power)
+        if fixed_power and abs(self.power_tolerance_box.value()
+                               - config.power_tolerance * 100) > 1e-9:
+            self.power_tolerance_box.blockSignals(True)
+            self.power_tolerance_box.setValue(config.power_tolerance * 100)
+            self.power_tolerance_box.blockSignals(False)
+        if measuring is not None:
+            self.power_tolerance_box.setEnabled(fixed_power and not measuring and not c.busy)
 
     def _response_said(self, text, *, refused=False):
         """Show the response test's latest word on its own tab.
@@ -2320,7 +2834,7 @@ class OptimiserPane(QWidget):
     def _save(self):
         pending = self.controller.experiment.pending if self.controller.experiment else None
         if pending and (pending.get("window") or {}).get("mexa"):
-            self.controller.complete_from_mexa(self.inputs["notes"].text(), self.basis.isChecked())
+            self.controller.complete_from_mexa(self.inputs["notes"].text())
             return
         sem = self.inputs["sem"].text().strip()
         self.controller.complete(self.inputs["no"].text(), self.inputs["o2"].text(),
@@ -2528,6 +3042,9 @@ class OptimiserPane(QWidget):
             entry.setEnabled(bool(pending))
         for key in ("no", "o2", "sem"):
             self.inputs[key].setReadOnly(bool(mexa))
+        # A live MEXA window was only accepted as validated, uncorrected dry
+        # readings, so there is nothing left for the operator to confirm.
+        self.basis.setVisible(not mexa)
         if mexa:
             self.inputs["no"].setText(f"{mexa['no_ppm']:.8g}")
             self.inputs["o2"].setText(f"{mexa['o2_percent']:.8g}")
@@ -2559,7 +3076,13 @@ class OptimiserPane(QWidget):
              "Redo window to measure again:\n" if window else
              "Outside tolerance so far; the window keeps recording:\n")
             + "\n".join(off) if off else "")
-        self.deviation_label.setVisible(bool(off))
+        # Where the measured condition left the campaign: kept all the same.
+        departures = c.window_departures(window)
+        if departures:
+            self.deviation_label.setText("\n".join(filter(None, [
+                self.deviation_label.text(), *departures,
+                "The test is kept at its measured condition, which is where the model is fitted."])))
+        self.deviation_label.setVisible(bool(off or departures))
         self._refresh_tolerances(c, capturing or response_active)
 
         can_store_response = bool(experiment and not busy and not capturing)
@@ -2746,6 +3269,8 @@ class OptimiserPane(QWidget):
         self._update_map_controls()
         self._selection()
         self._refresh_lane(experiment, pending, window, capturing)
+        self.capture_timeline.set_timeline(getattr(c, "capture_timeline", None) if pending else None)
+        self._refresh_live()
         self._refresh_model()
 
 
