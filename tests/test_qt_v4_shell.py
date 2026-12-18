@@ -164,14 +164,18 @@ class ShellTests(unittest.TestCase):
             GlassBackdrop(see_through=True)), 255)
 
         # Windows 11 22H2 and later: the system draws the blur and its tint,
-        # so the window lays no tint of its own behind its sheets -- only the
-        # least alpha there is, because Windows hands a click on a pixel
-        # with none to whatever is behind the window.  A dialog has no blur
-        # behind it and is always painted.
+        # and the window adds a little of its own.  With the slider at
+        # nothing it lays only the least alpha there is, because Windows
+        # hands a click on a pixel with none to whatever is behind the
+        # window.  A dialog has no blur behind it and is always painted.
         with patch.object(qt_win_frame, 'frost_method',
                           return_value='backdrop'):
             theme.apply(config)
             self.assertTrue(theme.FROSTED)
+            self.assertEqual(theme.FROST_TINT[3], glass['backdrop_alpha'])
+            self.assertEqual(self._painted_alpha(
+                GlassBackdrop(see_through=True)), glass['backdrop_alpha'])
+            theme.apply(dict(config, tint=0))
             self.assertIsNone(theme.FROST_TINT)
             self.assertEqual(theme.GLASS_TINT[3], glass['tint_alpha'])
             self.assertIn('QMainWindow { background: transparent; }',
@@ -339,8 +343,8 @@ class ShellTests(unittest.TestCase):
         saved = self.folder / 'ui_theme.json'
         glass = qt_config.defaults()['glass']
         # Nothing to set where Windows cannot blur behind the window.
-        self.assertIsNone(window.appearance_menu().blur_slider)
-        self.assertEqual(theme.BLUR, 0)
+        self.assertIsNone(window.appearance_menu().tint_slider)
+        self.assertEqual(theme.TINT, 0)
 
         with patch.object(qt_win_frame, 'frost_method',
                           return_value='accent'), \
@@ -348,7 +352,7 @@ class ShellTests(unittest.TestCase):
             theme.apply()
             low, high = theme.FROST_ALPHA_RANGE['accent']
             menu = window.appearance_menu()
-            slider = menu.blur_slider
+            slider = menu.tint_slider
             # Named for what it sets: Windows fixes the width of the blur.
             self.assertEqual(slider.accessibleName(), 'Tint')
             self.assertEqual(
@@ -356,7 +360,7 @@ class ShellTests(unittest.TestCase):
                  in slider.parentWidget().findChildren(QLabel)], ['Tint'])
             # It starts where the configured look is.
             self.assertEqual(theme.FROST_TINT[3], glass['frost_alpha'])
-            self.assertEqual(slider.value(), theme.BLUR)
+            self.assertEqual(slider.value(), theme.TINT)
             self.assertEqual(slider.value(), round(
                 100 * (glass['frost_alpha'] - low) / (high - low)))
 
@@ -365,7 +369,7 @@ class ShellTests(unittest.TestCase):
             self.assertTrue(window._run_is_live())
             tabs = window._tabs
             slider.setValue(100)
-            self.assertEqual(theme.BLUR, 100)
+            self.assertEqual(theme.TINT, 100)
             self.assertEqual(theme.FROST_TINT[3], high)
             self.assertEqual(self._painted_alpha(
                 GlassBackdrop(see_through=True)), high)
@@ -377,8 +381,8 @@ class ShellTests(unittest.TestCase):
             # The file is written once, when the menu closes.
             self.assertFalse(saved.exists())
             menu.aboutToHide.emit()
-            self.assertEqual(json.loads(saved.read_text()), {'blur': 0})
-            self.assertEqual(window.appearance_menu().blur_slider.value(), 0)
+            self.assertEqual(json.loads(saved.read_text()), {'tint': 0})
+            self.assertEqual(window.appearance_menu().tint_slider.value(), 0)
             # A menu closed with the slider where it was writes nothing.
             saved.unlink()
             window.appearance_menu().aboutToHide.emit()
@@ -387,35 +391,47 @@ class ShellTests(unittest.TestCase):
             # The strength outlives a rebuild, and a choice that is waiting
             # for the run to stop carries it.
             window.toggle_mode()
-            window.set_blur(40)
+            window.set_tint(40)
             with patch.object(window, '_run_is_live', return_value=False):
                 window._rebuild_if_still_idle()
             self.assertEqual(theme.MODE, 'light')
-            self.assertEqual(theme.BLUR, 40)
+            self.assertEqual(theme.TINT, 40)
             self.assertEqual(theme.FROST_TINT[3],
                              round(low + (high - low) * 0.4))
 
             # An opaque window has no blur to set.
             with patch.object(window, '_run_is_live', return_value=False):
                 window.set_opaque(True)
-            self.assertIsNone(window.appearance_menu().blur_slider)
+            self.assertIsNone(window.appearance_menu().tint_slider)
             self.assertIsNone(theme.FROST_TINT)
 
-        # Windows 11 tints its own backdrop, so the slider starts from no
-        # tint of the window's and only adds to it.
+        # Windows 11 tints its own backdrop, so the window starts with only
+        # a little tint of its own, and the slider can take it to none.
         with patch.object(qt_win_frame, 'frost_method',
                           return_value='backdrop'):
             theme.apply(qt_config.defaults())
-            self.assertEqual(theme.BLUR, 0)
+            self.assertEqual(theme.FROST_TINT[3], glass['backdrop_alpha'])
+            self.assertEqual(theme.TINT, round(
+                100 * glass['backdrop_alpha']
+                / theme.FROST_ALPHA_RANGE['backdrop'][1]))
+            theme.set_tint(0)
             self.assertIsNone(theme.FROST_TINT)
-            theme.set_blur(50)
+            theme.set_tint(50)
             self.assertEqual(theme.FROST_TINT[3], round(
                 theme.FROST_ALPHA_RANGE['backdrop'][1] * 0.5))
 
         # What is saved is kept between 0 and 100, and a value in the file
         # that is not a number is the configured look.
-        self.assertIsNone(qt_config.save_appearance(blur=140))
-        self.assertEqual(json.loads(saved.read_text())['blur'], 100)
+        self.assertIsNone(qt_config.save_appearance(tint=140))
+        self.assertEqual(json.loads(saved.read_text())['tint'], 100)
+
+        # A file from when the slider was called Blur is still read, and is
+        # written back under the new name.
+        saved.write_text(json.dumps({'blur': 35}))
+        self.assertEqual(qt_config.load()[0]['tint'], 35)
+        self.assertIsNone(qt_config.save_appearance(opaque=False))
+        self.assertEqual(json.loads(saved.read_text()),
+                         {'tint': 35, 'opaque': False})
         self.assertEqual(theme.frost_alpha(glass, 'accent', 'lots'),
                          glass['frost_alpha'])
         self.assertEqual(theme.frost_alpha(glass, None, 80), 0)

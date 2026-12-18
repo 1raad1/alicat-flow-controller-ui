@@ -1223,15 +1223,15 @@ class MainWindow(QMainWindow):
         opaque.setChecked(self._wanted_opaque() or not can_frost)
         opaque.setEnabled(can_frost)
         opaque.triggered.connect(self.set_opaque)
-        menu.blur_slider = None
+        menu.tint_slider = None
         if can_frost and not self._wanted_opaque():
-            menu.addAction(self._blur_row(menu))
+            menu.addAction(self._tint_row(menu))
         menu.addSeparator()
         menu.addAction('Keyboard shortcuts…').triggered.connect(
             lambda _checked=False: self.edit_shortcuts())
         return menu
 
-    def _blur_row(self, menu):
+    def _tint_row(self, menu):
         """The Tint slider, as an entry of the appearance menu."""
         row = QWidget()
         row.setObjectName('MenuRow')
@@ -1248,14 +1248,14 @@ class MainWindow(QMainWindow):
         slider.setFixedWidth(theme.scale(120))
         slider.setCursor(Qt.CursorShape.PointingHandCursor)
         slider.setAccessibleName('Tint')
-        slider.setValue(self._wanted_blur())
-        slider.valueChanged.connect(self.set_blur)
+        slider.setValue(self._wanted_tint())
+        slider.valueChanged.connect(self.set_tint)
         line.addWidget(slider)
-        menu.blur_slider = slider
+        menu.tint_slider = slider
         # Dragging changes the window as it goes; the file is written once.
         before = slider.value()
         menu.aboutToHide.connect(
-            lambda: self._save_blur() if slider.value() != before else None)
+            lambda: self._save_tint() if slider.value() != before else None)
         action = QWidgetAction(menu)
         action.setDefaultWidget(row)
         return action
@@ -1280,16 +1280,16 @@ class MainWindow(QMainWindow):
         """An opaque window, or the frosted one, remembered."""
         self._choose(opaque=bool(opaque))
 
-    def _wanted_blur(self):
+    def _wanted_tint(self):
         """Where the Tint slider stands, from 0 to 100."""
         config = self._pending_config
         if config is None:
-            return theme.BLUR
-        return theme.blur_strength(qt_config.resolved(config)['glass'],
+            return theme.TINT
+        return theme.tint_strength(qt_config.resolved(config)['glass'],
                                    qt_win_frame.frost_method(),
-                                   config.get('blur'))
+                                   config.get('tint'))
 
-    def set_blur(self, strength):
+    def set_tint(self, strength):
         """How much the frosted window hides, changed without a rebuild.
 
         Nothing but the window's tint depends on it, so unlike the other
@@ -1297,12 +1297,12 @@ class MainWindow(QMainWindow):
         """
         strength = max(0, min(100, int(strength)))
         if self._pending_config is not None:
-            self._pending_config['blur'] = strength
-        theme.set_blur(strength)
+            self._pending_config['tint'] = strength
+        theme.set_tint(strength)
         self.centralWidget().update()
 
-    def _save_blur(self):
-        error = qt_config.save_appearance(blur=theme.CONFIG.get('blur'))
+    def _save_tint(self):
+        error = qt_config.save_appearance(tint=theme.CONFIG.get('tint'))
         if error:
             self.show_message(f'Could not save the choice: {error}')
 
