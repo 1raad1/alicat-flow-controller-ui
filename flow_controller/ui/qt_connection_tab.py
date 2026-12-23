@@ -1397,8 +1397,10 @@ class ConnectionTab(QWidget):
     def _on_samples(self, _generation):
         if not self._live_rows or not self.isVisible():
             return
-        samples = self.session.live_samples()
+        samples = self.session.displayed_samples()
         for unit, row in self._live_rows.items():
             sample = samples.get(unit)
             if sample:
                 row.update_sample(sample)
+            else:
+                row.clear()

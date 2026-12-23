@@ -25,6 +25,7 @@ from flow_controller.core.session import (
 from flow_controller.ui import (
     qt_config, qt_motion as motion, qt_shortcuts, qt_theme as theme,
     qt_win_frame)
+from flow_controller.ui.qt_connection_tab import LiveRow
 from flow_controller.ui.qt_main_window import MainWindow, SAFETY_KEYS
 from flow_controller.ui.qt_operation_tab import HoldButton, SendPreview
 from flow_controller.ui.qt_widgets import GlassBackdrop, label
@@ -109,6 +110,8 @@ class ShellTests(unittest.TestCase):
         samples = {unit: {'flow': value, 'sp': value, 'press': 14.7,
                           'temp': 21.0}
                    for unit, value in setpoints.items()}
+        # Readings are only shown as current while the monitor is running.
+        self.session.is_monitoring = True
         # The cards are only repainted while their page is the one showing.
         self.window._tabs.setCurrentWidget(self.window.operation_tab)
         self.session._publish_pass(datetime.now(), samples, list(samples))
@@ -1096,6 +1099,7 @@ class ShellTests(unittest.TestCase):
         window._tabs.setCurrentWidget(window.optimiser_tab)
         samples = {unit: {'flow': 2.0, 'sp': 2.0, 'press': 14.7, 'temp': 21.0}
                    for unit in SELECTION}
+        self.session.is_monitoring = True
         samples['A']['flow'] = 37.25
         self.session._publish_pass(datetime.now(), samples, list(samples))
         self.app.processEvents()
@@ -1140,6 +1144,36 @@ class ShellTests(unittest.TestCase):
             row.entry.returnPressed.emit()
         send.assert_not_called()
         self.assertIn(theme.DANGER, row.entry.styleSheet())
+
+    def test_a_controller_that_stops_answering_keeps_no_flow_on_screen(self):
+        window = self.window
+        page = window.connection_tab
+        self._readings({'A': 5.0, 'B': 2.0})
+        window._tabs.setCurrentWidget(page)
+        # The rows a scan and a connection would have put on the page.
+        for unit in 'AB':
+            page._live_rows[unit] = LiveRow(unit, 'Air', theme.TEXT, page)
+        silent = {'flow': None, 'sp': None, 'press': None, 'temp': None}
+        answer = {'flow': 2.0, 'sp': 2.0, 'press': 14.7, 'temp': 21.0}
+
+        def shown(unit):
+            row = page._live_rows[unit]
+            return window.sidebar.flow_rows()[unit]._flow, row._flow.text()
+
+        self.session._publish_pass(
+            datetime.now(), {'A': silent, 'B': answer}, ['B'])
+        self.assertEqual(shown('A')[0], 5.0)
+        self.assertIn('5.0', shown('A')[1])
+        self.session._publish_pass(
+            datetime.now(), {'A': silent, 'B': answer}, ['B'])
+        self.assertIsNone(shown('A')[0])
+        self.assertNotRegex(shown('A')[1], r'\d')
+        self.assertEqual(shown('B')[0], 2.0)
+        self.assertIn('2.0', shown('B')[1])
+
+        self.session.stop_monitoring()
+        self.assertIsNone(shown('B')[0])
+        self.assertNotRegex(shown('B')[1], r'\d')
 
     def test_pure_red_is_kept_for_the_stops(self):
         window = self.window

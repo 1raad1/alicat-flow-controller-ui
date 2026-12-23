@@ -136,12 +136,14 @@ For a package installation, use `python -m pip install -e ".[pressure]"`.
 3. Click **Scan A-Z**.
 4. Assign a gas and a zone to each controller you intend to use.
 5. Select those controllers and click **Connect Selected**. Connecting starts the live readings;
-   confirm that they are plausible. **Disconnect** stops them.
+   confirm that they are plausible. It also sets every one of those controllers to zero flow,
+   including when you connect again after a **Disconnect**
+   ([`session.py:1062`](flow_controller/core/session.py#L1062)). **Disconnect** stops the readings.
 6. Open **Operation** to enter set points, start logging or run a saved sequence.
 
 | Rule | Value | Code |
 | --- | --- | --- |
-| Default baud rate | 57,600 | [`session.py:90`](flow_controller/core/session.py#L90) |
+| Default baud rate | 57,600 | [`session.py:94`](flow_controller/core/session.py#L94) |
 | Addresses probed by a scan | `A` to `Z` | [`session.py:48`](flow_controller/core/session.py#L48) |
 | Gas list offered for a controller | the table that device reports | [`discovery.py:123`](flow_controller/services/discovery.py#L123) |
 
@@ -154,7 +156,7 @@ before treating a failed scan as a wiring fault.
 ### 2.1 Operating modes
 
 The application starts in **Standard** mode on every launch
-([`session.py:309`](flow_controller/core/session.py#L309)). Connecting a full RQL assignment does
+([`session.py:323`](flow_controller/core/session.py#L323)). Connecting a full RQL assignment does
 not switch modes.
 
 | Mode | Use it for | Calculations |
@@ -182,7 +184,7 @@ The staged target-flow calculator is enabled for two assignments, each with exac
 
 The calculator takes thermal input, H2 fraction by volume, Stage 1 fuel split, Stage 1 phi and
 global phi, and evaluates the flow targets of [Section 3.5](#35-flow-targets). It stores the
-targets and sends nothing ([`session.py:2312`](flow_controller/core/session.py#L2312)). Review them
+targets and sends nothing ([`session.py:2379`](flow_controller/core/session.py#L2379)). Review them
 before using **Set all flows**.
 
 ### 2.2 Interface
@@ -212,17 +214,17 @@ the system's own title bar is kept ([`qt_win_frame.py:138`](flow_controller/ui/q
 
 | Section | Contents | Code |
 | --- | --- | --- |
-| **Controllers** | shown while the controllers are connected: one row per assigned controller, with its unit, gas, flow in SLPM and set-point field. Rows are under a heading per burner stage in staged mode and in one list otherwise, as on the **Operation** tab. | [`qt_sidebar.py:500`](flow_controller/ui/qt_sidebar.py#L500) |
-| **Camera** | **Open** shows a small camera view with a **Live view** button. **Camera tab** opens the full controls. | [`qt_sidebar.py:649`](flow_controller/ui/qt_sidebar.py#L649) |
+| **Controllers** | shown while the controllers are connected: one row per assigned controller, with its unit, gas, flow in SLPM and set-point field. Rows are under a heading per burner stage in staged mode and in one list otherwise, as on the **Operation** tab. | [`qt_sidebar.py:501`](flow_controller/ui/qt_sidebar.py#L501) |
+| **Camera** | **Open** shows a small camera view with a **Live view** button. **Camera tab** opens the full controls. | [`qt_sidebar.py:650`](flow_controller/ui/qt_sidebar.py#L650) |
 | **Sequences** | every saved sequence, newest first, with its duration and keyframe count. Point at a row for its rename and delete buttons, or right-click it ([Section 2.4](#24-sequences)). | [`qt_sidebar.py:106`](flow_controller/ui/qt_sidebar.py#L106) |
-| **Links** | state of the Alicat bus, the MEXA analyser, the LabVIEW UDP listener and the camera. Click a row to open the tab that manages it. | [`qt_sidebar.py:733`](flow_controller/ui/qt_sidebar.py#L733) |
+| **Links** | state of the Alicat bus, the MEXA analyser, the LabVIEW UDP listener and the camera. Click a row to open the tab that manages it. | [`qt_sidebar.py:734`](flow_controller/ui/qt_sidebar.py#L734) |
 | **Send and stop** | **Set all flows**, with the number of set-point fields not yet sent, above **Zero fuel** and **Zero all**. Each has its function key at its right-hand edge, and **Set all flows** has **Ramp off** or **Ramp on** before its key ([Section 2.3](#23-controls-and-safety)). | [`qt_main_window.py:552`](flow_controller/ui/qt_main_window.py#L552), [`qt_main_window.py:1072`](flow_controller/ui/qt_main_window.py#L1072) |
 
 **Controller rows.** A row is shaded from its left edge by the flow as a share of the span of the
 bar on the controller's card, with a mark on the lower edge at the set point the controller reports
 ([`qt_sidebar.py:356`](flow_controller/ui/qt_sidebar.py#L356)). The span is kept up to date while
 the **Operation** tab is not showing
-([`qt_operation_tab.py:2145`](flow_controller/ui/qt_operation_tab.py#L2145)). The field is the
+([`qt_operation_tab.py:2157`](flow_controller/ui/qt_operation_tab.py#L2157)). The field is the
 card's own field: a number typed in either appears in both. Enter sends it by the card's route, so
 MAX FLOW and the ramp apply ([Section 2.3](#23-controls-and-safety)). An amber edge means the number
 has not been sent, and **Set all flows** counts it. A red edge means it is not a number
@@ -337,7 +339,7 @@ With a divider focused, the arrow keys resize by 10 pixels, or 50 with Shift
 reopens the panel. **Reset layout** restores the default columns.
 
 On the **Operation** tab, a cards column too narrow for a full controller row shows each
-temperature under its pressure ([`qt_operation_tab.py:2120`](flow_controller/ui/qt_operation_tab.py#L2120)). A column
+temperature under its pressure ([`qt_operation_tab.py:2132`](flow_controller/ui/qt_operation_tab.py#L2132)). A column
 narrower than that scrolls sideways. **Controller only view** gives the cards the full width.
 
 **Start and stop buttons.** Logging, camera live view, video, bulb exposures and the temporary MEXA
@@ -428,7 +430,7 @@ its own figure: 0.5 to 3600 s, or 0.001 to 100 SLPM/s. A line starts from the fl
 
 **Ramp on replaces each controller's own ramp setting for that send**: its ramp rate, its
 ramping being **OFF**, and the 10 s minimum that a pilot or air line otherwise takes
-([`session.py:1609`](flow_controller/core/session.py#L1609)). The list above the button says how
+([`session.py:1651`](flow_controller/core/session.py#L1651)). The list above the button says how
 the lines would be ramped, and names any pilot or air line that would move in less than 10 s. A
 set point sent from one card still uses that controller's own setting. **Zero fuel** and **Zero
 all** are not ramped: they act at once, and stop a ramp that is under way. The choice and both
@@ -474,10 +476,10 @@ return abs(typed - self._held) > 5e-4
 
 | Rule | Code |
 | --- | --- |
-| Queued set points for the zeroed units are discarded | [`session.py:2158`](flow_controller/core/session.py#L2158) |
-| The units are locked while the zero is in progress | [`session.py:2014`](flow_controller/core/session.py#L2014) |
-| A nonzero set point for a locked unit is refused when queued | [`session.py:1572`](flow_controller/core/session.py#L1572) |
-| It is refused again immediately before the hardware write | [`session.py:1475`](flow_controller/core/session.py#L1475) |
+| Queued set points for the zeroed units are discarded | [`session.py:2216`](flow_controller/core/session.py#L2216) |
+| The units are locked while the zero is in progress | [`session.py:2072`](flow_controller/core/session.py#L2072) |
+| A nonzero set point for a locked unit is refused when queued | [`session.py:1614`](flow_controller/core/session.py#L1614) |
+| It is refused again immediately before the hardware write | [`session.py:1505`](flow_controller/core/session.py#L1505) |
 
 A zero also cancels active ramps and sequence replay. It keeps the serial connection and monitoring
 running so the result can be verified. Stopping monitoring or closing the application is not a
@@ -488,17 +490,27 @@ sequence replay pass through the same queue and interlocks. Zeroing with monitor
 temporary connections on that worker. After 10 consecutive read timeouts from one unit, the
 application treats the port as unresponsive and restarts monitoring
 ([`session.py:56`](flow_controller/core/session.py#L56),
-[`session.py:1380`](flow_controller/core/session.py#L1380)). **Reconnect** closes and reopens the
-connections and keeps assignments, history and confirmed set points.
+[`session.py:1400`](flow_controller/core/session.py#L1400)). **Reconnect** closes and reopens the
+connections, keeps assignments and history, and writes each controller's last set point back to
+it. So do the automatic restart and **Start Monitoring**. The last set point includes one that was
+sent but whose reply timed out, so a lost reply does not undo a zero
+([`session.py:1473`](flow_controller/core/session.py#L1473)). Disconnecting and connecting again does not
+write old set points back. It starts from zero.
+
+**Readings that stop.** When a controller misses two passes in a row, its flow changes to `--` on
+the **Operation** cards, in the sidebar and on the **Connection** page
+([`session.py:60`](flow_controller/core/session.py#L60)). The combustion estimate and the stage total that count
+that line also show `--`. When monitoring stops, every reading does the same. The gas may still be
+flowing.
 
 **Controller settings.** The menu on a live controller card holds four settings.
 
 | Setting | Effect | Code |
 | --- | --- | --- |
 | **FULL SCALE** | SLPM span of the card's bar. A display setting, not a hardware limit. `auto` or `0` gives an automatic span. | |
-| **MAX FLOW** | Largest set point this application may command. Checked when a set point is queued and again before every hardware write. Lowering it below the last commanded value zeroes that controller. `none` removes it. | [`session.py:594`](flow_controller/core/session.py#L594), [`session.py:1562`](flow_controller/core/session.py#L1562), [`session.py:1469`](flow_controller/core/session.py#L1469), [`session.py:572`](flow_controller/core/session.py#L572) |
-| **RAMP** | Rate limit $r$ in SLPM s<sup>−1</sup> for typed, batch, calculated and replayed set points. | [`session.py:676`](flow_controller/core/session.py#L676) |
-| **OFF** | Disables ramping for that controller, including the 10 s minimum below. Every controller starts in this state. | [`session.py:622`](flow_controller/core/session.py#L622), [`session.py:671`](flow_controller/core/session.py#L671) |
+| **MAX FLOW** | Largest set point this application may command. Checked when a set point is queued and again before every hardware write. Lowering it below the last commanded value zeroes that controller. `none` removes it. | [`session.py:608`](flow_controller/core/session.py#L608), [`session.py:1604`](flow_controller/core/session.py#L1604), [`session.py:1499`](flow_controller/core/session.py#L1499), [`session.py:586`](flow_controller/core/session.py#L586) |
+| **RAMP** | Rate limit $r$ in SLPM s<sup>−1</sup> for typed, batch, calculated and replayed set points. | [`session.py:690`](flow_controller/core/session.py#L690) |
+| **OFF** | Disables ramping for that controller, including the 10 s minimum below. Every controller starts in this state. | [`session.py:636`](flow_controller/core/session.py#L636), [`session.py:685`](flow_controller/core/session.py#L685) |
 
 With ramping on, a move of $\Delta q$ from $q_0$ takes $T$ seconds and is written as $n$ equal
 steps. Pilot and air lines ([`roles.py:46`](flow_controller/domain/roles.py#L46)) take at least
@@ -513,9 +525,9 @@ T &= \frac{|\Delta q|}{r} && (0\ \text{with no rate declared})
 \end{aligned}
 ```
 
-Code: duration [`session.py:676`](flow_controller/core/session.py#L676), minimum [`session.py:678`](flow_controller/core/session.py#L678), steps [`session.py:2292`](flow_controller/core/session.py#L2292), value at each step [`ramps.py:29`](flow_controller/core/ramps.py#L29).
+Code: duration [`session.py:690`](flow_controller/core/session.py#L690), minimum [`session.py:692`](flow_controller/core/session.py#L692), steps [`session.py:2359`](flow_controller/core/session.py#L2359), value at each step [`ramps.py:33`](flow_controller/core/ramps.py#L33).
 
-<!-- code: flow_controller/core/session.py:673-679,2291-2294; flow_controller/core/ramps.py:29 -->
+<!-- code: flow_controller/core/session.py:687-693,2358-2361; flow_controller/core/ramps.py:33 -->
 ```python
 # session.py
 seconds = 0.0
@@ -537,12 +549,16 @@ return self.start + (self.target - self.start) * fraction
 
 | Name in code | Value | Meaning |
 | --- | --- | --- |
-| `MANUAL_RAMP_S` | 10 s | shortest move on a pilot or air line with ramping on ([`session.py:97`](flow_controller/core/session.py#L97)) |
-| `RAMP_STEP_S` | 0.5 s | nominal time between steps ([`session.py:102`](flow_controller/core/session.py#L102)) |
-| `MAX_RAMP_STEPS` | 600 | most steps in one move ([`session.py:106`](flow_controller/core/session.py#L106)) |
+| `MANUAL_RAMP_S` | 10 s | shortest move on a pilot or air line with ramping on ([`session.py:101`](flow_controller/core/session.py#L101)) |
+| `RAMP_STEP_S` | 0.5 s | nominal time between steps ([`session.py:106`](flow_controller/core/session.py#L106)) |
+| `MAX_RAMP_STEPS` | 600 | most steps in one move ([`session.py:110`](flow_controller/core/session.py#L110)) |
 
 With $T=0$ the set point is written as one step. To use a ramp, enter a rate and clear the red
 **OFF** latch. The rate stays editable while OFF and takes effect once the latch is cleared.
+
+The newest command decides a line's flow. A set point sent to a line that is still ramping, or a
+sequence that starts on it, stops the ramp on that line
+([`session.py:2329`](flow_controller/core/session.py#L2329)). Other lines keep ramping.
 
 ### 2.4 Sequences
 
@@ -555,7 +571,7 @@ does not store the measured response of the rig.
 2. Open the **Sequence** panel and click **Record**.
 3. Send set points. Each command becomes a keyframe.
 4. Stop recording. The file is saved as `.fcseq.json` under `Documents\Flow Controller\sequences`
-   ([`session.py:118`](flow_controller/core/session.py#L118)).
+   ([`session.py:125`](flow_controller/core/session.py#L125)).
 
 **Edit.**
 
@@ -639,7 +655,7 @@ $S$ is the largest set point on the track.
 - A repeat returns every line to its opening value using that controller's ramp settings. The
   clock of the next pass stays at zero until every line has arrived
   ([`sequence.py:865`](flow_controller/core/sequence.py#L865),
-  [`session.py:2890`](flow_controller/core/session.py#L2890)).
+  [`session.py:2959`](flow_controller/core/session.py#L2959)).
 - Zero commands, stopping monitoring and closing the application cancel a replay.
 
 ### 2.5 Logging and graphs
@@ -657,7 +673,7 @@ assignments cannot change while the file is open.
 
 A failed reading is left blank, never replaced with a stale value. Writes are line-buffered, and a
 logging error is reported without stopping control. The default folder is
-`Documents\Flow Controller` ([`session.py:123`](flow_controller/core/session.py#L123)).
+`Documents\Flow Controller` ([`session.py:130`](flow_controller/core/session.py#L130)).
 
 One analyser value can span several flow rows. `mexa_new_sample=False` marks a repeat, not an
 independent measurement. A stale, invalid or future-dated measurement leaves `mexa_no_ppm` and
@@ -709,8 +725,8 @@ The application listens for two UDP datagrams, read without regard to case
 
 | Datagram | Action | Code |
 | --- | --- | --- |
-| `log` | start a new timestamped acquisition log; refused while a log is open | [`session.py:3056`](flow_controller/core/session.py#L3056) |
-| `stop` | close the active log; with an armed optimiser test, first complete the delayed NO collection ([Section 4.10](#410-no-response-time-and-window-timing)) | [`session.py:3058`](flow_controller/core/session.py#L3058) |
+| `log` | start a new timestamped acquisition log; refused while a log is open | [`session.py:3125`](flow_controller/core/session.py#L3125) |
+| `stop` | close the active log; with an armed optimiser test, first complete the delayed NO collection ([Section 4.10](#410-no-response-time-and-window-timing)) | [`session.py:3127`](flow_controller/core/session.py#L3127) |
 
 The listener starts on `127.0.0.1:5056` when the application opens
 ([`qt_main_window.py:239`](flow_controller/ui/qt_main_window.py#L239)). Its controls are under
@@ -861,8 +877,8 @@ With no fuel or no air the result is 0, which the card shows as `--`. A missing,
 negative reading counts as zero flow ([`combustion.py:88`](flow_controller/domain/combustion.py#L88)).
 
 In Staged mode the pilot fuel is added to Stage 1
-([`session.py:1700`](flow_controller/core/session.py#L1700)), and the global ratio uses the fuel and air
-of both stages ([`session.py:1682`](flow_controller/core/session.py#L1682)). In Standard mode all
+([`session.py:1743`](flow_controller/core/session.py#L1743)), and the global ratio uses the fuel and air
+of both stages ([`session.py:1725`](flow_controller/core/session.py#L1725)). In Standard mode all
 assigned controllers are totalled by gas.
 
 ### 3.3 Thermal input
@@ -936,9 +952,9 @@ return _clean(total_slpm) / 60000.0 / area             # (m^3/s) / m^2
 
 The inlet can also be declared as an area in mm<sup>2</sup>, for a square or other shape. Stage 2
 multiplies the area of one inlet by the declared number of identical inlets
-([`session.py:1812`](flow_controller/core/session.py#L1812)). Both cases reach the equation above as
+([`session.py:1855`](flow_controller/core/session.py#L1855)). Both cases reach the equation above as
 the diameter of a circle with the same total area
-([`session.py:1813`](flow_controller/core/session.py#L1813)).
+([`session.py:1856`](flow_controller/core/session.py#L1856)).
 
 ### 3.5 Flow targets
 
@@ -2870,8 +2886,8 @@ injection:
 
 | Data | Default location | Override | Code |
 | --- | --- | --- | --- |
-| Acquisition logs | `Documents\Flow Controller` | choose a path in the UI | [`session.py:123`](flow_controller/core/session.py#L123) |
-| Saved sequences | `Documents\Flow Controller\sequences` | choose a path when saving | [`session.py:118`](flow_controller/core/session.py#L118) |
+| Acquisition logs | `Documents\Flow Controller` | choose a path in the UI | [`session.py:130`](flow_controller/core/session.py#L130) |
+| Saved sequences | `Documents\Flow Controller\sequences` | choose a path when saving | [`session.py:125`](flow_controller/core/session.py#L125) |
 | Optimiser campaigns | a folder named after the campaign, holding the `.fcbo.json` file and one folder per test | none | [Section 5.8](#58-records-and-csv-export) |
 | Full scale, MAX FLOW and ramp settings per unit | `unit_prefs.json` beside the project | `FLOW_CONTROLLER_UNIT_PREFS` | [`unit_prefs.py:34`](flow_controller/core/unit_prefs.py#L34) |
 | Combustion inlet and refresh settings | `combustion_prefs.json` beside the project | `FLOW_CONTROLLER_COMBUSTION_PREFS` | [`combustion_prefs.py:31`](flow_controller/core/combustion_prefs.py#L31) |
@@ -2964,6 +2980,7 @@ and analyser.
 | Installation fails on a long path | Use `install.bat`, which places the environment under `%USERPROFILE%`. If pip still reports a deeply nested `No such file or directory`, move the project nearer the drive root or enable Windows long paths. |
 | The environment was created in an unexpected location | Some Microsoft Store Python installations redirect file writes. Install 64-bit Python from python.org, put `python.exe` on `PATH` and run `install.bat` again. |
 | A telemetry field is blank | Alicat firmware varies. The application tries combined telemetry first and falls back to individual register reads. An unsupported field stays blank, and the system log records the detected capability and any communication failure. |
+| A flow shows `--` | The controller has missed two passes in a row, or monitoring is stopped. Check its power, cable and address, and read the system log. The gas may still be flowing. |
 | The window is opaque, not frosted | Untick **Opaque window** in the appearance menu. If it is ticked and greyed out, switch **Transparency effects** on under Windows Settings > Personalisation > Colours. Battery saver switches it off ([Section 2.2](#22-interface)). |
 | The frosted window turns a flat colour when another window is in front | Windows 11 draws its acrylic backdrop that way for a window that is not active. It returns when the window is clicked. |
 | Set-point fields are off the right edge of the **Operation** tab | The window is too narrow for the sidebar, the controls column and a controller row side by side. Turn on **Controller only view**, drag the sidebar narrower or widen the window. |

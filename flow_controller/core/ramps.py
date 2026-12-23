@@ -5,6 +5,10 @@ Nothing here talks to hardware.  A ramp interpolates and hands each step to
 actually writes to the instruments.  Keeping it that way means a ramp cannot
 bypass the zero-lock, and a zero command issued mid-ramp still wins.
 
+One controller answers to one ramp at a time.  :meth:`RampRunner.release` takes
+a controller out of whatever ramp is moving it, and starting a ramp does the
+same for each of its own, so the last thing asked of a line is what it gets.
+
 Every ramp checks a guard before each step and again before the final snap,
 so cancelling one is immediate at step granularity rather than having to wait
 out the remaining interval.
@@ -37,7 +41,10 @@ class RampRunner:
         self._log = log if log is not None else (lambda _message: None)
         self._custom_sleep = sleep is not None
         self._sleep = sleep if sleep is not None else time.sleep
-        self._lock = threading.Lock()
+        #: Held across each single emission, so that once a release or a cancel
+        #: has returned, the ramp cannot still send a step it had decided on.
+        #: Re-entrant because ``emit`` is the caller's code and may cancel.
+        self._lock = threading.RLock()
         self._generation: dict[str, int] = {}
         #: Name to the generation token of the thread currently running under
         #: it.  A dict rather than a set because a replaced ramp is still awake
@@ -45,6 +52,8 @@ class RampRunner:
         #: tell "I am the current one" from "I was superseded".
         self._running: dict[str, int] = {}
         self._events: dict[str, threading.Event] = {}
+        #: Name to the units its current ramp is still moving.
+        self._units: dict[str, set[str]] = {}
 
     # -- state ------------------------------------------------------------ #
 
@@ -67,9 +76,31 @@ class RampRunner:
         with self._lock:
             self._generation[name] = self._generation.get(name, 0) + 1
             self._running.pop(name, None)
+            self._units.pop(name, None)
             event = self._events.pop(name, None)
         if event is not None:
             event.set()
+
+    def release(self, unit):
+        """Take ``unit`` out of every running ramp; return their names.
+
+        The ramps' other controllers carry on to their targets.  A ramp left
+        with no controller to move is cancelled.
+        """
+        with self._lock:
+            return self._release_locked({unit})
+
+    def _release_locked(self, units, keep=None):
+        """Release ``units`` from every ramp but ``keep``.  Lock held."""
+        names = []
+        for name, driven in list(self._units.items()):
+            if name == keep or not driven & units:
+                continue
+            driven -= units
+            names.append(name)
+            if not driven:
+                self.cancel(name)
+        return names
 
     def cancel_all(self):
         with self._lock:
@@ -80,6 +111,7 @@ class RampRunner:
             # a fresh setpoint on the same line would be refused for up to one
             # step interval, which is exactly when it must not be.
             self._running.clear()
+            self._units.clear()
             events = list(self._events.values())
             self._events.clear()
         for event in events:
@@ -101,6 +133,10 @@ class RampRunner:
         is still moving means the new one, not "ignore me, I'm busy".  The
         cancelled thread may still be asleep, so the takeover is recorded by
         generation token rather than by the name being free.
+
+        Whatever its name, a ramp takes its controllers from any other ramp
+        that is moving them: two ramps on one line would send it alternate
+        steps, and the one to finish last would decide where it ended up.
         """
         legs = [leg for leg in legs if leg.unit]
         if not legs:
@@ -114,8 +150,11 @@ class RampRunner:
                 self._generation[name] = self._generation.get(name, 0) + 1
                 old_event = self._events.pop(name, None)
             token = self._generation.get(name, 0)
+            units = {leg.unit for leg in legs}
+            self._release_locked(units, keep=name)
             self._running[name] = token
             self._events[name] = cancel_event
+            self._units[name] = units
         if old_event is not None:
             old_event.set()
         thread = threading.Thread(
@@ -132,6 +171,13 @@ class RampRunner:
                 return False
         return guard is None or bool(guard())
 
+    def _send(self, name, token, guard, unit, value):
+        """Emit one value, unless the ramp has lost this controller."""
+        with self._lock:
+            if (self._still_wanted(name, token, guard)
+                    and unit in self._units.get(name, ())):
+                self._emit(unit, value)
+
     def _run(self, name, token, legs, steps, interval, guard, on_progress,
              on_done, label, cancel_event):
         completed = False
@@ -141,7 +187,8 @@ class RampRunner:
                     break
                 fraction = step / steps
                 for leg in legs:
-                    self._emit(leg.unit, leg.at(fraction))
+                    self._send(name, token, guard, leg.unit,
+                               leg.at(fraction))
                 if on_progress is not None:
                     on_progress(int(fraction * 100))
                 if self._custom_sleep:
@@ -153,7 +200,7 @@ class RampRunner:
                 # over the interpolation is small, but a flow left 0.4% shy of
                 # its commanded value is a phi that does not match the log.
                 for leg in legs:
-                    self._emit(leg.unit, leg.target)
+                    self._send(name, token, guard, leg.unit, leg.target)
                 if on_progress is not None:
                     on_progress(100)
                 completed = True
@@ -171,6 +218,7 @@ class RampRunner:
                 # that replaced it invisible to :meth:`is_active`.
                 if self._running.get(name) == token:
                     del self._running[name]
+                    self._units.pop(name, None)
                     if self._events.get(name) is cancel_event:
                         del self._events[name]
             if on_done is not None:

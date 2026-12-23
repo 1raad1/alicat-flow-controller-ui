@@ -55,6 +55,10 @@ SCAN_RESPONSE_TIMEOUT_S = 0.15
 #: and the monitor is restarted rather than left silently stale.
 MAX_TIMEOUTS = 10
 
+#: Passes in a row a unit may miss before the display stops showing its last
+#: reading.  One lost reply is ordinary on a shared RS-485 line; two are not.
+STALE_AFTER_PASSES = 2
+
 #: Allow a temporarily busy COM port to become available without a second click.
 #: This is a retry window, not a startup delay. Protocol/device errors are not
 #: retried, and an available port connects immediately.
@@ -104,6 +108,9 @@ RAMP_STEP_S = 0.5
 #: Most steps one paced move may be broken into.  A very slow rate over a long
 #: journey would otherwise schedule thousands of them.
 MAX_RAMP_STEPS = 600
+
+#: What the log calls the ramps that are not named after a single line.
+RAMP_LABELS = {'pre_ignition': 'Pre-ignition', 'ignition': 'Ignition'}
 
 #: The two ways the rig is run.  ``staged`` is the RQL burner -- auto-calc,
 #: the ignition sequence and equivalence ratios all mean something.
@@ -275,6 +282,13 @@ class FlowSession(QObject):
         self._live_samples = {}
         self._latest_samples = {}
         self._latest_timestamp = None
+        #: What the display may call current: each unit's last good reading,
+        #: and how many passes in a row it has since missed. GUI thread only.
+        self._shown_samples = {}
+        self._missed_passes = {}
+        # Connected before any view is built, so a view repainting on the same
+        # signal already finds the old readings gone.
+        self.monitoring_changed.connect(self._forget_shown_samples)
 
         # -- command queues --
         self.setpoint_queue = Queue()
@@ -1041,6 +1055,12 @@ class FlowSession(QObject):
         for key, unit in self.assignments.items():
             if unit:
                 self._log_conn(f"  {key}: Unit {unit}")
+        # A new connection starts from zero, as the first one after launch does.
+        # The setpoints remembered from before a disconnect belong to whatever
+        # gas and role each controller had then. Reconnect and the automatic
+        # restart do not come through here, and still restore theirs.
+        self._last_sp.clear()
+        self._log("New connection: every assigned controller will be set to zero flow.")
         # Should this fail the rig stays connected with the reason reported,
         # and Reconnect is the way to try the monitor again.
         self.start_monitoring()
@@ -1450,6 +1470,16 @@ class FlowSession(QObject):
         else:
             self._log("All initial zero setpoints confirmed. ✓")
 
+    def _remember_setpoint(self, unit, setpoint):
+        """Keep ``setpoint`` as what a restart puts back on ``unit``.
+
+        A zero requested during the write has already set that to zero, and the
+        value from before the zero must not replace it.
+        """
+        if (unit not in self._zero_locked_units
+                and unit not in self._watchdog_locked_units):
+            self._last_sp[unit] = setpoint
+
     async def _write_pending_setpoints(self, controllers, timeout_counts):
         pending = {}
         while not self.setpoint_queue.empty():
@@ -1489,18 +1519,22 @@ class FlowSession(QObject):
                 await asyncio.wait_for(
                     controllers[unit].set_flow_rate(setpoint), timeout=2.0)
                 timeout_counts[unit] = 0
-                # A zero requested during this write already cleared the
-                # reconnect target. Do not put the pre-zero value back.
-                if (unit not in self._zero_locked_units
-                        and unit not in self._watchdog_locked_units):
-                    self._last_sp[unit] = setpoint
+                self._remember_setpoint(unit, setpoint)
                 self._log(f"Unit {unit}: SP → {setpoint:.3f} SLPM")
             except asyncio.TimeoutError:
+                # The controller has probably taken it, and it is what was
+                # asked for last. A restart must not bring back the old flow.
+                self._remember_setpoint(unit, setpoint)
                 self._log(f"WARNING: Unit {unit} SP={setpoint:.3f} — write sent "
                           "but readback timed out (command likely applied).")
                 self.communication_fault.emit(
                     f"setpoint write timeout on Unit {unit}; applied state is uncertain")
             except Exception as exc:
+                # This may be a refusal, so a higher setpoint is not kept: a
+                # restart that could not confirm it would fail. A lower one is
+                # kept, because restoring the old value would raise the flow.
+                if setpoint < self._last_sp.get(unit, 0.0):
+                    self._remember_setpoint(unit, setpoint)
                 self._log(f"Set-flow error Unit {unit}: {exc}")
                 self.communication_fault.emit(
                     f"setpoint write error on Unit {unit}: {type(exc).__name__}")
@@ -1542,6 +1576,14 @@ class FlowSession(QObject):
         self._latest_samples = pass_samples
         for unit in good:
             self._live_samples[unit] = pass_samples[unit]
+        for unit, sample in pass_samples.items():
+            if unit in good:
+                self._missed_passes[unit] = 0
+                self._shown_samples[unit] = sample
+                continue
+            self._missed_passes[unit] = self._missed_passes.get(unit, 0) + 1
+            if self._missed_passes[unit] >= STALE_AFTER_PASSES:
+                self._shown_samples.pop(unit, None)
         self.history.push(self._generation, timestamp, pass_samples)
         self.samples_updated.emit(self._generation)
 
@@ -1645,6 +1687,7 @@ class FlowSession(QObject):
             seconds = abs(value - start) / float(rate) if rate > 0.0 else 0.0
         else:
             seconds = self.ramp_seconds_for(unit, key, value - start)
+        self._take_from_ramps(unit, key)
         if seconds > 0.0:
             # replace: a setpoint typed while the line is still moving is a
             # change of mind, and the new figure is the one that counts.  The
@@ -1933,7 +1976,22 @@ class FlowSession(QObject):
         return self._latest_samples
 
     def live_samples(self):
+        """Each unit's last good reading, however old it is."""
         return self._live_samples
+
+    def displayed_samples(self):
+        """The readings a view may show as current.
+
+        A unit is left out once it has missed ``STALE_AFTER_PASSES`` passes in
+        a row, and nothing is current while the monitor is not running. One
+        missed poll keeps the last reading, so a single lost reply does not
+        make the display flicker.
+        """
+        return dict(self._shown_samples) if self.is_monitoring else {}
+
+    def _forget_shown_samples(self, _monitoring):
+        self._shown_samples.clear()
+        self._missed_passes.clear()
 
     def read_snapshot(self):
         """A copied read-only description of the current rig configuration."""
@@ -2267,6 +2325,15 @@ class FlowSession(QObject):
 
     def _emit_ramp_setpoint(self, unit, setpoint):
         self.queue_setpoint(unit, setpoint)
+
+    def _take_from_ramps(self, unit, key=None):
+        """Stop any ramp from moving ``unit``; the ramps' other lines go on."""
+        for name in self._ramps.release(unit):
+            if name == key:
+                continue
+            label = RAMP_LABELS.get(name) or roles.ROLE_LABELS.get(name, name)
+            self._log(f"Unit {unit}: taken out of the running {label} ramp by "
+                      "a newer command. Any other lines in it continue.")
 
     def ramp_active(self, key):
         return self._ramps.is_active(key)
@@ -2758,6 +2825,8 @@ class FlowSession(QObject):
         # count falls to a single pass, matching SequencePlayer.
         repeats = 1 if repeats is None else max(0, int(repeats))
         self.sequence = sequence
+        for unit in bound.values():
+            self._take_from_ramps(unit)
         self._player = SequencePlayer(
             sequence, bound, self.queue_setpoint, log=self._log,
             # Same rule as a typed setpoint: a line whose unit has ramping

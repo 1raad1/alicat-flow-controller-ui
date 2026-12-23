@@ -1821,7 +1821,7 @@ class OperationTab(QWidget):
             combo.setCurrentIndex(index)
             combo.setEnabled(live)
             combo.blockSignals(False)
-        self._refresh_combustion(self.session.live_samples(), force=True)
+        self._refresh_combustion(self.session.displayed_samples(), force=True)
 
     # -- combustion: live numbers ------------------------------------------ #
     def _refresh_combustion(self, samples, force=False, flows=None):
@@ -1847,12 +1847,25 @@ class OperationTab(QWidget):
         interval = self.session.combustion_interval
         if not force and interval > 1 and self._combustion_tick % interval:
             return
-        if self.session.is_staged:
+        if self._line_not_answering(samples):
+            self._show_combustion_paused('no estimate — not every controller '
+                                         'is answering')
+        elif self.session.is_staged:
             self._refresh_combustion_staged(samples, flows)
         else:
             self._refresh_combustion_standard(samples)
 
-    def _show_combustion_paused(self):
+    def _line_not_answering(self, samples):
+        """Whether a gas the estimate counts has no current reading.
+
+        Working on without it would give a phi and a power for a mixture the
+        rig is not burning, with nothing on the tile to say so.
+        """
+        return any((samples.get(unit) or {}).get('flow') is None
+                   for key, unit in self.session.assignments.items() if unit)
+
+    def _show_combustion_paused(
+            self, reason='estimate paused — tick “Compute live” to resume'):
         """Blank the derived numbers rather than leave a frozen one on screen.
 
         A stale number on a live card is worse than no number: it reads as the
@@ -1861,8 +1874,7 @@ class OperationTab(QWidget):
         for store in (self._combustion, self._combustion_std):
             for key, widget in store.items():
                 if key.startswith('summary'):
-                    widget.setText('estimate paused — tick “Compute live” '
-                                   'to resume')
+                    widget.setText(reason)
                 else:
                     widget.set_value('--')
 
@@ -2178,19 +2190,21 @@ class OperationTab(QWidget):
         return card.bar_scale()
 
     def _refresh_readings(self, force=False):
-        samples = self.session.live_samples()
+        samples = self.session.displayed_samples()
         flows = {}
+        silent = set()
         for unit, card in self._cards.items():
             sample = samples.get(unit) or {}
             flow = sample.get('flow')
             setpoint = sample.get('sp')
             live = flow is not None
             key = self._card_keys[unit]
-            # Zero into the sums below, because a line that did not answer
-            # contributes nothing to a total -- but the raw reading goes to
-            # the card, so it can say "no answer" instead of drawing the same
-            # zero a closed controller would report.
+            # The raw reading goes to the card, so a line that did not answer
+            # says so instead of drawing the zero a closed controller reports.
+            # The totals below are dashed for the same reason.
             flows[key] = float(flow or 0.0)
+            if not live:
+                silent.add(key)
             self.bar_span(unit, flow, setpoint)
             card.update_readings(flow, setpoint, sample.get('press'),
                                  sample.get('temp'), live=live)
@@ -2206,8 +2220,12 @@ class OperationTab(QWidget):
                        if key in roles.FUEL_KEYS)
             air = sum(flows.get(key, 0.0) for key in keys
                       if key in roles.AIR_KEYS)
-            summary = f'fuel {fuel:6.2f}'
-            if air:
+            fuel_silent = silent.intersection(keys) & set(roles.FUEL_KEYS)
+            air_silent = silent.intersection(keys) & set(roles.AIR_KEYS)
+            summary = 'fuel     --' if fuel_silent else f'fuel {fuel:6.2f}'
+            if air_silent:
+                summary += '    air      --'
+            elif air:
                 summary += f'    air {air:7.2f}'
             header.set_summary(f'{summary}  SLPM')
 
@@ -2241,6 +2259,9 @@ class OperationTab(QWidget):
         self.monitor_btn.setText('Stop Monitoring' if monitoring
                                  else 'Start Monitoring')
         set_variant(self.monitor_btn, 'danger' if monitoring else 'accent')
+        # No more passes are coming, so nothing else would take the last
+        # readings off the screen.
+        self._refresh_readings(force=True)
 
     def _on_logging(self, active, path):
         self._logging_active = bool(active)
