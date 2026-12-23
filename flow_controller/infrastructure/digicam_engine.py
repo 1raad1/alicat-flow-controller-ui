@@ -12,7 +12,7 @@ import hashlib
 import inspect
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import queue
 import re
 import struct
@@ -110,6 +110,9 @@ class DccEngine:
         self._recording_camera_id: str | None = None
         self._capture_started: float | None = None
         self._capture_device: object | None = None
+        # When the last shot was asked for. Unlike _capture_started this is
+        # kept after the shot ends, to time a photo that arrives late.
+        self._capture_requested: float | None = None
         self._keep_alive_state: dict[str, tuple[float, float, str]] = {}
 
     def _call(self, function: Callable[[], Any], *, bind: bool = False) -> Any:
@@ -775,7 +778,7 @@ class DccEngine:
                 device.IsBusy = True
             except Exception:
                 pass
-        self._capture_started = time.monotonic()
+        self._capture_started = self._capture_requested = time.monotonic()
         self._capture_device = device
         try:
             live_capture = canon is not None and bool(params.get("live_view_capture"))
@@ -971,7 +974,7 @@ class DccEngine:
         manager = self._require_manager()
 
         def captured(*args: object) -> None:
-            self._pending_captures.put(args[-1] if args else None)
+            self._pending_captures.put((args[-1] if args else None, time.monotonic()))
 
         def connected(*_args: object) -> None:
             self._pending_events.put(("connection", None))
@@ -1105,12 +1108,20 @@ class DccEngine:
         events: list[dict[str, Any]] = []
         while True:
             try:
-                captured = self._pending_captures.get_nowait()
+                captured, announced = self._pending_captures.get_nowait()
             except queue.Empty:
                 break
             try:
+                started = time.monotonic()
                 result = self._transfer_capture(captured)
                 if result is not None:
+                    if self._capture_requested is not None:
+                        # How long the camera took to offer the photo, and
+                        # how long copying it took: the two places a photo
+                        # that arrives late can have been held up.
+                        result["announced_s"] = max(0.0, announced - self._capture_requested)
+                        result["transfer_s"] = time.monotonic() - started
+                        self._capture_requested = None
                     events.append({"type": "captured", **result})
             except Exception as exc:
                 events.append(
@@ -1195,8 +1206,27 @@ class DccEngine:
             key: value for key, value in self._keep_alive_state.items() if key in active
         }
 
+    def _deliver_canon_events(self) -> None:
+        # Canon's SDK hands over its events, a finished photo among them,
+        # only when the owning thread asks. The dispatcher frame below is
+        # not a promise of that on every PC, and a photo then waits in the
+        # camera until something else stirs the SDK. Ask outright.
+        if not self._canon_sdk_ready or self._manager is None:
+            return
+        # By file name, not path: the SDK's own folder is often called EDSDK,
+        # and EdsImage.dll beside it has no such function.
+        get_event = next((getattr(library, "EdsGetEvent", None)
+                          for library in self._native_libraries
+                          if PureWindowsPath(str(getattr(library, "_name", "")))
+                          .name.casefold() == "edsdk.dll"), None)
+        if get_event is None:
+            return
+        if any(self._canon_camera(device) is not None for device in self._devices()):
+            get_event()
+
     def _pump(self) -> None:
         self._keep_cameras_awake()
+        self._deliver_canon_events()
         if self._dispatcher is None:
             return
         frame = self._dispatcher_frame_type()
@@ -1223,7 +1253,7 @@ class DccEngine:
         try:
             while True:
                 try:
-                    captured = self._pending_captures.get_nowait()
+                    captured, _announced = self._pending_captures.get_nowait()
                 except queue.Empty:
                     break
                 try:
@@ -1281,6 +1311,7 @@ class DccEngine:
         self._keep_alive_state.clear()
         self._capture_started = None
         self._capture_device = None
+        self._capture_requested = None
         self._native_libraries.clear()
         self._canon_sdk_ready = False
         if self._canon_directory_handle is not None:

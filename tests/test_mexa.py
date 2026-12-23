@@ -157,7 +157,7 @@ class RecordTests(unittest.TestCase):
         self.assertIn("Simulated", ReceivedSample(p, utc_now(), time.monotonic(), "log").problem(experimental=True))
 
     def test_basis_and_validation_required_for_experiment_only(self):
-        for fields, word in (({"basis": "unknown"}, "basis"), ({"validated": False}, "Validate"),
+        for fields, word in (({"basis": "unknown"}, "basis"), ({"validated": False}, "Restart the analyser reader"),
                              ({"o2_percent": 20.9}, "20.9")):
             sample = self.sample(**fields)
             self.assertEqual(sample.problem(), "")
@@ -407,7 +407,7 @@ class TransportTests(unittest.TestCase):
             ready = threading.Event()
             source = []
             bridge = Bridge(host="127.0.0.1", port=self.port, token=self.key, serial_port="NEVER",
-                            directory=directory, simulated=True, validated=True, dry=True,
+                            directory=directory, simulated=True, dry=True,
                             on_sample=lambda p: (source.append(p), ready.set()))
             try:
                 self.assertTrue(ready.wait(3))

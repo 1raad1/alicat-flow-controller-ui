@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 # Wall-clock seconds are compared with acquisition timestamps for timeouts.
 import time
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from ..domain.analyser_response import AnalyserResponseDetector
+from ..domain.analyser_response import (
+    AnalyserResponseDetector, RESPONSE_SETTING_RANGES, ResponseCriteria, checked_response_setting)
 from ..domain.bayesian import finite
 from ..domain.roles import RAMP_KEYS, ROLE_LABELS
 from mexa_bridge.records import epoch
@@ -32,11 +33,14 @@ class AnalyserResponseController(QObject):
     message = Signal(str)
     progress = Signal(str)
 
-    def __init__(self, session, owner, parent=None, *, wall_clock=time.time):
+    def __init__(self, session, owner, parent=None, *, wall_clock=time.time, preferences=None):
         super().__init__(parent)
         self.session = session
         self.owner = owner
         self._wall_clock = wall_clock
+        # A QSettings to keep the operator's settling limits in, or None.
+        self._preferences = preferences
+        self.criteria = self._remembered_criteria()
         self.detector = None
         self.phase = "idle"
         self.flow_reached_at = None
@@ -74,6 +78,45 @@ class AnalyserResponseController(QObject):
     def _say(self, text):
         self.last_message = str(text)
         self.message.emit(self.last_message)
+
+    # -- the settling limits the operator may change ---------------------
+    def _remembered_criteria(self):
+        """The default criteria with the operator's own limits; a bad entry is dropped."""
+        found = {}
+        if self._preferences is not None:
+            for name in RESPONSE_SETTING_RANGES:
+                try:
+                    found[name] = checked_response_setting(
+                        name, self._preferences.value(f"response_test/{name}"))
+                except (ValueError, TypeError):
+                    pass
+        return replace(ResponseCriteria(), **found)
+
+    def _require_settings_unlocked(self):
+        if self.active:
+            raise ValueError("Finish or cancel the response test before changing its limits.")
+
+    def set_setting(self, name, value):
+        """Change one settling limit for the next test.
+
+        One test is judged on one set, so none changes while a test runs.
+        """
+        value = checked_response_setting(name, value)
+        if value == getattr(self.criteria, name):
+            return
+        self._require_settings_unlocked()
+        self.criteria = replace(self.criteria, **{name: value})
+        if self._preferences is not None:
+            self._preferences.setValue(f"response_test/{name}", value)
+        self.owner.changed.emit()
+
+    def reset_settings(self):
+        """Put every settling limit back on its default."""
+        self._require_settings_unlocked()
+        self.criteria = ResponseCriteria()
+        if self._preferences is not None:
+            self._preferences.remove("response_test")
+        self.owner.changed.emit()
 
     def condition(self, label):
         if self.experiment is None:
@@ -254,7 +297,7 @@ class AnalyserResponseController(QObject):
         if not confirmed:
             raise ValueError("Confirm the displayed A-to-B transition before starting.")
         first, second, sample = self.check_ready()
-        self.detector = AnalyserResponseDetector()
+        self.detector = AnalyserResponseDetector(self.criteria)
         self.phase = "baseline"
         self.flow_reached_at = None
         self._flow_hold_started = None
@@ -397,7 +440,7 @@ class AnalyserResponseController(QObject):
             "source_id": result.source_id,
             "source": "validated live MEXA NO stream",
             "provenance": self._log_path,
-            "algorithm_version": "response-detector-1",
+            "algorithm_version": "response-detector-2",
             "recommended_delay_s": result.recommended_delay_s,
             "command_to_change_s": result.command_to_change_s,
             "command_to_stable_s": result.command_to_stable_s,
@@ -408,6 +451,8 @@ class AnalyserResponseController(QObject):
             "final_no_ppm": result.final.mean_ppm,
             "baseline_sd_ppm": result.baseline.sd_ppm,
             "final_sd_ppm": result.final.sd_ppm,
+            "final_fluctuation_ppm": result.final.fluctuation_ppm,
+            "final_window_s": result.final.span_s,
             "signed_amplitude_ppm": result.signed_amplitude_ppm,
             "sample_resolution_s": result.sample_resolution_s,
             "criteria": asdict(result.criteria),

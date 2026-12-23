@@ -122,7 +122,7 @@ class BridgeControlTests(unittest.TestCase):
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
         defaults = dict(host="127.0.0.1", port=port, token=KEY, serial_port="FAKE",
-                        save_logs=False, validated=True, dry=True,
+                        save_logs=False, dry=True,
                         on_sample=lambda p: (self.samples.append(p), self.first.set()),
                         on_control=self.messages.append)
         defaults.update(kwargs)

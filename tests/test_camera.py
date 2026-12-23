@@ -6,12 +6,14 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QTimer
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
+from flow_controller.core import camera as camera_module
 from flow_controller.core.camera import DirectCamera, _new_workflow
 
 
@@ -95,6 +97,8 @@ class FakeEngine:
         event = {'type': event_type}
         if event_type == 'captured':
             event['path'] = 'test.jpg'
+        elif event_type == 'error':
+            event['message'] = 'transfer failed'
         self.events.append(event)
 
     def close(self):
@@ -430,6 +434,67 @@ class CameraTests(unittest.TestCase):
         self.assertFalse(self.camera.previewing)
         self.assertEqual(sum(name == 'live_start'
                              for name, _params in self.engine.calls), starts)
+
+    def _capture_then_complete(self, **state):
+        self.engine.state.update(state)
+        self.connect()
+        self.engine.defer_capture = True
+        statuses = []
+        self.camera.status_changed.connect(statuses.append)
+        self.camera.action('capture')
+        self.assertTrue(self.wait_for(lambda: not self.camera.busy))
+        self.engine.complete_capture()
+        self.assertTrue(self.wait_for(
+            lambda: 'event:capture_completed' in self.engine.timeline))
+        return statuses
+
+    def test_shot_saved_to_the_camera_card_reports_where_the_photo_is(self):
+        statuses = self._capture_then_complete(capture_in_ram=False)
+
+        self.assertTrue(self.wait_for(
+            lambda: any('camera card' in status for status in statuses)))
+        self.assertEqual(self.errors, [])
+
+    def test_shot_for_this_pc_that_sends_no_file_is_reported(self):
+        with mock.patch.object(camera_module._CameraWorker, 'FILE_WAIT_S', .05):
+            statuses = self._capture_then_complete(capture_in_ram=True)
+
+            self.assertTrue(self.wait_for(
+                lambda: any('sent no photo' in error for error in self.errors)))
+        self.assertFalse(any('camera card' in status for status in statuses))
+
+    def test_file_arriving_after_the_shot_completes_is_not_an_error(self):
+        with mock.patch.object(camera_module._CameraWorker, 'FILE_WAIT_S', .2):
+            statuses = self._capture_then_complete(capture_in_ram=True)
+            self.engine.complete_capture(event_type='captured')
+            self.assertTrue(self.wait_for(
+                lambda: any(status.startswith('Photo saved') for status in statuses)))
+            time.sleep(.3)
+            self.app.processEvents()
+        self.assertEqual(self.errors, [])
+
+    def test_failed_transfer_is_not_also_reported_as_a_missing_file(self):
+        with mock.patch.object(camera_module._CameraWorker, 'FILE_WAIT_S', .05):
+            self.engine.state.update(capture_in_ram=True)
+            self.connect()
+            self.engine.defer_capture = True
+            self.camera.action('capture')
+            self.assertTrue(self.wait_for(lambda: not self.camera.busy))
+            self.engine.complete_capture(event_type='error')
+            self.engine.complete_capture()
+            self.assertTrue(self.wait_for(
+                lambda: 'event:capture_completed' in self.engine.timeline))
+            time.sleep(.2)
+            self.app.processEvents()
+        self.assertEqual(len(self.errors), 1)
+        self.assertFalse(any('sent no photo' in error for error in self.errors))
+
+    def test_next_shot_does_not_forgive_a_file_that_never_came(self):
+        with mock.patch.object(camera_module._CameraWorker, 'FILE_WAIT_S', .4):
+            self._capture_then_complete(capture_in_ram=True)
+            self.camera.action('capture')
+            self.assertTrue(self.wait_for(
+                lambda: any('sent no photo' in error for error in self.errors)))
 
     def test_capture_event_error_stops_automatic_preview_restart(self):
         self.connect()

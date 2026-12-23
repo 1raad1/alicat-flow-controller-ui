@@ -18,8 +18,7 @@ network. The IPv4/TCP instructions below apply to Direct LAN only.
 Hardware validation is not complete. Automated tests use synthetic data and
 fake serial replies. The read protocol was recovered from the supplied HORIBA
 software; compare real readings and status behaviour before enabling the
-optimiser. The validation checkbox records your confirmation, not a test the
-software performs itself.
+optimiser. The software does not perform this comparison itself.
 
 ## Install on the analyser PC
 
@@ -58,7 +57,7 @@ Use the launchers included in that folder. The new module entrypoint is
    `%LOCALAPPDATA%\MEXA-584L\logs`. Each start with logging enabled creates
    new CSV and raw JSONL files without overwriting previous runs. Stop the
    reader before changing this choice.
-7. Leave the two validation/basis checkboxes unchecked for commissioning.
+7. Leave the dry-basis checkbox unchecked for commissioning.
    Type the 4-digit shared key into the receiver. A new key is
    generated at each reader launch; it is not written into logs or preferences.
    Each wrong key makes the bridge wait longer before the next try, up to 10 s.
@@ -88,10 +87,10 @@ If a request fails or times out, its outcome is uncertain. The reader reports
 the failure and does not retry it; check the instrument before trying again.
 Calibration, zero/span settings and separate pump controls are not implemented.
 
-Every mode request invalidates live optimiser capture and clears serial
-validation for the remainder of that reader run. After checking the new mode,
-stop the reader, repeat the required instrument checks, confirm validation and
-restart. Re-settle before starting a new optimiser window. Starting/stopping
+Every mode request invalidates live optimiser capture for the remainder of
+that reader run. After checking the new mode, stop the reader, repeat the
+required instrument checks and restart. Re-settle before starting a new
+optimiser window. Starting/stopping
 the reader does not itself return the analyser to MEAS or STANDBY.
 
 ## Connect with Direct LAN
@@ -262,7 +261,7 @@ import is not implemented.
   the receiver. With logging enabled, check the saved readings on each PC.
   With it off, check that no log files are created. Simulation cannot enter
   the experimental optimiser and does not validate the serial protocol. Test
-  simulated MEAS/STANDBY transitions, including confirmation and validation reset.
+  simulated MEAS/STANDBY transitions, including confirmation.
 - With the burner in a suitable safe commissioning state, use your approved
   analyser procedure to compare the reader with the instrument display and
   known calibration checks. Confirm NO in ppm and O2 in vol%, including
@@ -272,7 +271,7 @@ import is not implemented.
 - Check warm-up, standby, known alarm indications and a disconnected serial
   cable. Invalid readings should be flagged and excluded, not converted to
   zero. Enable logging during these checks so the raw JSONL is available to
-  investigate any mismatch. Do not validate a reader that disagrees with the
+  investigate any mismatch. Do not use a reader that disagrees with the
   instrument.
 - Commission MEAS/STANDBY separately from burner experiments. Verify each
   acknowledged request against the front panel and subsequent status. Check
@@ -293,8 +292,8 @@ import is not implemented.
   that physical delay. Hold each condition until the complete sampling system
   has settled, then start the measurement window.
 
-After these checks, stop the reader, confirm the dry-basis and serial-validation
-checkboxes, and restart it. Both confirmations apply to that reader run. Recheck
+After these checks, stop the reader, confirm the dry-basis checkbox, and
+restart it. The confirmation applies to that reader run. Recheck
 the setup after changing sensors, sampling equipment, calibration or wiring.
 
 ## Use live data in the optimiser

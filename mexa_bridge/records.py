@@ -276,7 +276,7 @@ class ReceivedSample:
             if self.packet["simulated"]:
                 return "Simulated readings cannot be used in an experiment"
             if not self.packet["validated"]:
-                return "Validate the serial readings against the instrument before optimisation"
+                return "Restart the analyser reader before optimisation: its mode was changed during this run"
             if self.packet["basis"] != "dry_uncorrected":
                 return "Uncorrected dry NO/O2 basis has not been confirmed"
             if self.packet["o2_percent"] >= O2_CORRECTION_AIR_PERCENT:

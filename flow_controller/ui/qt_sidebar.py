@@ -445,6 +445,7 @@ class Sidebar(QWidget):
         operation_tab.cards_changed.connect(self.refresh_flows)
         session.samples_updated.connect(self._paint_flows)
         session.connection_changed.connect(self._paint_flows)
+        session.monitoring_changed.connect(self._paint_flows)
         session.sequence_state_changed.connect(self._on_sequence_state)
         session.sequence_progress.connect(self._on_sequence_progress)
         session.sequence_changed.connect(self._on_sequence_changed)
@@ -531,7 +532,7 @@ class Sidebar(QWidget):
             self._flows_box.setVisible(shown)
         if not shown:
             return
-        samples = self.session.live_samples()
+        samples = self.session.displayed_samples()
         for unit, row in self._flow_rows.items():
             sample = samples.get(unit) or {}
             row.set_reading(sample.get('flow'), sample.get('sp'))
