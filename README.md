@@ -2067,9 +2067,9 @@ response-time run and $W$ is the campaign's measurement window.*
 </td>
 <td>
 
-Code: mean [`analyser_response.py:210`](flow_controller/domain/analyser_response.py#L210), SD [`analyser_response.py:211`](flow_controller/domain/analyser_response.py#L211), slope [`analyser_response.py:214`](flow_controller/domain/analyser_response.py#L214), fluctuation [`analyser_response.py:219`](flow_controller/domain/analyser_response.py#L219).
+Code: mean [`analyser_response.py:227`](flow_controller/domain/analyser_response.py#L227), SD [`analyser_response.py:228`](flow_controller/domain/analyser_response.py#L228), slope [`analyser_response.py:231`](flow_controller/domain/analyser_response.py#L231), fluctuation [`analyser_response.py:236`](flow_controller/domain/analyser_response.py#L236).
 
-<!-- code: flow_controller/domain/analyser_response.py:210-211,214-219 -->
+<!-- code: flow_controller/domain/analyser_response.py:227-228,231-236 -->
 ```python
 mean = statistics.fmean(values)
 sd = statistics.stdev(values) if len(values) >= 2 else 0.0
@@ -2096,9 +2096,9 @@ n_A &\ge 6
 \end{aligned}
 ```
 
-Code: drift test [`analyser_response.py:405`](flow_controller/domain/analyser_response.py#L405).
+Code: drift test [`analyser_response.py:422`](flow_controller/domain/analyser_response.py#L422).
 
-<!-- code: flow_controller/domain/analyser_response.py:404-405 -->
+<!-- code: flow_controller/domain/analyser_response.py:421-422 -->
 ```python
 drift = metrics.drift_ppm
 stable = drift <= drift_band
@@ -2113,9 +2113,9 @@ D_A=\max\bigl(2,\ 4s_A,\ 0.02\max(|\bar y_A|,10)\bigr)\ \mathrm{ppm}
 If fluctuation carried NO the wrong way first, $t_c$ is instead the first sustained crossing of the
 threshold towards B. It is never later than the plateau start $t_s$.
 
-Code: threshold [`analyser_response.py:289`](flow_controller/domain/analyser_response.py#L289), change time [`analyser_response.py:434`](flow_controller/domain/analyser_response.py#L434), its cap [`analyser_response.py:566`](flow_controller/domain/analyser_response.py#L566).
+Code: threshold [`analyser_response.py:306`](flow_controller/domain/analyser_response.py#L306), change time [`analyser_response.py:451`](flow_controller/domain/analyser_response.py#L451), its cap [`analyser_response.py:585`](flow_controller/domain/analyser_response.py#L585).
 
-<!-- code: flow_controller/domain/analyser_response.py:287-292,434 -->
+<!-- code: flow_controller/domain/analyser_response.py:304-309,451 -->
 ```python
 return max(
     c.departure_abs_ppm,
@@ -2146,14 +2146,15 @@ within $E$:
 \end{aligned}
 ```
 
+- The drift limit $\max(1.5,\ 0.05|\Delta|)$ is the default. Set in ppm, it is exactly the value entered, whatever $\Delta$ is.
 - Fluctuation up to 5 % of the step needs only 20 s; 10 % needs 80 s. Above about 19 % the 300 s limit is passed: put A and B further apart, or allow a longer average (600 s reaches about 27 %).
 - Once found, the plateau keeps its start and must pass the same tests with every new reading for 10 s more, in case fluctuation only hid a trend for a moment. If it fails, the search starts again. Window B is the whole of it, so a quiet run averages about 30 s.
 - Stability onset $t_s$ is the first sample of accepted window B; $t_{10}, t_{50}, t_{90}$ run from $t_{cmd}$ to the first of three consecutive samples at or past $y_p$.
 - A run that needed more than 20 s of averaging is stored with a note to repeat it: its crossing times and plateau start are less certain.
 
-Code: allowed error $E$ [`analyser_response.py:459`](flow_controller/domain/analyser_response.py#L459), averaging needed [`analyser_response.py:461`](flow_controller/domain/analyser_response.py#L461), drift limit [`analyser_response.py:465`](flow_controller/domain/analyser_response.py#L465), drift test [`analyser_response.py:512`](flow_controller/domain/analyser_response.py#L512), 10 s hold [`analyser_response.py:539`](flow_controller/domain/analyser_response.py#L539), rise time [`analyser_response.py:571`](flow_controller/domain/analyser_response.py#L571), crossing level [`analyser_response.py:608`](flow_controller/domain/analyser_response.py#L608).
+Code: allowed error $E$ [`analyser_response.py:476`](flow_controller/domain/analyser_response.py#L476), averaging needed [`analyser_response.py:478`](flow_controller/domain/analyser_response.py#L478), drift limit [`analyser_response.py:484`](flow_controller/domain/analyser_response.py#L484), drift test [`analyser_response.py:531`](flow_controller/domain/analyser_response.py#L531), 10 s hold [`analyser_response.py:558`](flow_controller/domain/analyser_response.py#L558), rise time [`analyser_response.py:590`](flow_controller/domain/analyser_response.py#L590), crossing level [`analyser_response.py:627`](flow_controller/domain/analyser_response.py#L627).
 
-<!-- code: flow_controller/domain/analyser_response.py:459-462,465-466,512,539,571-572,608 -->
+<!-- code: flow_controller/domain/analyser_response.py:476-479,484-485,531,558,590-591,627 -->
 ```python
 allowed = max(c.stable_mean_error_abs_ppm,
               c.stable_mean_error_rel_amplitude * abs(amplitude))
@@ -2179,9 +2180,9 @@ target = self._baseline.mean_ppm + fraction * amplitude
 d=\min\Bigl(3600,\ \max\bigl(5,\ \bigl\lceil1.25\max\bigl(\max(0,t_s-t_f),\ \delta t\bigr)\bigr\rceil_5\bigr)\Bigr)\ \mathrm{s}
 ```
 
-Code: settled-flow time [`analyser_response_controller.py:400`](flow_controller/core/analyser_response_controller.py#L400), sample interval [`analyser_response.py:556`](flow_controller/domain/analyser_response.py#L556), delay [`analyser_response.py:177`](flow_controller/domain/analyser_response.py#L177) to [`analyser_response.py:183`](flow_controller/domain/analyser_response.py#L183).
+Code: settled-flow time [`analyser_response_controller.py:419`](flow_controller/core/analyser_response_controller.py#L419), sample interval [`analyser_response.py:575`](flow_controller/domain/analyser_response.py#L575), delay [`analyser_response.py:194`](flow_controller/domain/analyser_response.py#L194) to [`analyser_response.py:200`](flow_controller/domain/analyser_response.py#L200).
 
-<!-- code: flow_controller/core/analyser_response_controller.py:400; flow_controller/domain/analyser_response.py:177-186,556 -->
+<!-- code: flow_controller/core/analyser_response_controller.py:419; flow_controller/domain/analyser_response.py:194-203,575 -->
 ```python
 # analyser_response_controller.py
 self.flow_reached_at = self._flow_hold_started
@@ -2208,14 +2209,16 @@ resolution = statistics.median(intervals) if intervals else 0.0
 | departure, absolute / SD multiple / relative / streak | `departure_abs_ppm`, `departure_sd_multiplier`, `departure_rel`, `departure_samples` | 2 ppm, 4, 2 %, 3 |
 | final window, shortest / longest / min samples / hold | `stable_window_s`, `stable_window_max_s`, `stable_min_samples`, `stable_confirm_s` | 20 s, 300 s, 6, 10 s |
 | plateau drift, absolute / relative | `stable_drift_abs_ppm`, `stable_drift_rel_amplitude` | 1.5 ppm, 5 % |
+| plateau drift when set in ppm | `stable_drift_unit`, `stable_drift_ppm` | off (`percent`), 1.5 ppm |
 | error of the plateau mean, absolute / relative / correlation time | `stable_mean_error_abs_ppm`, `stable_mean_error_rel_amplitude`, `fluctuation_correlation_s` | 0.5 ppm, 2.5 %, 5 s |
 | settled-flow hold | `FLOW_STABLE_HOLD_S` | 3 s |
+| longest flow overshoot of a line B changes | `FLOW_OVERSHOOT_S` | 30 s |
 | largest sample gap / timeout / sample cap | `max_gap_s`, `timeout_s`, `max_samples` | 5 s, 900 s, 4000 |
 | delay margin / rounding / bounds | `recommendation_factor`, `recommendation_quantum_s`, `recommendation_min_s`, `recommendation_max_s` | 1.25, 5 s, 5 s to 3600 s |
 
 A run fails on a larger sample gap, after the timeout or at the sample cap. These thresholds are
-local engineering choices. The table gives the defaults: the relative plateau drift, the longest final
-window and the hold can be changed on the Response time tab ([Section 5.5](#55-no-response-time-test));
+local engineering choices. The table gives the defaults: the plateau drift (as a percentage or in ppm), the
+longest final window and the hold can be changed on the Response time tab ([Section 5.5](#55-no-response-time-test));
 the rest are fixed.
 
 </details>
@@ -2405,7 +2408,7 @@ LabVIEW/MEXA wiring live in `flow_controller/core/optimiser_controller.py`; the 
 | Model fit | `domain/bayesian.py` | [`bayesian.py:362`](flow_controller/domain/bayesian.py#L362) | [4.7](#47-gaussian-process-model) |
 | Noisy expected improvement | `domain/bayesian.py` | [`bayesian.py:470`](flow_controller/domain/bayesian.py#L470) | [4.8](#48-noisy-expected-improvement) |
 | Convergence | `domain/convergence.py` | [`convergence.py:175`](flow_controller/domain/convergence.py#L175) | [4.9](#49-convergence-checks-and-campaign-plan) |
-| Analyser response test | `domain/analyser_response.py` | [`analyser_response.py:223`](flow_controller/domain/analyser_response.py#L223) | [4.10](#410-no-response-time-and-window-timing) |
+| Analyser response test | `domain/analyser_response.py` | [`analyser_response.py:240`](flow_controller/domain/analyser_response.py#L240) | [4.10](#410-no-response-time-and-window-timing) |
 | TDMS search and matching | `domain/tdms_capture.py` | [`tdms_capture.py:422`](flow_controller/domain/tdms_capture.py#L422) | [4.10](#410-no-response-time-and-window-timing) |
 | Pressure metrics | `domain/pressure.py` | [`pressure.py:401`](flow_controller/domain/pressure.py#L401) | [4.11](#411-pressure-responses) |
 | Response maps | `domain/response_maps.py` | [`response_maps.py:79`](flow_controller/domain/response_maps.py#L79) | [4.12](#412-response-maps) |
@@ -2450,7 +2453,7 @@ uses scikit-learn and SciPy (run `install.bat` after upgrading).
 
 [`optimisation.py:191`](flow_controller/core/optimisation.py#L191) validates the plan, refuses an
 existing file name and writes `<name>.fcbo.json` inside a dedicated campaign folder
-([`qt_optimiser.py:2840`](flow_controller/ui/qt_optimiser.py#L2840); [Section 5.8](#58-records-and-csv-export)).
+([`qt_optimiser.py:2862`](flow_controller/ui/qt_optimiser.py#L2862); [Section 5.8](#58-records-and-csv-export)).
 Initial design defaults are set by [`bayesian.py:118`](flow_controller/domain/bayesian.py#L118) and
 [`bayesian.py:129`](flow_controller/domain/bayesian.py#L129). For a searched variable, the file
 stores the midpoint of its bounds as a nominal placeholder that nothing reads.
@@ -2569,7 +2572,7 @@ expected to land. Below it, **Lowest NO against tests** tracks progress over the
 | Lane | objective, plan & convergence line, then one entry per test (tick = completed, filled tick = lowest NO, dash = invalid); entries redraw only when changed | [`qt_optimiser.py:1807`](flow_controller/ui/qt_optimiser.py#L1807), [`qt_optimiser.py:1901`](flow_controller/ui/qt_optimiser.py#L1901) |
 | Test in hand | measurement window, pressure record and result fields of the pending test | [`qt_optimiser.py:1632`](flow_controller/ui/qt_optimiser.py#L1632) |
 | Bar under the lane | pending test controls, ticks, **Extend plan**, **Load target fields**, **Arm LabVIEW** / **Start window**, **Suggest next test** (next action highlighted in accent) | [`qt_optimiser.py:1735`](flow_controller/ui/qt_optimiser.py#L1735) |
-| Beside the lane | while the analyser link gives readings, the live view: NO corrected to the campaign's reference O2 (15 % with no campaign open) as the headline and 5-minute trace, with raw dry NO and O2 beside it; below it, **Model**, **History**, **Maps**, **Response time**, **Tolerances** ([`qt_optimiser.py:2635`](flow_controller/ui/qt_optimiser.py#L2635)) | [`qt_optimiser.py:1981`](flow_controller/ui/qt_optimiser.py#L1981) |
+| Beside the lane | while the analyser link gives readings, the live view: NO corrected to the campaign's reference O2 (15 % with no campaign open) as the headline and 5-minute trace, with raw dry NO and O2 beside it; below it, **Model**, **History**, **Maps**, **Response time**, **Tolerances** ([`qt_optimiser.py:2657`](flow_controller/ui/qt_optimiser.py#L2657)) | [`qt_optimiser.py:1981`](flow_controller/ui/qt_optimiser.py#L1981) |
 
 Model slice fit (runs in background only while the tab is visible, [`qt_optimiser.py:2096`](flow_controller/ui/qt_optimiser.py#L2096), [`qt_optimiser.py:2127`](flow_controller/ui/qt_optimiser.py#L2127), [`response_maps.py:148`](flow_controller/domain/response_maps.py#L148); before `initial_points` completes, the search itself is still space-filling and does not use this fit):
 
@@ -2581,7 +2584,7 @@ m(x) &= \bar y+s_y\mu(u)
 \end{aligned}
 ```
 
-Code: bands [`qt_optimiser.py:2165`](flow_controller/ui/qt_optimiser.py#L2165), fitted noise [`response_maps.py:184`](flow_controller/domain/response_maps.py#L184), progress plot [`qt_optimiser.py:3255`](flow_controller/ui/qt_optimiser.py#L3255).
+Code: bands [`qt_optimiser.py:2165`](flow_controller/ui/qt_optimiser.py#L2165), fitted noise [`response_maps.py:184`](flow_controller/domain/response_maps.py#L184), progress plot [`qt_optimiser.py:3277`](flow_controller/ui/qt_optimiser.py#L3277).
 
 <!-- code: flow_controller/ui/qt_optimiser.py:2165-2169 -->
 ```python
@@ -2601,7 +2604,7 @@ self._wide_high.setData(x, mean + spread)
 2. **Save pending test:** Ceilings are rechecked; [`optimisation.py:505`](flow_controller/core/optimisation.py#L505) saves status `pending`, a new `capture_id` and an empty window. Only one test can be pending.
 3. **Load targets:** [`optimiser_controller.py:638`](flow_controller/core/optimiser_controller.py#L638) checks staged mode, idle sequence, unique role assignments ([`optimiser_controller.py:635`](flow_controller/core/optimiser_controller.py#L635)) and MAX FLOW ceilings ([`optimiser_controller.py:625`](flow_controller/core/optimiser_controller.py#L625)), then fills target fields without sending commands.
 4. **Prepare measurement:** Switch pilot off, tick **Flows settled**, optionally enable **Live MEXA capture** (with receiver logging on) and **Burner photo** ([Section 2.5](#25-logging-and-graphs)).
-5. **Start window:** With **LabVIEW trigger** ticked (default, [`qt_optimiser.py:2872`](flow_controller/ui/qt_optimiser.py#L2872)), **Arm LabVIEW** snapshots the TDMS folder and waits for `log` ([`optimiser_controller.py:812`](flow_controller/core/optimiser_controller.py#L812)). Unticking switches to **Start window** ([`optimiser_controller.py:1192`](flow_controller/core/optimiser_controller.py#L1192)). Both call [`optimiser_controller.py:654`](flow_controller/core/optimiser_controller.py#L654) to verify fresh telemetry ([`optimiser_controller.py:661`](flow_controller/core/optimiser_controller.py#L661)), and zero on all unused/pilot lines; a flow of the test that is outside its tolerance is named in the status line and recorded, not refused.
+5. **Start window:** With **LabVIEW trigger** ticked (default, [`qt_optimiser.py:2894`](flow_controller/ui/qt_optimiser.py#L2894)), **Arm LabVIEW** snapshots the TDMS folder and waits for `log` ([`optimiser_controller.py:812`](flow_controller/core/optimiser_controller.py#L812)). Unticking switches to **Start window** ([`optimiser_controller.py:1192`](flow_controller/core/optimiser_controller.py#L1192)). Both call [`optimiser_controller.py:654`](flow_controller/core/optimiser_controller.py#L654) to verify fresh telemetry ([`optimiser_controller.py:661`](flow_controller/core/optimiser_controller.py#L661)), and zero on all unused/pilot lines; a flow of the test that is outside its tolerance is named in the status line and recorded, not refused.
 6. **Check each sample:** [`optimisation.py:1737`](flow_controller/core/optimisation.py#L1737) compares each flow and setpoint with the tracking tolerance of [Section 4.4](#44-measured-operating-point) (and `1e-6` setpoint tolerance for zero targets) and records a reading outside it with the window instead of discarding the window. A pass with a missing reading is skipped ([`optimiser_controller.py:1259`](flow_controller/core/optimiser_controller.py#L1259)). A telemetry gap, duration over 1 hour ([`optimiser_controller.py:1270`](flow_controller/core/optimiser_controller.py#L1270)) or rig config/state change ([`optimiser_controller.py:1418`](flow_controller/core/optimiser_controller.py#L1418)) discards the window.
 7. **Finish window:** [`optimiser_controller.py:1287`](flow_controller/core/optimiser_controller.py#L1287) computes flow statistics, reconstructs the measured point and calls [`optimisation.py:1523`](flow_controller/core/optimisation.py#L1523). LabVIEW windows auto-finish once [`optimiser_controller.py:858`](flow_controller/core/optimiser_controller.py#L858) confirms `stop`, the NO tail deadline ([`optimiser_controller.py:847`](flow_controller/core/optimiser_controller.py#L847)) and full fresh flow/MEXA coverage.
 8. **Check TDMS file:** [`optimiser_controller.py:1031`](flow_controller/core/optimiser_controller.py#L1031) launches [`tdms_capture.py:422`](flow_controller/domain/tdms_capture.py#L422), waiting for a new/changed file to stay quiet for 2 s (60 s timeout), rejecting incomplete segments ([`tdms_capture.py:186`](flow_controller/domain/tdms_capture.py#L186)) and checking metadata only ([`tdms_capture.py:490`](flow_controller/domain/tdms_capture.py#L490); clipping/NaN checks happen when read in [Section 5.6](#56-maps-tab)). Ambiguous/missing matches never guess the newest file; **Choose TDMS file…** lets you pick manually. Path is saved by [`optimisation.py:605`](flow_controller/core/optimisation.py#L605).
@@ -2642,22 +2645,27 @@ Use the **Response time** tab ([`qt_optimiser.py:2546`](flow_controller/ui/qt_op
 before running live MEXA measurements to measure the transport + settling delay $d$
 ([Section 4.10](#410-no-response-time-and-window-timing)):
 
-1. Settle a live condition and click **Store live as A** ([`analyser_response_controller.py:182`](flow_controller/core/analyser_response_controller.py#L182)).
+1. Settle a live condition and click **Store live as A** ([`analyser_response_controller.py:185`](flow_controller/core/analyser_response_controller.py#L185)).
 2. Settle a noticeably different NO condition and click **Store live as B** (storing A or B clears
    any earlier selected calibration).
 3. Return the rig to A and let every flow settle.
 4. Click **Start A → B response test** and confirm the displayed transition
-   ([`analyser_response_controller.py:295`](flow_controller/core/analyser_response_controller.py#L295)).
+   ([`analyser_response_controller.py:313`](flow_controller/core/analyser_response_controller.py#L313)).
 5. Leave the rig alone: after a stable baseline ($\ge 15$ s), the controller commands B through the
    normal ramp/ceiling interlocks, confirms B flows settle, and detects the new NO plateau.
 
 If a store or a start is refused, the reason is shown in amber on the Response time tab, under the
 buttons. Start is checked before the confirmation appears
-([`analyser_response_controller.py:260`](flow_controller/core/analyser_response_controller.py#L260)),
+([`analyser_response_controller.py:263`](flow_controller/core/analyser_response_controller.py#L263)),
 so the usual cause, the rig still sitting at B after storing it, is reported with the A flows to
 return to. An unusable analyser reading is reported with its cause
 ([`records.py:243`](mexa_bridge/records.py#L243)): standby, warm-up, an alarm, or NO/O2 outside its
 range. A run discarded part-way names the controller that moved and what it read.
+
+A controller may overshoot when B is commanded. The measured flow of a line that B changes may leave
+the A-to-B range for up to 30 s at a time without ending the test; the flows count as settled only
+after it is back at B. A setpoint outside the range, or a line that B leaves alone moving out of
+tolerance, still discards the run at once.
 
 While the test runs, the same line says what it is still waiting for and the figures it is judged
 on, for example a baseline drifting 6.2 ppm against a 4.0 ppm limit or a plateau that needs 80 s to
@@ -2669,13 +2677,13 @@ the line says NO is fluctuating too much for the step, choose A and B further ap
 
 | Setting | Default | Range | Effect |
 | --- | --- | --- | --- |
-| Allowed drift, % of the NO change | 5 % | 1 to 20 % | Trend allowed across the averaged plateau. A drift of 1.5 ppm is always allowed. Too large a value ends the test before NO has settled and makes the delay too short. |
+| Allowed drift | 5 % of the NO change | 1 to 20 %, or 0.5 to 50 ppm | Trend allowed across the averaged plateau. Choose the unit beside the value. As a percentage, a drift of 1.5 ppm is always allowed; in ppm, the limit is exactly the value set. Too large a value ends the test before NO has settled and makes the delay too short. |
 | Longest averaging time | 300 s | 20 to 600 s | Raise it when NO fluctuates strongly and A and B cannot be further apart. |
 | Time it must stay settled | 10 s | 5 to 60 s | Extra time the plateau must keep passing before the test ends. |
 
 The fluctuation itself is measured by the test, so there is nothing to set for it. **Reset to defaults**
 restores all three. The limits are kept between sessions, cannot change while a test runs, apply from
-the next test and are saved with each run (ranges [`analyser_response.py:80`](flow_controller/domain/analyser_response.py#L80), change [`analyser_response_controller.py:99`](flow_controller/core/analyser_response_controller.py#L99)).
+the next test and are saved with each run (ranges [`analyser_response.py:89`](flow_controller/domain/analyser_response.py#L89), change [`analyser_response_controller.py:102`](flow_controller/core/analyser_response_controller.py#L102)).
 
 A successful run is selected automatically for later live windows. Cancelling never sends a
 return-to-A command or zeroes the rig—the operator remains responsible for the burner.
@@ -2683,7 +2691,7 @@ return-to-A command or zeroes the rig—the operator remains responsible for the
 <details>
 <summary>Details: Response-test interlocks, acceptance rules & storage</summary>
 
-B is commanded via [`analyser_response_controller.py:316`](flow_controller/core/analyser_response_controller.py#L316)
+B is commanded via [`analyser_response_controller.py:335`](flow_controller/core/analyser_response_controller.py#L335)
 and `FlowSession.set_role_setpoint`, so assignments, MAX FLOW ceilings, zero locks and ramps all
 apply (a ramped move is therefore not an instantaneous step). Results are saved in
 `analyser_response` ([`optimisation.py:437`](flow_controller/core/optimisation.py#L437); up to 20
@@ -2694,19 +2702,19 @@ samples stay in receiver logs and `raw.csv` (`response delay` phase) without ent
 
 | Rule | Value | Code |
 | --- | --- | --- |
-| NO range of an accepted sample | 0 to 5000 ppm | [`analyser_response.py:363`](flow_controller/domain/analyser_response.py#L363) |
-| Same source ID throughout | non-empty, unchanged | [`analyser_response.py:373`](flow_controller/domain/analyser_response.py#L373) |
-| Sequence numbers | advance by exactly 1 | [`analyser_response.py:375`](flow_controller/domain/analyser_response.py#L375) |
-| Largest gap between samples | 5 s | [`analyser_response.py:49`](flow_controller/domain/analyser_response.py#L49) |
-| Samples per run | 4000 | [`analyser_response.py:51`](flow_controller/domain/analyser_response.py#L51) |
-| Minimum stable baseline | 15 s | [`analyser_response.py:31`](flow_controller/domain/analyser_response.py#L31) |
-| Baseline search timeout | 120 s | [`analyser_response_controller.py:20`](flow_controller/core/analyser_response_controller.py#L20) |
+| NO range of an accepted sample | 0 to 5000 ppm | [`analyser_response.py:380`](flow_controller/domain/analyser_response.py#L380) |
+| Same source ID throughout | non-empty, unchanged | [`analyser_response.py:390`](flow_controller/domain/analyser_response.py#L390) |
+| Sequence numbers | advance by exactly 1 | [`analyser_response.py:392`](flow_controller/domain/analyser_response.py#L392) |
+| Largest gap between samples | 5 s | [`analyser_response.py:56`](flow_controller/domain/analyser_response.py#L56) |
+| Samples per run | 4000 | [`analyser_response.py:58`](flow_controller/domain/analyser_response.py#L58) |
+| Minimum stable baseline | 15 s | [`analyser_response.py:34`](flow_controller/domain/analyser_response.py#L34) |
+| Baseline search timeout | 120 s | [`analyser_response_controller.py:22`](flow_controller/core/analyser_response_controller.py#L22) |
 | B flows held in tolerance before plateau | 3 s | [`analyser_response_controller.py:19`](flow_controller/core/analyser_response_controller.py#L19) |
-| Response timeout after B is commanded | 900 s | [`analyser_response.py:50`](flow_controller/domain/analyser_response.py#L50) |
+| Response timeout after B is commanded | 900 s | [`analyser_response.py:57`](flow_controller/domain/analyser_response.py#L57) |
 
 Every live sample must be valid, unsimulated, dry and uncorrected from the same receiver
 log; any telemetry loss, tracking failure or rig configuration change discards the run
-([`analyser_response_controller.py:509`](flow_controller/core/analyser_response_controller.py#L509)).
+([`analyser_response_controller.py:528`](flow_controller/core/analyser_response_controller.py#L528)).
 
 </details>
 
@@ -2775,7 +2783,7 @@ You can warm-start a new campaign with completed tests from earlier runs—eithe
 <details>
 <summary>Details: Import rules, recomputed fields & skip conditions</summary>
 
-**Import earlier tests…** ([`qt_optimiser.py:2855`](flow_controller/ui/qt_optimiser.py#L2855)) calls
+**Import earlier tests…** ([`qt_optimiser.py:2877`](flow_controller/ui/qt_optimiser.py#L2877)) calls
 [`optimiser_controller.py:507`](flow_controller/core/optimiser_controller.py#L507) and
 [`optimisation.py:715`](flow_controller/core/optimisation.py#L715). **Import initial tests**
 ([`optimiser_controller.py:524`](flow_controller/core/optimiser_controller.py#L524)) scans

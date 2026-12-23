@@ -2579,14 +2579,17 @@ class OptimiserPane(QWidget):
         grid.setVerticalSpacing(6)
         # Criterion name -> its box and how many of the box's units make one of its own.
         self.response_setting_boxes = {}
-        for row, (name, title, suffix, scale, step) in enumerate((
-                ("stable_drift_rel_amplitude", "Allowed drift, % of the NO change", " %", 100, .5),
-                ("stable_window_max_s", "Longest averaging time", " s", 1, 30),
-                ("stable_confirm_s", "Time it must stay settled", " s", 1, 5))):
-            grid.addWidget(_plain_note(title), row, 0)
+        # The two drift boxes share a cell; only the one in the chosen unit is shown.
+        for row, name, title, suffix, scale, decimals, step in (
+                (0, "stable_drift_rel_amplitude", "Allowed drift", " %", 100, 1, .5),
+                (0, "stable_drift_ppm", "Allowed drift", " ppm", 1, 1, .5),
+                (1, "stable_window_max_s", "Longest averaging time", " s", 1, 0, 30),
+                (2, "stable_confirm_s", "Time it must stay settled", " s", 1, 0, 5)):
+            if name != "stable_drift_ppm":
+                grid.addWidget(_plain_note(title), row, 0)
             low, high = RESPONSE_SETTING_RANGES[name]
             box = QDoubleSpinBox()
-            box.setDecimals(1 if scale == 100 else 0)
+            box.setDecimals(decimals)
             box.setSingleStep(step)
             box.setRange(low * scale, high * scale)
             box.setSuffix(suffix)
@@ -2596,7 +2599,13 @@ class OptimiserPane(QWidget):
                 lambda _value, setting=name: self._response_setting_edited(setting))
             grid.addWidget(box, row, 1)
             self.response_setting_boxes[name] = (box, scale)
-        grid.setColumnStretch(2, 1)
+        self.response_drift_unit = QComboBox()
+        self.response_drift_unit.addItem("% of the NO change", "percent")
+        self.response_drift_unit.addItem("ppm", "ppm")
+        self.response_drift_unit.setAccessibleName("Response test: unit of the allowed drift")
+        self.response_drift_unit.currentIndexChanged.connect(self._response_drift_unit_edited)
+        grid.addWidget(self.response_drift_unit, 0, 2)
+        grid.setColumnStretch(3, 1)
         layout.addLayout(grid)
         line = QHBoxLayout()
         self.response_settings_reset_button = QPushButton("Reset to defaults")
@@ -2610,7 +2619,8 @@ class OptimiserPane(QWidget):
             "The size of the normal NO fluctuation is measured by the test, so it is not set "
             "here. If the test says NO fluctuates too much, first choose A and B further apart, "
             "then allow a longer averaging time. A larger allowed drift can end the test before "
-            "NO has settled and make the delay too short. A drift of 1.5 ppm is always allowed. "
+            "NO has settled and make the delay too short. As a percentage, a drift of 1.5 ppm is "
+            "always allowed; in ppm, the limit is exactly the value set. "
             "The limits are kept between sessions, cannot change while a test runs, and are saved "
             "with each test."))
         self._refresh_response_settings(self.controller, self.controller.response.active)
@@ -2619,6 +2629,11 @@ class OptimiserPane(QWidget):
         box, scale = self.response_setting_boxes[name]
         self._run_response("The limit was not changed", lambda: self.controller.response.set_setting(
             name, box.value() / scale))
+        self._refresh_response_settings(self.controller, self.controller.response.active)
+
+    def _response_drift_unit_edited(self, _index):
+        self._run_response("The limit was not changed", lambda: self.controller.response.set_setting(
+            "stable_drift_unit", self.response_drift_unit.currentData()))
         self._refresh_response_settings(self.controller, self.controller.response.active)
 
     def _refresh_response_settings(self, c, running):
@@ -2630,6 +2645,13 @@ class OptimiserPane(QWidget):
                 box.setValue(value)
                 box.blockSignals(False)
             box.setEnabled(not running)
+        unit = c.response.criteria.stable_drift_unit
+        self.response_drift_unit.blockSignals(True)
+        self.response_drift_unit.setCurrentIndex(self.response_drift_unit.findData(unit))
+        self.response_drift_unit.blockSignals(False)
+        self.response_drift_unit.setEnabled(not running)
+        self.response_setting_boxes["stable_drift_rel_amplitude"][0].setVisible(unit == "percent")
+        self.response_setting_boxes["stable_drift_ppm"][0].setVisible(unit == "ppm")
         self.response_settings_reset_button.setEnabled(not running)
 
     def _build_tolerances(self):

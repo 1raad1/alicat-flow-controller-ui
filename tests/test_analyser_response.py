@@ -336,6 +336,24 @@ class AnalyserResponseTests(unittest.TestCase):
         self.assertEqual(enriched.flow_to_stable_s, 0.0)
         self.assertEqual(enriched.recommended_delay_s, 5.0)
 
+    def test_the_drift_limit_is_a_share_of_the_step_or_a_fixed_ppm(self):
+        def run(**limits):
+            detector, sequence = ready_detector(criteria=ResponseCriteria(**limits))
+            for elapsed in range(1, 60):  # a 50 ppm step still rising 0.15 ppm/s, 3 ppm in 20 s
+                sequence += 1
+                if detector.add_sample(16 + elapsed, 100 + .15 * elapsed, "mexa-no",
+                                       sequence - 1, allow_stable=True):
+                    break
+            return detector
+
+        self.assertEqual(run(stable_drift_rel_amplitude=.2).state, "completed")
+        self.assertEqual(run(stable_drift_unit="ppm", stable_drift_ppm=6.0).state, "completed")
+        strict = run(stable_drift_rel_amplitude=.2, stable_drift_unit="ppm", stable_drift_ppm=1.0)
+        self.assertEqual(strict.state, "response")
+        self.assertIn("(limit 1.0 ppm", strict.waiting_for)
+        with self.assertRaises(ValueError):
+            ResponseCriteria(stable_drift_unit="SLPM")
+
     def test_baseline_requires_span_and_low_drift(self):
         detector = AnalyserResponseDetector()
         for sequence, timestamp in enumerate(range(0, 16, 3)):

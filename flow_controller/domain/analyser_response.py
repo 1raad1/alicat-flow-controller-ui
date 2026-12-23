@@ -19,12 +19,15 @@ import math
 import statistics
 
 
+RESPONSE_DRIFT_UNITS = ("percent", "ppm")
+
+
 @dataclass(frozen=True)
 class ResponseCriteria:
     """Auditable acceptance criteria, expressed in seconds and ppm.
 
-    The operator may change those in ``RESPONSE_SETTING_RANGES``; the rest are
-    fixed. A completed test is saved with the criteria it used.
+    The operator may change ``stable_drift_unit`` and those in
+    ``RESPONSE_SETTING_RANGES``; the rest are fixed. A completed test is saved with the criteria it used.
     """
 
     baseline_min_samples: int = 6
@@ -41,6 +44,10 @@ class ResponseCriteria:
     stable_window_s: float = 20.0
     stable_drift_abs_ppm: float = 1.5
     stable_drift_rel_amplitude: float = 0.05
+    # "percent" allows the larger of the two limits above; "ppm" allows
+    # exactly ``stable_drift_ppm``, whatever the size of the NO change.
+    stable_drift_unit: str = "percent"
+    stable_drift_ppm: float = 1.5
     stable_window_max_s: float = 300.0
     stable_mean_error_abs_ppm: float = 0.5
     stable_mean_error_rel_amplitude: float = 0.025
@@ -58,7 +65,7 @@ class ResponseCriteria:
         numeric = {
             name: value for name, value in vars(self).items()
             if name not in {"baseline_min_samples", "departure_samples",
-                            "stable_min_samples", "max_samples"}
+                            "stable_min_samples", "max_samples", "stable_drift_unit"}
         }
         if any(not math.isfinite(value) or value <= 0 for value in numeric.values()):
             raise ValueError("All response criteria must be finite and positive.")
@@ -67,6 +74,8 @@ class ResponseCriteria:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
                 raise ValueError(f"{name} must be a positive integer.")
+        if self.stable_drift_unit not in RESPONSE_DRIFT_UNITS:
+            raise ValueError("The allowed drift must be in percent or ppm.")
         if self.baseline_window_s < self.baseline_min_span_s:
             raise ValueError("The baseline window cannot be shorter than its minimum span.")
         if self.stable_window_max_s < self.stable_window_s:
@@ -79,13 +88,21 @@ class ResponseCriteria:
 # The longest averaging and hold together stay inside ``timeout_s``.
 RESPONSE_SETTING_RANGES = {
     "stable_drift_rel_amplitude": (0.01, 0.20),
+    "stable_drift_ppm": (0.5, 50.0),
     "stable_window_max_s": (20.0, 600.0),
     "stable_confirm_s": (5.0, 60.0),
 }
 
 
-def checked_response_setting(name: str, value: float) -> float:
-    """Return one operator-set criterion as a float, or raise with its range."""
+RESPONSE_SETTINGS = (*RESPONSE_SETTING_RANGES, "stable_drift_unit")
+
+
+def checked_response_setting(name: str, value: float | str) -> float | str:
+    """Return one operator-set criterion, or raise with what it may be."""
+    if name == "stable_drift_unit":
+        if value not in RESPONSE_DRIFT_UNITS:
+            raise ValueError("The allowed drift must be in percent or ppm.")
+        return value
     if name not in RESPONSE_SETTING_RANGES:
         raise ValueError("Unknown response-test setting.")
     low, high = RESPONSE_SETTING_RANGES[name]
@@ -462,6 +479,8 @@ class AnalyserResponseDetector:
                    c.fluctuation_correlation_s * (final.fluctuation_ppm / allowed) ** 2)
 
     def _drift_limit_ppm(self, amplitude: float) -> float:
+        if self.criteria.stable_drift_unit == "ppm":
+            return self.criteria.stable_drift_ppm
         return max(self.criteria.stable_drift_abs_ppm,
                    self.criteria.stable_drift_rel_amplitude * abs(amplitude))
 
