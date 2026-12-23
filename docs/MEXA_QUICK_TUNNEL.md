@@ -47,8 +47,8 @@ that measurements are suitable for experimental use.
    the flow app. A registered tunnel alone does not prove that the analyser
    PC can reach it. Simulation cannot be used for live optimisation.
 7. Stop the bridge before switching from simulation to real acquisition.
-   Check sampling suitability and real readings before confirming hardware
-   validation. This network setup does not validate NH3/H2 exhaust measurements.
+   Check sampling suitability and real readings before using them in an
+   experiment. This network setup does not validate NH3/H2 exhaust measurements.
 
 The analyser PC and flow PC can save logs independently. Fresh out-of-range
 readings and all available channels still arrive, with invalid flags intact.

@@ -254,7 +254,7 @@ class QtAnalyserResponseTests(unittest.TestCase):
     def test_invalid_simulated_unlogged_and_gapped_mexa_are_rejected(self):
         variants = [
             ("simulated", {"simulated": True}, "Simulated"),
-            ("unvalidated", {"validated": False}, "Validate"),
+            ("unvalidated", {"validated": False}, "Restart the analyser reader"),
             ("invalid", {"valid": False, "alarms": ["filter"]}, "filter"),
         ]
         for name, changes, message in variants:

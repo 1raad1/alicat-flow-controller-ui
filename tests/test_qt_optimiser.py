@@ -340,7 +340,7 @@ class QtOptimiserTests(unittest.TestCase):
             ("stale", {"acquired_at": (self.clock - timedelta(seconds=6)).astimezone(
                 timezone.utc).isoformat()}, "Stale"),
             ("simulated", {"simulated": True}, "Simulated"),
-            ("unvalidated", {"validated": False}, "Validate the serial readings"),
+            ("unvalidated", {"validated": False}, "Restart the analyser reader"),
             ("wrong_basis", {"basis": "unknown"}, "Uncorrected dry"),
             ("unlogged", {}, "Save received MEXA logs"),
             ("invalid", {"valid": False, "alarms": ["filter"]}, "filter"),

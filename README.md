@@ -2614,8 +2614,8 @@ These are data-acceptance checks, not safety limits or proof of a stable flame:
 | Fixed thermal input further from its set value than the campaign's thermal input tolerance (3 % by default) | recorded and shown, not discarded | [`optimisation.py:1510`](flow_controller/core/optimisation.py#L1510) |
 
 Any disconnect, source restart, missing sequence number, invalid reading, simulated source, unknown
-basis or unvalidated serial reader discards a live capture ([MEXA setup](docs/MEXA_SETUP.md)). Each
-analyser record counts once regardless of flow polling rate; SDs are saved for provenance and not
+basis or analyser mode change in the reader run discards a live capture
+([MEXA setup](docs/MEXA_SETUP.md)). Each analyser record counts once regardless of flow polling rate; SDs are saved for provenance and not
 converted into SEMs because consecutive readings may be correlated.
 
 </details>
@@ -2688,7 +2688,7 @@ samples stay in receiver logs and `raw.csv` (`response delay` phase) without ent
 | B flows held in tolerance before plateau | 3 s | [`analyser_response_controller.py:19`](flow_controller/core/analyser_response_controller.py#L19) |
 | Response timeout after B is commanded | 900 s | [`analyser_response.py:50`](flow_controller/domain/analyser_response.py#L50) |
 
-Every live sample must be valid, unsimulated, validated, dry and uncorrected from the same receiver
+Every live sample must be valid, unsimulated, dry and uncorrected from the same receiver
 log; any telemetry loss, tracking failure or rig configuration change discards the run
 ([`analyser_response_controller.py:509`](flow_controller/core/analyser_response_controller.py#L509)).
 

@@ -246,7 +246,7 @@ class BridgeToFlowAppTests(unittest.TestCase):
         self.bridge_status = []
 
     def start(self, transport="relay", **bridge_options):
-        options = dict(token=self.shared_key, serial_port="COM7", save_logs=False, validated=True, dry=True,
+        options = dict(token=self.shared_key, serial_port="COM7", save_logs=False, dry=True,
                        on_status=self.bridge_status.append)
         options.update(bridge_options)
         if transport == "relay":

@@ -171,13 +171,11 @@ class BridgeWindow(QWidget):
 
         self.simulated = QCheckBox("Simulation only (no serial port opened; excluded from optimisation)")
         self.dry = QCheckBox("Sampling system verified: these are uncorrected dry NO/O₂ readings")
-        self.validated = QCheckBox("Serial values and alarm behaviour validated against this instrument")
-        for box in (self.simulated, self.dry, self.validated):
+        for box in (self.simulated, self.dry):
             layout.addWidget(box)
-        self.simulated.toggled.connect(self._simulation)
 
         warning = QLabel(
-            "First use: leave validation unchecked and compare this display with the instrument. "
+            "First use: compare this display with the instrument. "
             "One receiver at a time. Direct LAN is authenticated but unencrypted; never expose "
             "its TCP port to the internet. Wormhole connects outward to the flow app's relay; "
             "no inbound port is opened on this PC. Both PCs need the same analyser shared key."
@@ -251,7 +249,7 @@ class BridgeWindow(QWidget):
 
         self._config_widgets = [
             self.com, refresh, self.host, self.local_ip, self.copy_endpoint, self.port,
-            self.directory, browse, self.save_logs, self.simulated, self.dry, self.validated,
+            self.directory, browse, self.save_logs, self.simulated, self.dry,
             self.transport, self.relay_url, self.paste_pairing, self.relay_key,
         ]
         self.transport.currentIndexChanged.connect(self._tick)
@@ -379,11 +377,6 @@ class BridgeWindow(QWidget):
         if ok:
             self.host.setText(choices[selected])
 
-    def _simulation(self, checked):
-        if checked:
-            self.validated.setChecked(False)
-        self.validated.setEnabled(not checked)
-
     _STATUS_PALETTES = {
         ("idle", True): ("#23272e", "#3d4450", "#e6edf3", "#9da7b3"),
         ("idle", False): ("#f4f5f7", "#d0d5dd", "#1d2939", "#475467"),
@@ -445,8 +438,7 @@ class BridgeWindow(QWidget):
                 host=self.host.text().strip(), port=self.port.value(),
                 token=token, serial_port=serial_port,
                 directory=self.directory.text().strip(), save_logs=self.save_logs.isChecked(),
-                simulated=self.simulated.isChecked(),
-                validated=self.validated.isChecked(), dry=self.dry.isChecked(),
+                simulated=self.simulated.isChecked(), dry=self.dry.isChecked(),
                 on_sample=self.signals.sample.emit, on_status=self.signals.status.emit,
                 on_control=self.signals.control.emit,
                 transport=self.transport.currentData(), relay_url=relay_url,
@@ -477,7 +469,6 @@ class BridgeWindow(QWidget):
 
     def _control_status(self, text):
         self.control_label.setText(text)
-        self.validated.setChecked(False)
         self._tick()
 
     def _mode(self, mode):
@@ -494,7 +485,6 @@ class BridgeWindow(QWidget):
             return
         try:
             self.bridge.request_mode(mode)
-            self.validated.setChecked(False)
             self.control_label.setText(f"{mode.upper()} queued. Awaiting acknowledgement and reported state.")
         except ValueError as exc:
             self.control_label.setText(str(exc))
@@ -549,8 +539,6 @@ class BridgeWindow(QWidget):
             button.setEnabled(bool(
                 running and self.enable_controls.isChecked() and self.bridge.can_request_mode(mode)
             ))
-        if not running:
-            self.validated.setEnabled(not self.simulated.isChecked())
         sample = self.last_sample
         readings = reading_text(sample if running else None)
         if self.readings.text() != readings:
@@ -565,7 +553,7 @@ class BridgeWindow(QWidget):
         p = sample.packet
         quality_text = (
             f"Sample {p['seq']} · {p['acquired_at']}\n"
-            + (sample.problem(experimental=True) or "Validated dry readings; operator checks still required")
+            + (sample.problem(experimental=True) or "Dry readings; operator checks still required")
             + ("\n" + ", ".join(p["warnings"]) if p["warnings"] else "")
         )
         if self.quality.text() != quality_text:

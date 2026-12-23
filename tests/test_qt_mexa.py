@@ -105,7 +105,6 @@ class QtMexaTests(unittest.TestCase):
             self.addCleanup(tab.close)
             self.assertTrue(window.start_button.isEnabled())
             self.assertFalse(window.stop_button.isEnabled())
-            self.assertFalse(window.validated.isChecked())
             self.assertFalse(window.save_logs.isChecked())
             self.assertFalse(window.directory.isEnabled())
             self.assertTrue(tab.save_logs.isChecked())
@@ -417,11 +416,9 @@ class QtMexaTests(unittest.TestCase):
             with patch("mexa_bridge.app.QMessageBox.question", return_value=QMessageBox.StandardButton.No):
                 window._mode("meas")
             window.bridge.request_mode.assert_not_called()
-            window.validated.setChecked(True)
             with patch("mexa_bridge.app.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
                 window._mode("meas")
             window.bridge.request_mode.assert_called_once_with("meas")
-            self.assertFalse(window.validated.isChecked())
             window.bridge.can_request_mode.return_value = False
             window._tick()
             self.assertFalse(window.meas_button.isEnabled())

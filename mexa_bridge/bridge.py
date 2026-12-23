@@ -12,14 +12,15 @@ from .relay import RelayPublisher
 
 class Bridge:
     def __init__(self, *, host, port, token, serial_port, directory=None, save_logs=True, simulated=False,
-                 validated=False, dry=False, on_sample=lambda packet: None,
+                 dry=False, on_sample=lambda packet: None,
                  on_status=lambda text: None, on_control=lambda text: None,
                  transport="lan", relay_url="", relay_key=""):
         if transport not in ("lan", "relay"):
             raise ValueError("Choose Wormhole or Direct LAN")
         self.source_id = str(uuid.uuid4())
         self.serial_port, self.simulated = serial_port, simulated
-        self.validated, self.dry = validated, dry
+        # Real readings count as validated until a mode command in this run.
+        self.validated, self.dry = True, dry
         self.on_sample, self.on_status = on_sample, on_status
         self.on_control = on_control
         self.stop_event = threading.Event()
