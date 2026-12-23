@@ -397,6 +397,44 @@ class DccEngineTests(unittest.TestCase):
         self.assertEqual(self.manager.camera.released, [7, 7])
         self.assertFalse(self.manager.camera.IsBusy)
 
+    def test_photo_after_a_capture_reports_how_long_it_took_to_arrive(self) -> None:
+        self.engine.open()
+        self.engine.execute("capture", {})
+        self.manager.PhotoCaptured.fire(FakeCaptureEvent(self.manager.camera))
+
+        first = self.engine.poll_events()[0]
+        self.manager.PhotoCaptured.fire(FakeCaptureEvent(self.manager.camera))
+        unasked = self.engine.poll_events()[0]
+
+        self.assertGreaterEqual(first["announced_s"], 0.0)
+        self.assertGreaterEqual(first["transfer_s"], 0.0)
+        self.assertNotIn("announced_s", unasked)
+
+    def test_pump_asks_the_canon_sdk_for_its_events(self) -> None:
+        class FakeEdsdk:
+            _name = r"C:\runtime\canon\EDSDK.dll"
+            asked = 0
+
+            def EdsGetEvent(self):
+                self.asked += 1
+                return 0
+
+        class FakeEdsImage:
+            _name = r"C:\EDSDK\Dll\EdsImage.dll"
+
+        sdk = FakeEdsdk()
+        self.engine.open()
+        self.engine._native_libraries += [FakeEdsImage(), sdk]
+        self.engine._canon_sdk_ready = True
+
+        self.engine.pump()
+        self.assertEqual(sdk.asked, 0)  # No Canon camera is connected.
+
+        self.manager.camera.Manufacturer = "Canon Inc."
+        self.manager.camera.Camera = object()
+        self.engine.pump()
+        self.assertEqual(sdk.asked, 1)
+
     def test_transfer_error_still_releases_handle_and_clears_busy(self) -> None:
         self.engine.open()
 

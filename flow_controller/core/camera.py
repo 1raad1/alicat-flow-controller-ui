@@ -228,6 +228,10 @@ class DirectCamera(QObject):
 class _CameraWorker:
     """State machine owning the camera engine on its dedicated COM thread."""
 
+    #: How long after a shot completes to wait for the file a camera set to
+    #: save to this PC should send, in seconds.
+    FILE_WAIT_S = 20.0
+
     def __init__(self, control, factory):
         self.control = control
         self.factory = factory
@@ -236,6 +240,10 @@ class _CameraWorker:
         self.last_output = None
         self.workflow = None
         self.capture_waiting = False
+        # Whether the shot under way has sent a file to this PC, and when to
+        # stop waiting for one the camera said it would send.
+        self.capture_file_seen = False
+        self.file_deadline = None
         self.next_frame = 0.0
         self.last_good = 0.0
         self.last_error = 0.0
@@ -288,6 +296,9 @@ class _CameraWorker:
             self.live = False
             self.control.emit('preview', (self.control.generation, False))
         self.capture_waiting = True
+        # A photo still owed by the shot before stays owed: in a timelapse the
+        # next shot would otherwise forgive every file that never came.
+        self.capture_file_seen = False
         self.control.emit('status', 'Capturing photo…')
         try:
             return self.engine.execute(name, params)
@@ -316,6 +327,7 @@ class _CameraWorker:
                 self.engine.close()
                 self.engine = None
                 self.capture_waiting = False
+                self.file_deadline = None
                 result = self._snapshot()
                 c.emit('status', 'USB camera disconnected')
             elif self.engine is None:
@@ -360,16 +372,22 @@ class _CameraWorker:
     def _poll_events(self):
         c = self.control
         capture_changed = False
+        completed_without_file = False
         for event in self.engine.poll_events():
             etype = event['type']
             if etype == 'captured':
                 c.emit('captured', event['path'])
-                c.emit('status', f"Photo saved: {event['path']}")
+                c.emit('status', f"Photo saved: {event['path']}" + _late_note(event))
                 capture_changed = True
+                self.capture_file_seen = True
+                self.file_deadline = None
+                completed_without_file = False
                 if self.workflow and self.workflow.get('waiting'):
                     self.workflow['received'] = True
             elif etype == 'capture_completed':
                 capture_changed = True
+                completed_without_file = not self.capture_file_seen
+                self.capture_file_seen = False
                 if self.workflow and self.workflow.get('waiting'):
                     self.workflow['received'] = True
             elif etype == 'keepalive_error':
@@ -377,6 +395,11 @@ class _CameraWorker:
             elif etype == 'error':
                 c.emit('error', event['message'])
                 capture_changed = True
+                # The failure is reported, so this shot is accounted for: its
+                # completion must not be read as a file that never came.
+                self.capture_file_seen = True
+                self.file_deadline = None
+                completed_without_file = False
                 if self.capture_waiting:
                     self.capture_waiting = False
                     c.desired_preview = False
@@ -386,6 +409,7 @@ class _CameraWorker:
                 state = self._snapshot()
                 if not state.get('selected'):
                     self.capture_waiting = False
+                    self.file_deadline = None
                     c.desired_preview = False
                     c.generation += 1
                     self.live = False
@@ -399,6 +423,20 @@ class _CameraWorker:
                 if self.capture_waiting:
                     self.last_good = time.monotonic()
                 self.capture_waiting = False
+            if completed_without_file:
+                # The shot is done and no file came with it. A camera saving
+                # to its own card sends none, so say where the photo is
+                # instead of leaving the operator waiting for a transfer.
+                if state.get('capture_in_ram'):
+                    if self.file_deadline is None:
+                        self.file_deadline = time.monotonic() + self.FILE_WAIT_S
+                else:
+                    c.emit('status', 'Photo taken. No file was sent to this PC, '
+                                     'so it is on the camera card.')
+        if self.file_deadline is not None and time.monotonic() > self.file_deadline:
+            self.file_deadline = None
+            c.emit('error', 'The camera finished the shot but sent no photo to this PC. '
+                            'Check the camera, then capture again.')
 
     def _step_workflow(self, now):
         wf = self.workflow
@@ -531,6 +569,15 @@ class _CameraWorker:
             c.emit('state', empty_state())
             if initialised_com:
                 ctypes.windll.ole32.CoUninitialize()
+
+
+def _late_note(event):
+    """Where a photo that took over five seconds was held up, or ''."""
+    announced, transfer = event.get('announced_s'), event.get('transfer_s')
+    if announced is None or transfer is None or announced + transfer < 5:
+        return ''
+    return (f' (the camera offered it {announced:.0f} s after the shot; '
+            f'copying took {transfer:.0f} s)')
 
 
 def _camera_worker(control, factory):
