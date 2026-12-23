@@ -689,7 +689,7 @@ busy camera skips the photo, and a failed capture is reported while logging cont
 
 **Burner photo with each test.** With the same camera set up, tick **Burner photo** in the bar
 under the lane on the **Bayesian Optimiser** tab
-([`qt_optimiser.py:1759`](flow_controller/ui/qt_optimiser.py#L1759)). It is a separate option from
+([`qt_optimiser.py:1765`](flow_controller/ui/qt_optimiser.py#L1765)). It is a separate option from
 the photo with each log, off by default and remembered. One photo is then requested as each
 measurement window begins: when **Start window** starts averaging, which is after the response
 delay where one applies, or when the LabVIEW `log` command arrives
@@ -1962,7 +1962,7 @@ Validated by [`optimisation.py:121`](flow_controller/core/optimisation.py#L121):
 
 | Key | Symbol | Default | Allowed |
 | --- | --- | --- | --- |
-| `planned_tests` | $N$ | $10d$ in dialog ([`qt_optimiser.py:613`](flow_controller/ui/qt_optimiser.py#L613)); null in `default_plan` | null, or $n_{init}$ to 500 and $\ge n_{min}$ |
+| `planned_tests` | $N$ | $10d$ in dialog ([`qt_optimiser.py:614`](flow_controller/ui/qt_optimiser.py#L614)); null in `default_plan` | null, or $n_{init}$ to 500 and $\ge n_{min}$ |
 | `min_tests` | $n_{min}$ | $\max(5d,n_{init})$ ([`convergence.py:42`](flow_controller/domain/convergence.py#L42)) | $n_{init}$ to 500 |
 | `min_improvement_ppm` | $\Delta_{min}$ | 1 ppm | above 0, at most 5000 ppm |
 | `consecutive` | $m$ | 3 ([`convergence.py:28`](flow_controller/domain/convergence.py#L28)) | 1 to 20 |
@@ -2412,7 +2412,7 @@ LabVIEW/MEXA wiring live in `flow_controller/core/optimiser_controller.py`; the 
 | Campaign file | `core/optimisation.py` | [`optimisation.py:180`](flow_controller/core/optimisation.py#L180) | [5.2](#52-campaign-set-up-and-the-campaign-file) |
 | Campaign folder and test folders | `core/campaign_export.py` | [`campaign_export.py:337`](flow_controller/core/campaign_export.py#L337) | [5.8](#58-records-and-csv-export) |
 | Controller | `core/optimiser_controller.py` | [`optimiser_controller.py:178`](flow_controller/core/optimiser_controller.py#L178) | [5.4](#54-one-test-step-by-step) |
-| Window (UI) | `ui/qt_optimiser.py` | [`qt_optimiser.py:1299`](flow_controller/ui/qt_optimiser.py#L1299) | [5.4](#54-one-test-step-by-step) |
+| Window (UI) | `ui/qt_optimiser.py` | [`qt_optimiser.py:1300`](flow_controller/ui/qt_optimiser.py#L1300) | [5.4](#54-one-test-step-by-step) |
 
 </details>
 
@@ -2423,7 +2423,7 @@ LabVIEW/MEXA wiring live in `flow_controller/core/optimiser_controller.py`; the 
 unassigned; every other assigned gas line must read zero during a measurement
 ([`optimiser_controller.py:635`](flow_controller/core/optimiser_controller.py#L635)).
 
-Click **New experiment** ([`qt_optimiser.py:584`](flow_controller/ui/qt_optimiser.py#L584)). The
+Click **New experiment** ([`qt_optimiser.py:585`](flow_controller/ui/qt_optimiser.py#L585)). The
 left column holds what is searched; the right column holds what stays fixed:
 
 1. **Base bounds:** Lower and upper limits for H2 fraction, Stage-1 $\phi$ ($\ge 1$) and overall
@@ -2435,7 +2435,7 @@ left column holds what is searched; the right column holds what stays fixed:
 3. **Design & pool size:** Initial space-filling count and Sobol pool size
    ([Section 4.6](#46-initial-space-filling-design)).
 4. **O2 reference & window:** Reference O2 (default 15 %; **Use current O₂**
-   [`qt_optimiser.py:883`](flow_controller/ui/qt_optimiser.py#L883) copies one fresh live MEXA
+   [`qt_optimiser.py:884`](flow_controller/ui/qt_optimiser.py#L884) copies one fresh live MEXA
    reading) and minimum averaging duration $W$ (default 30 s, 5–3600 s).
 5. **Plan & convergence:** Planned new tests (extendable later with **Extend plan**) and
    convergence criteria ([Section 4.9](#49-convergence-checks-and-campaign-plan)).
@@ -2450,7 +2450,7 @@ uses scikit-learn and SciPy (run `install.bat` after upgrading).
 
 [`optimisation.py:191`](flow_controller/core/optimisation.py#L191) validates the plan, refuses an
 existing file name and writes `<name>.fcbo.json` inside a dedicated campaign folder
-([`qt_optimiser.py:2834`](flow_controller/ui/qt_optimiser.py#L2834); [Section 5.8](#58-records-and-csv-export)).
+([`qt_optimiser.py:2840`](flow_controller/ui/qt_optimiser.py#L2840); [Section 5.8](#58-records-and-csv-export)).
 Initial design defaults are set by [`bayesian.py:118`](flow_controller/domain/bayesian.py#L118) and
 [`bayesian.py:129`](flow_controller/domain/bayesian.py#L129). For a searched variable, the file
 stores the midpoint of its bounds as a nominal placeholder that nothing reads.
@@ -2549,7 +2549,7 @@ scale/offset and calibration ID.
 
 #### Page layout and live Model tab
 
-The **Bayesian Optimiser** tab ([`qt_optimiser.py:1299`](flow_controller/ui/qt_optimiser.py#L1299))
+The **Bayesian Optimiser** tab ([`qt_optimiser.py:1300`](flow_controller/ui/qt_optimiser.py#L1300))
 pairs a scrolling campaign **lane** on the left (oldest test at top, pending test in hand at bottom,
 action bar underneath) with four live views on the right: **Model**, **History**, **Maps** and
 **Response time**.
@@ -2566,12 +2566,12 @@ expected to land. Below it, **Lowest NO against tests** tracks progress over the
 | Part | Contents | Code |
 | --- | --- | --- |
 | Top row | campaign file and fixed settings, **New experiment**, **Open…**, **Import earlier tests…**, **Import initial tests**, **Open folder** | |
-| Lane | objective, plan & convergence line, then one entry per test (tick = completed, filled tick = lowest NO, dash = invalid); entries redraw only when changed | [`qt_optimiser.py:1801`](flow_controller/ui/qt_optimiser.py#L1801), [`qt_optimiser.py:1895`](flow_controller/ui/qt_optimiser.py#L1895) |
-| Test in hand | measurement window, pressure record and result fields of the pending test | [`qt_optimiser.py:1626`](flow_controller/ui/qt_optimiser.py#L1626) |
-| Bar under the lane | pending test controls, ticks, **Extend plan**, **Load target fields**, **Arm LabVIEW** / **Start window**, **Suggest next test** (next action highlighted in accent) | [`qt_optimiser.py:1729`](flow_controller/ui/qt_optimiser.py#L1729) |
-| Beside the lane | **Model**, **History**, **Maps**, **Response time**, **Tolerances** ([`qt_optimiser.py:2629`](flow_controller/ui/qt_optimiser.py#L2629)) | [`qt_optimiser.py:1975`](flow_controller/ui/qt_optimiser.py#L1975) |
+| Lane | objective, plan & convergence line, then one entry per test (tick = completed, filled tick = lowest NO, dash = invalid); entries redraw only when changed | [`qt_optimiser.py:1807`](flow_controller/ui/qt_optimiser.py#L1807), [`qt_optimiser.py:1901`](flow_controller/ui/qt_optimiser.py#L1901) |
+| Test in hand | measurement window, pressure record and result fields of the pending test | [`qt_optimiser.py:1632`](flow_controller/ui/qt_optimiser.py#L1632) |
+| Bar under the lane | pending test controls, ticks, **Extend plan**, **Load target fields**, **Arm LabVIEW** / **Start window**, **Suggest next test** (next action highlighted in accent) | [`qt_optimiser.py:1735`](flow_controller/ui/qt_optimiser.py#L1735) |
+| Beside the lane | while the analyser link gives readings, the live view: NO corrected to the campaign's reference O2 (15 % with no campaign open) as the headline and 5-minute trace, with raw dry NO and O2 beside it; below it, **Model**, **History**, **Maps**, **Response time**, **Tolerances** ([`qt_optimiser.py:2635`](flow_controller/ui/qt_optimiser.py#L2635)) | [`qt_optimiser.py:1981`](flow_controller/ui/qt_optimiser.py#L1981) |
 
-Model slice fit (runs in background only while the tab is visible, [`qt_optimiser.py:2090`](flow_controller/ui/qt_optimiser.py#L2090), [`qt_optimiser.py:2121`](flow_controller/ui/qt_optimiser.py#L2121), [`response_maps.py:148`](flow_controller/domain/response_maps.py#L148); before `initial_points` completes, the search itself is still space-filling and does not use this fit):
+Model slice fit (runs in background only while the tab is visible, [`qt_optimiser.py:2096`](flow_controller/ui/qt_optimiser.py#L2096), [`qt_optimiser.py:2127`](flow_controller/ui/qt_optimiser.py#L2127), [`response_maps.py:148`](flow_controller/domain/response_maps.py#L148); before `initial_points` completes, the search itself is still space-filling and does not use this fit):
 
 ```math
 \begin{aligned}
@@ -2581,9 +2581,9 @@ m(x) &= \bar y+s_y\mu(u)
 \end{aligned}
 ```
 
-Code: bands [`qt_optimiser.py:2159`](flow_controller/ui/qt_optimiser.py#L2159), fitted noise [`response_maps.py:184`](flow_controller/domain/response_maps.py#L184), progress plot [`qt_optimiser.py:3249`](flow_controller/ui/qt_optimiser.py#L3249).
+Code: bands [`qt_optimiser.py:2165`](flow_controller/ui/qt_optimiser.py#L2165), fitted noise [`response_maps.py:184`](flow_controller/domain/response_maps.py#L184), progress plot [`qt_optimiser.py:3255`](flow_controller/ui/qt_optimiser.py#L3255).
 
-<!-- code: flow_controller/ui/qt_optimiser.py:2159-2163 -->
+<!-- code: flow_controller/ui/qt_optimiser.py:2165-2169 -->
 ```python
 self._band_low.setData(x, mean - BAND_SIGMAS * sd)
 self._band_high.setData(x, mean + BAND_SIGMAS * sd)
@@ -2601,7 +2601,7 @@ self._wide_high.setData(x, mean + spread)
 2. **Save pending test:** Ceilings are rechecked; [`optimisation.py:505`](flow_controller/core/optimisation.py#L505) saves status `pending`, a new `capture_id` and an empty window. Only one test can be pending.
 3. **Load targets:** [`optimiser_controller.py:638`](flow_controller/core/optimiser_controller.py#L638) checks staged mode, idle sequence, unique role assignments ([`optimiser_controller.py:635`](flow_controller/core/optimiser_controller.py#L635)) and MAX FLOW ceilings ([`optimiser_controller.py:625`](flow_controller/core/optimiser_controller.py#L625)), then fills target fields without sending commands.
 4. **Prepare measurement:** Switch pilot off, tick **Flows settled**, optionally enable **Live MEXA capture** (with receiver logging on) and **Burner photo** ([Section 2.5](#25-logging-and-graphs)).
-5. **Start window:** With **LabVIEW trigger** ticked (default, [`qt_optimiser.py:2866`](flow_controller/ui/qt_optimiser.py#L2866)), **Arm LabVIEW** snapshots the TDMS folder and waits for `log` ([`optimiser_controller.py:812`](flow_controller/core/optimiser_controller.py#L812)). Unticking switches to **Start window** ([`optimiser_controller.py:1192`](flow_controller/core/optimiser_controller.py#L1192)). Both call [`optimiser_controller.py:654`](flow_controller/core/optimiser_controller.py#L654) to verify fresh telemetry ([`optimiser_controller.py:661`](flow_controller/core/optimiser_controller.py#L661)), and zero on all unused/pilot lines; a flow of the test that is outside its tolerance is named in the status line and recorded, not refused.
+5. **Start window:** With **LabVIEW trigger** ticked (default, [`qt_optimiser.py:2872`](flow_controller/ui/qt_optimiser.py#L2872)), **Arm LabVIEW** snapshots the TDMS folder and waits for `log` ([`optimiser_controller.py:812`](flow_controller/core/optimiser_controller.py#L812)). Unticking switches to **Start window** ([`optimiser_controller.py:1192`](flow_controller/core/optimiser_controller.py#L1192)). Both call [`optimiser_controller.py:654`](flow_controller/core/optimiser_controller.py#L654) to verify fresh telemetry ([`optimiser_controller.py:661`](flow_controller/core/optimiser_controller.py#L661)), and zero on all unused/pilot lines; a flow of the test that is outside its tolerance is named in the status line and recorded, not refused.
 6. **Check each sample:** [`optimisation.py:1737`](flow_controller/core/optimisation.py#L1737) compares each flow and setpoint with the tracking tolerance of [Section 4.4](#44-measured-operating-point) (and `1e-6` setpoint tolerance for zero targets) and records a reading outside it with the window instead of discarding the window. A pass with a missing reading is skipped ([`optimiser_controller.py:1259`](flow_controller/core/optimiser_controller.py#L1259)). A telemetry gap, duration over 1 hour ([`optimiser_controller.py:1270`](flow_controller/core/optimiser_controller.py#L1270)) or rig config/state change ([`optimiser_controller.py:1418`](flow_controller/core/optimiser_controller.py#L1418)) discards the window.
 7. **Finish window:** [`optimiser_controller.py:1287`](flow_controller/core/optimiser_controller.py#L1287) computes flow statistics, reconstructs the measured point and calls [`optimisation.py:1523`](flow_controller/core/optimisation.py#L1523). LabVIEW windows auto-finish once [`optimiser_controller.py:858`](flow_controller/core/optimiser_controller.py#L858) confirms `stop`, the NO tail deadline ([`optimiser_controller.py:847`](flow_controller/core/optimiser_controller.py#L847)) and full fresh flow/MEXA coverage.
 8. **Check TDMS file:** [`optimiser_controller.py:1031`](flow_controller/core/optimiser_controller.py#L1031) launches [`tdms_capture.py:422`](flow_controller/domain/tdms_capture.py#L422), waiting for a new/changed file to stay quiet for 2 s (60 s timeout), rejecting incomplete segments ([`tdms_capture.py:186`](flow_controller/domain/tdms_capture.py#L186)) and checking metadata only ([`tdms_capture.py:490`](flow_controller/domain/tdms_capture.py#L490); clipping/NaN checks happen when read in [Section 5.6](#56-maps-tab)). Ambiguous/missing matches never guess the newest file; **Choose TDMS file…** lets you pick manually. Path is saved by [`optimisation.py:605`](flow_controller/core/optimisation.py#L605).
@@ -2638,7 +2638,7 @@ converted into SEMs because consecutive readings may be correlated.
 
 ### 5.5 NO response-time test
 
-Use the **Response time** tab ([`qt_optimiser.py:2540`](flow_controller/ui/qt_optimiser.py#L2540))
+Use the **Response time** tab ([`qt_optimiser.py:2546`](flow_controller/ui/qt_optimiser.py#L2546))
 before running live MEXA measurements to measure the transport + settling delay $d$
 ([Section 4.10](#410-no-response-time-and-window-timing)):
 
@@ -2731,9 +2731,9 @@ end of a campaign—to process waiting TDMS files in the background without movi
 <details>
 <summary>Details: Map worker & deferred TDMS reading pipeline</summary>
 
-- **Refresh maps** enable check: [`qt_optimiser.py:2490`](flow_controller/ui/qt_optimiser.py#L2490);
-  background `MappingWorker`: [`qt_optimiser.py:2329`](flow_controller/ui/qt_optimiser.py#L2329),
-  [`qt_optimiser.py:479`](flow_controller/ui/qt_optimiser.py#L479) calling `predict_maps`
+- **Refresh maps** enable check: [`qt_optimiser.py:2496`](flow_controller/ui/qt_optimiser.py#L2496);
+  background `MappingWorker`: [`qt_optimiser.py:2335`](flow_controller/ui/qt_optimiser.py#L2335),
+  [`qt_optimiser.py:480`](flow_controller/ui/qt_optimiser.py#L480) calling `predict_maps`
   ([Section 4.12](#412-response-maps)).
 - **Read pressure recordings** processes every own completed test with a LabVIEW interval, TDMS
   source and no pressure summary yet
@@ -2775,7 +2775,7 @@ You can warm-start a new campaign with completed tests from earlier runs—eithe
 <details>
 <summary>Details: Import rules, recomputed fields & skip conditions</summary>
 
-**Import earlier tests…** ([`qt_optimiser.py:2849`](flow_controller/ui/qt_optimiser.py#L2849)) calls
+**Import earlier tests…** ([`qt_optimiser.py:2855`](flow_controller/ui/qt_optimiser.py#L2855)) calls
 [`optimiser_controller.py:507`](flow_controller/core/optimiser_controller.py#L507) and
 [`optimisation.py:715`](flow_controller/core/optimisation.py#L715). **Import initial tests**
 ([`optimiser_controller.py:524`](flow_controller/core/optimiser_controller.py#L524)) scans

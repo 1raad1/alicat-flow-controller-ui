@@ -3,6 +3,7 @@
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -498,7 +499,7 @@ class QtOptimiserTests(unittest.TestCase):
         self.assertTrue(pane.live_box.isHidden())
         reference = self.controller.experiment.config.reference_o2
         with patch("mexa_bridge.records.time.time", side_effect=lambda: self.clock.timestamp()):
-            self.mexa(1, no_ppm=120.0, o2_percent=5.0)
+            self.mexa(1, no_ppm=120.0, o2_percent=8.0)
             sample = self.mexa(2, no_ppm=130.0, o2_percent=5.0)
             self.assertFalse(pane.live_box.isHidden())
             self.assertEqual(pane.live_values["no"].text(), "130 ppm")
@@ -506,17 +507,28 @@ class QtOptimiserTests(unittest.TestCase):
             self.assertEqual(pane.live_values["corrected"].text(),
                              f"{130 * (20.9 - reference) / (20.9 - 5):.4g} ppm")
             self.assertIn(f"{reference:g}", pane.live_captions["corrected"].text())
-            self.assertEqual(list(pane._live_curve.getData()[1]), [120.0, 130.0])
+            # The trace is the corrected NO, each reading by its own O2.
+            for drawn, (no, o2) in zip(pane._live_curve.getData()[1], ((120, 8), (130, 5)),
+                                       strict=True):
+                self.assertAlmostEqual(drawn, no * (20.9 - reference) / (20.9 - o2))
+            self.assertIn(f"NO at {reference:g} % O2", pane.live_plot.getAxis("left").labelText)
             self.assertEqual(pane.live_status.text(), "Usable for live capture.")
             # Folded, the heading keeps the NO and the rest is put away.
             self.addCleanup(setattr, OptimiserPane, "_live_folded", False)
             pane.live_toggle.click()
             self.assertTrue(pane.live_body.isHidden())
-            self.assertEqual(pane.live_brief.text(), "NO 130 ppm")
+            self.assertEqual(pane.live_brief.text(),
+                             f"NO at {reference:g} % O2  "
+                             f"{130 * (20.9 - reference) / (20.9 - 5):.4g} ppm")
             self.assertFalse(pane.live_box.isHidden())
             pane.live_toggle.click()
             self.assertFalse(pane.live_body.isHidden())
             self.assertTrue(pane.live_brief.isHidden())
+            # At the O2 of air there is nothing to correct: a break, not a spike.
+            self.mexa(3, no_ppm=1.0, o2_percent=20.9)
+            self.assertEqual(pane.live_values["corrected"].text(), "—")
+            self.assertEqual(pane.live_values["no"].text(), "1 ppm")
+            self.assertTrue(math.isnan(pane._live_curve.getData()[1][-1]))
             # A reading nothing has followed is not shown as the current value.
             self.clock += timedelta(seconds=30)
             self.session.mexa.changed.emit()

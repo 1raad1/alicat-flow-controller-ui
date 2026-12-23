@@ -4,6 +4,7 @@ from collections import deque
 from pathlib import Path
 from copy import deepcopy
 from datetime import datetime
+import math
 import time
 
 import numpy as np
@@ -1326,7 +1327,7 @@ class OptimiserPane(QWidget):
         self._lane_state = None     # what the lane last scrolled to the end for
         self._shown_pending = None
         self.mexa = getattr(getattr(controller, "session", None), "mexa", None)
-        self._live_trace = deque()  # (monotonic arrival time, NO ppm or NaN)
+        self._live_trace = deque()  # (monotonic arrival time, raw NO ppm, O2 %)
         self.status = note(controller.last_message)
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.tabs = QTabWidget()
@@ -1418,12 +1419,12 @@ class OptimiserPane(QWidget):
 
     # -- the analyser's live reading, above the model's views ------------ #
     def _build_live(self):
-        """What the analyser reads now, and its NO over the last minutes.
+        """What the analyser reads now, and its corrected NO over the last minutes.
 
         It sits above the tabs, not on one, so the reading that says whether
         the flame has settled stays in view whichever model view is open. It is
         hidden while the analyser link gives no reading. Its heading folds it
-        down to one line that still gives the NO.
+        down to one line that still gives the corrected NO.
         """
         self.live_box = QWidget()
         outer = QVBoxLayout(self.live_box)
@@ -1454,8 +1455,8 @@ class OptimiserPane(QWidget):
         cells.setSpacing(theme.scale(20))
         self.live_values = {}
         self.live_captions = {}
-        for key, caption, size in (("no", "Raw dry NO", 20), ("o2", "Dry O2", 13),
-                                   ("corrected", "Corrected NO", 13)):
+        for key, caption, size in (("corrected", "Corrected NO", 20), ("no", "Raw dry NO", 13),
+                                   ("o2", "Dry O2", 13)):
             cell = QVBoxLayout()
             cell.setSpacing(1)
             self.live_captions[key] = label(caption, color=theme.TEXT_DIM, size=8)
@@ -1471,7 +1472,6 @@ class OptimiserPane(QWidget):
         self.live_status.setWordWrap(True)
         column.addWidget(self.live_status)
         self.live_plot = style_plot(pg.PlotWidget(), 130)
-        axis_label(self.live_plot, "left", "NO", "ppm")
         axis_label(self.live_plot, "bottom", "Seconds before the latest reading")
         self.live_plot.setXRange(-LIVE_TRACE_SECONDS, 0, padding=0)
         self._live_curve = pg.PlotDataItem(pen=pg.mkPen(QColor(theme.ACCENT_LINE), width=2),
@@ -1499,12 +1499,20 @@ class OptimiserPane(QWidget):
         """Keep one arriving reading for the trace."""
         trace = self._live_trace
         if trace and sample.received_mono - trace[-1][0] > LIVE_TRACE_GAP_SECONDS:
-            trace.append((trace[-1][0], float("nan")))
-        value = sample.packet.get("no_ppm")
-        trace.append((sample.received_mono, float("nan") if value is None else float(value)))
+            trace.append((trace[-1][0], None, None))
+        trace.append((sample.received_mono, sample.packet.get("no_ppm"),
+                      sample.packet.get("o2_percent")))
         while trace and sample.received_mono - trace[0][0] > LIVE_TRACE_SECONDS:
             trace.popleft()
         self._refresh_live()
+
+    @staticmethod
+    def _live_corrected(no, o2, reference):
+        """Corrected NO of one reading, or NaN where it cannot be corrected."""
+        try:
+            return corrected_no(no, o2, reference)[0]
+        except (TypeError, ValueError):
+            return float("nan")
 
     def _refresh_live(self):
         """Show the analyser's latest reading, or hide the view without one."""
@@ -1518,22 +1526,18 @@ class OptimiserPane(QWidget):
         no = None if freshness else p["no_ppm"]
         o2 = None if freshness else p["o2_percent"]
         experiment = self.controller.experiment
-        reference = experiment.config.reference_o2 if experiment else None
-        corrected = None
-        if reference is not None and no is not None and o2 is not None:
-            try:
-                corrected = corrected_no(no, o2, reference)[0]
-            except ValueError:
-                pass
-        self.live_captions["corrected"].setText(
-            "Corrected NO" if reference is None else f"NO at {reference:g} % O2")
+        # With no campaign open, the reference a new one starts from.
+        reference = (experiment.config if experiment else SearchConfig).reference_o2
+        corrected = self._live_corrected(no, o2, reference)
+        corrected_text = "—" if math.isnan(corrected) else f"{corrected:.4g} ppm"
+        self.live_captions["corrected"].setText(f"NO at {reference:g} % O2")
         color = theme.WARN if problem else theme.SKY if p["simulated"] else theme.OK
         for key, text in (("no", "—" if no is None else f"{no:.4g} ppm"),
                           ("o2", "—" if o2 is None else f"{o2:.2f} %"),
-                          ("corrected", "—" if corrected is None else f"{corrected:.4g} ppm")):
+                          ("corrected", corrected_text)):
             self.live_values[key].setText(text)
             set_text_color(self.live_values[key], color)
-        self.live_brief.setText("NO —" if no is None else f"NO {no:.4g} ppm")
+        self.live_brief.setText(f"NO at {reference:g} % O2  {corrected_text}")
         set_text_color(self.live_brief, color)
         if self.live_toggle.isChecked():
             return  # folded: the readings and the trace are not on show
@@ -1543,8 +1547,10 @@ class OptimiserPane(QWidget):
             unusable or ("Usable for live capture." if sample.log_path else
                          "Receiver logging is off, so live capture cannot use this reading."))
         latest = self._live_trace[-1][0] if self._live_trace else 0
-        self._live_curve.setData([stamp - latest for stamp, _value in self._live_trace],
-                                 [value for _stamp, value in self._live_trace])
+        axis_label(self.live_plot, "left", f"NO at {reference:g} % O2", "ppm")
+        self._live_curve.setData([stamp - latest for stamp, _no, _o2 in self._live_trace],
+                                 [self._live_corrected(no, o2, reference)
+                                  for _stamp, no, o2 in self._live_trace])
 
     # -- the campaign, above the lane ----------------------------------- #
     def _build_header(self):
