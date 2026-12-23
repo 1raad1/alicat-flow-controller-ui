@@ -10,13 +10,15 @@ import time
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from ..domain.analyser_response import (
-    AnalyserResponseDetector, RESPONSE_SETTING_RANGES, ResponseCriteria, checked_response_setting)
+    AnalyserResponseDetector, RESPONSE_SETTINGS, ResponseCriteria, checked_response_setting)
 from ..domain.bayesian import finite
 from ..domain.roles import RAMP_KEYS, ROLE_LABELS
 from mexa_bridge.records import epoch
 
 
 FLOW_STABLE_HOLD_S = 3.0
+# How long a commanded line's measured flow may stay outside A to B at a time.
+FLOW_OVERSHOOT_S = 30.0
 BASELINE_TIMEOUT_S = 120.0
 
 
@@ -45,6 +47,7 @@ class AnalyserResponseController(QObject):
         self.phase = "idle"
         self.flow_reached_at = None
         self._flow_hold_started = None
+        self._overshoot_started = {}  # role -> when its flow left the A-to-B range
         self._command_pc_at = None
         self._condition_a = None
         self._condition_b = None
@@ -84,7 +87,7 @@ class AnalyserResponseController(QObject):
         """The default criteria with the operator's own limits; a bad entry is dropped."""
         found = {}
         if self._preferences is not None:
-            for name in RESPONSE_SETTING_RANGES:
+            for name in RESPONSE_SETTINGS:
                 try:
                     found[name] = checked_response_setting(
                         name, self._preferences.value(f"response_test/{name}"))
@@ -272,8 +275,14 @@ class AnalyserResponseController(QObject):
             raise ValueError(f"The NO analyser reading cannot be used. {detail}.") from None
         return first, second, sample
 
-    def _outside_commanded_transition(self):
-        """The first controller outside the frozen A-to-B envelope, in words, or ''."""
+    def _outside_commanded_transition(self, timestamp):
+        """The first controller outside the frozen A-to-B envelope, in words, or ''.
+
+        A controller overshoots for a moment when its setpoint steps, so the
+        measured flow of a line that B changes may leave the envelope for up to
+        ``FLOW_OVERSHOOT_S`` at a time. Its setpoint, and both readings of a
+        line that B leaves alone, may not.
+        """
         samples = self.session.latest_samples()
         for role, start in self._condition_a["target_flows"].items():
             target = self._condition_b["target_flows"][role]
@@ -287,9 +296,18 @@ class AnalyserResponseController(QObject):
                 return f"{name} (unit {unit}) has no live flow reading"
             tolerance = self.owner.flow_band(role, max(abs(start), abs(target)))
             lower, upper = min(start, target) - tolerance, max(start, target) + tolerance
-            if not lower <= flow <= upper or not lower <= setpoint <= upper:
-                return (f"{name} (unit {unit}) read {flow:g} SLPM with setpoint {setpoint:g}; "
-                        f"between A and B it may be {lower:g} to {upper:g} SLPM")
+            flow_inside = lower <= flow <= upper
+            if flow_inside:
+                self._overshoot_started.pop(role, None)
+            if flow_inside and lower <= setpoint <= upper:
+                continue
+            said = (f"{name} (unit {unit}) read {flow:g} SLPM with setpoint {setpoint:g}; "
+                    f"between A and B it may be {lower:g} to {upper:g} SLPM")
+            if not lower <= setpoint <= upper or abs(start - target) <= 1e-9:
+                return said
+            since = self._overshoot_started.setdefault(role, timestamp)
+            if timestamp - since > FLOW_OVERSHOOT_S:
+                return f"{said}, and it has been outside for over {FLOW_OVERSHOOT_S:g} s"
         return ""
 
     def start(self, *, confirmed=False):
@@ -301,6 +319,7 @@ class AnalyserResponseController(QObject):
         self.phase = "baseline"
         self.flow_reached_at = None
         self._flow_hold_started = None
+        self._overshoot_started = {}
         self._command_pc_at = None
         self._condition_a, self._condition_b = first, second
         self._log_path = sample.log_path
@@ -384,14 +403,14 @@ class AnalyserResponseController(QObject):
                     raise ValueError(
                         f"Condition A did not remain settled during the baseline ({moved}).")
                 return
-            outside = self._outside_commanded_transition()
-            if outside:
-                raise ValueError(
-                    f"A flow or setpoint left the confirmed A-to-B transition envelope: {outside}.")
             stamp = getattr(self.session, "_latest_timestamp", None)
             if stamp is None:
                 raise ValueError("Fresh flow telemetry was lost.")
             timestamp = stamp.timestamp()
+            outside = self._outside_commanded_transition(timestamp)
+            if outside:
+                raise ValueError(
+                    f"A flow or setpoint left the confirmed A-to-B transition envelope: {outside}.")
             if self._matches(self._condition_b):
                 if self._flow_hold_started is None:
                     self._flow_hold_started = timestamp
@@ -513,6 +532,7 @@ class AnalyserResponseController(QObject):
         self.detector = None
         self.flow_reached_at = None
         self._flow_hold_started = None
+        self._overshoot_started = {}
         self._command_pc_at = None
         self._condition_a = self._condition_b = None
         self._log_path = ""

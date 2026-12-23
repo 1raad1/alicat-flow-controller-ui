@@ -245,11 +245,56 @@ class QtAnalyserResponseTests(unittest.TestCase):
         self.baseline_until_command()
         self.drain_commands()
         outside = dict(second)
-        outside["nh3_rich"] += 20
+        outside["nh3_rich"] += 20  # its setpoint too: something else commanded it
         self.publish(17, outside)
         self.assertFalse(self.controller.response.active)
         self.assertIn("transition envelope", self.controller.response.last_message)
         self.assertEqual(self.drain_commands(), [])
+
+    def read_flow(self, seconds, setpoints, role, flow):
+        """Publish ``setpoints`` with one line's measured flow away from its own."""
+        self.wall = datetime(2026, 8, 27, 12) + timedelta(seconds=seconds)
+        samples = {unit: {"flow": float(setpoints.get(name, 0.0)), "sp": float(setpoints.get(name, 0.0))}
+                   for name, unit in self.session.assignments.items() if unit}
+        samples[self.session.unit_for_role(role)]["flow"] = flow
+        self.session._publish_pass(self.wall, samples, list(samples))
+
+    def test_a_controller_overshoot_after_the_step_does_not_end_the_test(self):
+        response = self.controller.response
+        _first, second = self.start_response()
+        self.baseline_until_command()
+        elapsed = 17
+        while response.active and elapsed < 120:
+            # Three times the commanded change at first, then settled from 25 s.
+            over = 10.0 if elapsed < 25 else 0.0
+            self.read_flow(elapsed, second, "nh3_rich", second["nh3_rich"] + over)
+            self.assertEqual(response.flow_reached_at is not None, elapsed >= 28 or not response.active)
+            self.mexa(elapsed, no_ppm=80 + .02 * math.sin(elapsed))
+            elapsed += 1
+        self.assertEqual(response.phase, "complete", response.last_message)
+        run = self.controller.experiment.selected_response_run
+        self.assertEqual([row["flow_stable"] for row in run["raw_samples"]
+                          if 0 < row["elapsed_s"]][:9], [False] * 8 + [True])
+
+    def test_an_overshoot_that_does_not_end_or_a_line_b_leaves_alone_ends_the_test(self):
+        response = self.controller.response
+        _first, second = self.start_response()
+        self.baseline_until_command()
+        for elapsed in range(17, 48):
+            self.read_flow(elapsed, second, "nh3_rich", second["nh3_rich"] + 10)
+            self.assertTrue(response.active, response.last_message)
+            self.mexa(elapsed)
+        self.read_flow(48, second, "nh3_rich", second["nh3_rich"] + 10)
+        self.assertFalse(response.active)
+        self.assertIn("outside for over 30 s", response.last_message)
+
+        self.seq = 0
+        self.source = str(uuid.uuid4())
+        self.start_response()
+        self.baseline_until_command()
+        self.read_flow(17, second, "h2_rich", second["h2_rich"] + 10)
+        self.assertFalse(response.active)
+        self.assertIn("transition envelope", response.last_message)
 
     def test_invalid_simulated_unlogged_and_gapped_mexa_are_rejected(self):
         variants = [
@@ -319,7 +364,8 @@ class QtAnalyserResponseTests(unittest.TestCase):
         response = fresh()
         self.assertEqual(response.criteria, ResponseCriteria())
         for name, value in (("stable_drift_rel_amplitude", .009), ("stable_drift_rel_amplitude", .21),
-                            ("stable_window_max_s", 19), ("stable_window_max_s", 601),
+                            ("stable_drift_ppm", .4), ("stable_drift_ppm", 51),
+                            ("stable_drift_unit", "SLPM"), ("stable_window_max_s", 19), ("stable_window_max_s", 601),
                             ("stable_confirm_s", 0), ("stable_confirm_s", float("nan")),
                             ("timeout_s", 100)):
             with self.subTest(name=name, value=value), self.assertRaises(ValueError):
@@ -328,7 +374,10 @@ class QtAnalyserResponseTests(unittest.TestCase):
         response.set_setting("stable_drift_rel_amplitude", .08)
         response.set_setting("stable_window_max_s", 600)
         response.set_setting("stable_confirm_s", 20)
+        response.set_setting("stable_drift_unit", "ppm")
+        response.set_setting("stable_drift_ppm", 4)
         expected = replace(ResponseCriteria(), stable_drift_rel_amplitude=.08,
+                           stable_drift_unit="ppm", stable_drift_ppm=4.0,
                            stable_window_max_s=600.0, stable_confirm_s=20.0)
         self.assertEqual(fresh().criteria, expected)
         store.setValue("response_test/stable_confirm_s", "nonsense")
@@ -373,13 +422,24 @@ class QtAnalyserResponseTests(unittest.TestCase):
         criteria = self.controller.response.criteria
         self.assertAlmostEqual(criteria.stable_drift_rel_amplitude, .075)
         self.assertEqual((criteria.stable_window_max_s, criteria.stable_confirm_s), (480, 15))
+        percent, ppm = boxes[0], pane.response_setting_boxes["stable_drift_ppm"][0]
+        unit = pane.response_drift_unit
+        self.assertEqual((percent.isHidden(), ppm.isHidden()), (False, True))
+        unit.setCurrentIndex(unit.findData("ppm"))
+        self.assertEqual((percent.isHidden(), ppm.isHidden()), (True, False))
+        self.assertEqual(ppm.text(), "1.5 ppm")
+        ppm.setValue(4)
+        criteria = self.controller.response.criteria
+        self.assertEqual((criteria.stable_drift_unit, criteria.stable_drift_ppm), ("ppm", 4))
+        boxes += [ppm, unit]
         self.start_response()
         self.assertFalse(any(box.isEnabled() for box in boxes)
                          or pane.response_settings_reset_button.isEnabled())
         self.controller.response.cancel()
         self.assertTrue(all(box.isEnabled() for box in boxes))
         pane.response_settings_reset_button.click()
-        self.assertEqual([box.value() for box in boxes], [5, 300, 10])
+        self.assertEqual([box.value() for box in boxes[:4]], [5, 300, 10, 1.5])
+        self.assertEqual((unit.currentData(), percent.isHidden()), ("percent", False))
         self.assertEqual(self.controller.response.criteria, ResponseCriteria())
 
     def press_start(self, pane, answer=QMessageBox.StandardButton.Yes):
