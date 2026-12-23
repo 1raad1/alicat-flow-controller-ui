@@ -1,4 +1,5 @@
 import math
+import random
 import unittest
 
 from flow_controller.domain.analyser_response import AnalyserResponseDetector, ResponseCriteria
@@ -29,6 +30,35 @@ def complete_response(*, rising=True):
         if result:
             break
     return detector, result
+
+
+def fluctuation(sd, seed):
+    """Endless NO fluctuation that, like the rig's, stays correlated over about 5 s."""
+    source = random.Random(seed)
+    recent = [source.gauss(0.0, 1.0) for _ in range(5)]
+    while True:
+        recent = recent[1:] + [source.gauss(0.0, 1.0)]
+        yield sd * sum(recent) / math.sqrt(5)
+
+
+def noisy_response(level, *, sd, seed, before=200.0, seconds=880):
+    """Step from ``before`` to ``level(elapsed)``, fluctuating by ``sd`` around both."""
+    noise = fluctuation(sd, seed)
+    detector = AnalyserResponseDetector()
+    timestamp = sequence = 0
+    while not detector.baseline_ready:
+        timestamp += 1
+        sequence += 1
+        detector.add_sample(timestamp, before + next(noise), "mexa-no", sequence)
+    detector.begin_step(timestamp)
+    for elapsed in range(1, seconds):
+        sequence += 1
+        value = max(0.0, level(elapsed) + next(noise))
+        result = detector.add_sample(
+            timestamp + elapsed, value, "mexa-no", sequence, allow_stable=elapsed > 5)
+        if result:
+            return detector, result
+    return detector, None
 
 
 class AnalyserResponseTests(unittest.TestCase):
@@ -70,8 +100,9 @@ class AnalyserResponseTests(unittest.TestCase):
                         timestamp, value, "mexa-no", sequence, allow_stable=True)
                 self.assertIsNotNone(result, detector.waiting_for)
                 span = result.stable_window_end - result.stable_window_start
-                self.assertGreaterEqual(span, result.criteria.stable_window_s)
-                self.assertLess(span, result.criteria.stable_window_s + interval)
+                expected = result.criteria.stable_window_s + result.criteria.stable_confirm_s
+                self.assertGreaterEqual(span, expected)
+                self.assertLess(span, expected + 2 * interval)
                 self.assertEqual(result.final.span_s, span)
 
     def test_baseline_equal_window_and_min_span_completes_at_real_cadence(self):
@@ -125,10 +156,90 @@ class AnalyserResponseTests(unittest.TestCase):
         self.assertRegex(detector.waiting_for, r"still drifting 20\.0 ppm over 20 s \(limit \d+\.\d ppm")
         noise = iter(range(1000))
         feed(lambda: 100.0 + 20.0 * (next(noise) % 2), 25, allow_stable=True)
-        self.assertRegex(detector.waiting_for, r"too noisy: SD 10\.\d ppm over 20 s \(limit \d\.\d ppm")
+        self.assertRegex(detector.waiting_for, r"of the 2\d\d s it must hold to average out the NO fluctuation")
+        feed(lambda: 100.0 + 40.0 * (next(noise) % 2), 25, allow_stable=True)
+        self.assertRegex(
+            detector.waiting_for,
+            r"fluctuating by 2\d\.\d ppm \(SD\) on a \d+\.\d ppm step, which would take \d+ s "
+            r"to average out \(limit 300 s\); if this persists, choose A and B further apart")
         feed(lambda: 50.5, 25, allow_stable=True)
-        self.assertIn("not 2.0 ppm above the 50.0 ppm baseline", detector.waiting_for)
+        self.assertIn("not 2.0 ppm away from the 50.0 ppm baseline", detector.waiting_for)
         self.assertEqual(detector.state, "response")
+
+    def test_normal_fluctuation_does_not_stop_a_settled_level_being_accepted(self):
+        """The scatter is 10 % of the step, twice what one 20 s window can average out."""
+        for seed in range(20):
+            with self.subTest(seed=seed):
+                detector, result = noisy_response(
+                    lambda elapsed: 200.0 if elapsed < 6 else 600.0, sd=40.0, seed=seed)
+                self.assertIsNotNone(result, detector.waiting_for)
+                self.assertAlmostEqual(result.final.mean_ppm, 600.0, delta=40.0)
+                self.assertLessEqual(
+                    result.final.drift_ppm, 0.05 * abs(result.signed_amplitude_ppm))
+                self.assertLess(result.stable_window_end - result.command_at, 450.0)
+
+    def test_the_plateau_is_averaged_for_as_long_as_its_fluctuation_needs(self):
+        _, quiet = complete_response()
+        self.assertLess(quiet.final.span_s, 32.0)
+        self.assertNotIn("fluctuated", " ".join(quiet.caveats))
+
+        _, noisy = noisy_response(
+            lambda elapsed: 200.0 if elapsed < 6 else 600.0, sd=40.0, seed=1)
+        c = noisy.criteria
+        self.assertGreater(noisy.final.span_s, c.stable_window_s + c.stable_confirm_s + 5.0)
+        mean_error = noisy.final.fluctuation_ppm / math.sqrt(
+            noisy.final.span_s / c.fluctuation_correlation_s)
+        self.assertLessEqual(
+            mean_error, c.stable_mean_error_rel_amplitude * abs(noisy.signed_amplitude_ppm))
+        self.assertIn("repeat the test", " ".join(noisy.caveats))
+
+    def test_a_level_still_climbing_under_the_fluctuation_is_not_settled(self):
+        for seed in range(10):
+            with self.subTest(seed=seed):
+                detector, result = noisy_response(
+                    lambda elapsed: 600.0 + 6.0 * elapsed, sd=12.0, seed=seed, seconds=120)
+                self.assertIsNone(result)
+                self.assertEqual(detector.state, "response")
+
+    def test_fluctuation_without_a_step_is_never_a_response(self):
+        for seed in range(10):
+            with self.subTest(seed=seed):
+                _, result = noisy_response(lambda elapsed: 200.0, sd=12.0, seed=seed)
+                self.assertIsNone(result)
+
+    def test_an_excursion_the_wrong_way_does_not_block_or_date_the_response(self):
+        detector, sequence = ready_detector()
+        values = [50.0, 45.0, 45.0, 45.0, 50.0, 50.0] + [90.0] * 40
+        result = None
+        for timestamp, value in enumerate(values, start=16):
+            result = detector.add_sample(
+                timestamp, value, "mexa-no", sequence, allow_stable=True)
+            sequence += 1
+            if result:
+                break
+        self.assertIsNotNone(result, detector.waiting_for)
+        self.assertEqual(result.change_at, 22)
+        self.assertEqual(result.command_to_change_s, 6.0)
+
+    def test_the_change_is_never_dated_after_the_plateau_it_led_to(self):
+        """A stored run is refused if it is, and a small noisy step can cause it."""
+        for level, sd in ((250.0, 9.0), (300.0, 18.0)):
+            with self.subTest(level=level):
+                detector, result = noisy_response(lambda elapsed: level, sd=sd, seed=24)
+                self.assertIsNotNone(result, detector.waiting_for)
+                self.assertLessEqual(result.command_to_change_s, result.command_to_stable_s)
+
+    def test_fluctuation_is_the_scatter_left_once_the_trend_is_removed(self):
+        detector = AnalyserResponseDetector()
+        for timestamp in range(20):
+            detector.add_sample(timestamp, 50.0 + 2.0 * timestamp, "mexa-no", timestamp)
+        self.assertGreater(detector.baseline_metrics.sd_ppm, 10.0)
+        self.assertAlmostEqual(detector.baseline_metrics.fluctuation_ppm, 0.0)
+        self.assertAlmostEqual(detector.baseline_metrics.drift_ppm, 38.0)
+
+    def test_longest_plateau_window_cannot_be_below_the_shortest(self):
+        with self.assertRaisesRegex(ValueError, "longest plateau window"):
+            ResponseCriteria(stable_window_s=30.0, stable_window_max_s=20.0)
 
     def test_no_change_never_completes(self):
         detector, sequence = ready_detector()
@@ -162,8 +273,36 @@ class AnalyserResponseTests(unittest.TestCase):
             self.assertIsNone(detector.add_sample(timestamp, value, "mexa-no", sequence))
             sequence += 1
         self.assertEqual(detector.state, "response")
+        for timestamp in range(51, 61):
+            self.assertIsNone(detector.add_sample(
+                timestamp, 90.0, "mexa-no", sequence, allow_stable=True))
+            sequence += 1
+        self.assertIn("must stay so for 1 s more", detector.waiting_for)
         self.assertIsNotNone(detector.add_sample(
-            51, 90.0, "mexa-no", sequence, allow_stable=True))
+            61, 90.0, "mexa-no", sequence, allow_stable=True))
+
+    def test_a_plateau_that_does_not_last_is_not_the_settled_level(self):
+        detector, sequence = ready_detector()
+        values = [90.0] * 25 + [90.0 + 5.0 * step for step in range(1, 11)] + [140.0] * 40
+        result = None
+        for timestamp, value in enumerate(values, start=16):
+            result = detector.add_sample(
+                timestamp, value, "mexa-no", sequence, allow_stable=True)
+            sequence += 1
+            if result:
+                break
+        self.assertIsNotNone(result, detector.waiting_for)
+        self.assertGreater(result.stable_window_start, 45.0)
+        self.assertAlmostEqual(result.final.mean_ppm, 140.0, delta=2.0)
+
+    def test_losing_flow_confirmation_restarts_the_plateau_check(self):
+        detector, sequence = ready_detector()
+        for timestamp in range(16, 60):
+            self.assertIsNone(detector.add_sample(
+                timestamp, 90.0, "mexa-no", sequence,
+                allow_stable=timestamp >= 45 and timestamp != 54))
+            sequence += 1
+        self.assertRegex(detector.waiting_for, r"must stay so for \d s more")
 
     def test_rejects_invalid_stream(self):
         cases = [

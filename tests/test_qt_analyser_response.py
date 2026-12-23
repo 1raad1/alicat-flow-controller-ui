@@ -21,6 +21,7 @@ from flow_controller.core.campaign_export import case_folder
 from flow_controller.core.optimisation import Experiment
 from flow_controller.core.optimiser_controller import OptimiserController
 from flow_controller.core.session import FlowSession, MODE_STAGED
+from flow_controller.domain.analyser_response import ResponseCriteria
 from flow_controller.domain.bayesian import SearchConfig
 from mexa_bridge.protocol import simulated_cycle
 from mexa_bridge.records import ReceivedSample, make_packet
@@ -304,6 +305,82 @@ class QtAnalyserResponseTests(unittest.TestCase):
             pane._start_response()
         self.assertFalse(self.controller.response.active)
         self.assertEqual(self.drain_commands(), [])
+
+    def test_settling_limits_are_bounded_remembered_and_fixed_during_a_test(self):
+        from PySide6.QtCore import QSettings
+        store = QSettings(str(Path(self.directory.name) / "optimiser.ini"),
+                          QSettings.Format.IniFormat)
+
+        def fresh():
+            controller = OptimiserController(self.session, preferences=store)
+            self.addCleanup(controller.shutdown)
+            return controller.response
+
+        response = fresh()
+        self.assertEqual(response.criteria, ResponseCriteria())
+        for name, value in (("stable_drift_rel_amplitude", .009), ("stable_drift_rel_amplitude", .21),
+                            ("stable_window_max_s", 19), ("stable_window_max_s", 601),
+                            ("stable_confirm_s", 0), ("stable_confirm_s", float("nan")),
+                            ("timeout_s", 100)):
+            with self.subTest(name=name, value=value), self.assertRaises(ValueError):
+                response.set_setting(name, value)
+        self.assertEqual(response.criteria, ResponseCriteria())
+        response.set_setting("stable_drift_rel_amplitude", .08)
+        response.set_setting("stable_window_max_s", 600)
+        response.set_setting("stable_confirm_s", 20)
+        expected = replace(ResponseCriteria(), stable_drift_rel_amplitude=.08,
+                           stable_window_max_s=600.0, stable_confirm_s=20.0)
+        self.assertEqual(fresh().criteria, expected)
+        store.setValue("response_test/stable_confirm_s", "nonsense")
+        self.assertEqual(fresh().criteria, replace(expected, stable_confirm_s=10.0))
+        response.reset_settings()
+        self.assertEqual(response.criteria, ResponseCriteria())
+        self.assertEqual(fresh().criteria, ResponseCriteria())
+
+        self.start_response()
+        running = self.controller.response
+        for change in (lambda: running.set_setting("stable_confirm_s", 20), running.reset_settings):
+            with self.assertRaisesRegex(ValueError, "before changing its limits"):
+                change()
+        self.assertEqual(running.criteria, ResponseCriteria())
+
+    def test_settling_limits_judge_the_next_test_and_are_saved_with_it(self):
+        self.controller.response.set_setting("stable_drift_rel_amplitude", .1)
+        self.controller.response.set_setting("stable_confirm_s", 30)
+        _first, second = self.start_response()
+        self.baseline_until_command()
+        self.assertEqual(self.controller.response.detector.criteria,
+                         self.controller.response.criteria)
+        elapsed = 17
+        while self.controller.response.active and elapsed < 120:
+            self.publish(elapsed, second)
+            self.mexa(elapsed, no_ppm=80 + .02 * math.sin(elapsed))
+            elapsed += 1
+        run = self.controller.experiment.selected_response_run
+        self.assertEqual(run["criteria"]["stable_drift_rel_amplitude"], .1)
+        self.assertEqual(run["criteria"]["stable_confirm_s"], 30.0)
+        # The 20 s plateau, then the 30 s it had to stay settled.
+        self.assertGreaterEqual(elapsed - 17, 50)
+
+    def test_the_response_tab_edits_the_settling_limits_and_locks_them_during_a_test(self):
+        pane = OptimiserPane(self.controller)
+        self.addCleanup(pane.close)
+        boxes = [pane.response_setting_boxes[name][0] for name in (
+            "stable_drift_rel_amplitude", "stable_window_max_s", "stable_confirm_s")]
+        self.assertEqual([box.text() for box in boxes], ["5.0 %", "300 s", "10 s"])
+        for box, value in zip(boxes, (7.5, 480, 15)):
+            box.setValue(value)
+        criteria = self.controller.response.criteria
+        self.assertAlmostEqual(criteria.stable_drift_rel_amplitude, .075)
+        self.assertEqual((criteria.stable_window_max_s, criteria.stable_confirm_s), (480, 15))
+        self.start_response()
+        self.assertFalse(any(box.isEnabled() for box in boxes)
+                         or pane.response_settings_reset_button.isEnabled())
+        self.controller.response.cancel()
+        self.assertTrue(all(box.isEnabled() for box in boxes))
+        pane.response_settings_reset_button.click()
+        self.assertEqual([box.value() for box in boxes], [5, 300, 10])
+        self.assertEqual(self.controller.response.criteria, ResponseCriteria())
 
     def press_start(self, pane, answer=QMessageBox.StandardButton.Yes):
         with patch("flow_controller.ui.qt_optimiser.QMessageBox.warning",

@@ -220,7 +220,7 @@ class OptimiserController(QObject):
         self.labview_mode = True
         self.draft = {}
         self.last_message = "Bayesian suggestions never send commands; the response test requires confirmation."
-        self.response = AnalyserResponseController(session, self, self)
+        self.response = AnalyserResponseController(session, self, self, preferences=preferences)
         session.samples_updated.connect(self._sample)
         session.mexa.sample_received.connect(self._mexa_sample)
         session.mexa.interrupted.connect(self._mexa_interrupted)

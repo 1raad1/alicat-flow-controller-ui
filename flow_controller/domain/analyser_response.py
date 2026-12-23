@@ -3,6 +3,13 @@
 The detector reports the response of the complete measurement path.  Its
 timings include gas transport, analyser processing and sampling delays; they
 must not be described as the analyser's intrinsic response time.
+
+A flame's NO never holds still, so the reading is treated as an underlying
+level plus fluctuation.  Settling is judged on the level: the plateau is
+averaged for as long as its own fluctuation requires, the trend through that
+average is what has to be flat, and it must stay so a little longer in case the
+fluctuation only cancelled the trend for a moment.  The scatter itself is not a
+failure.
 """
 
 from __future__ import annotations
@@ -14,7 +21,11 @@ import statistics
 
 @dataclass(frozen=True)
 class ResponseCriteria:
-    """Fixed, auditable acceptance criteria, expressed in seconds and ppm."""
+    """Auditable acceptance criteria, expressed in seconds and ppm.
+
+    The operator may change those in ``RESPONSE_SETTING_RANGES``; the rest are
+    fixed. A completed test is saved with the criteria it used.
+    """
 
     baseline_min_samples: int = 6
     baseline_min_span_s: float = 15.0
@@ -30,8 +41,11 @@ class ResponseCriteria:
     stable_window_s: float = 20.0
     stable_drift_abs_ppm: float = 1.5
     stable_drift_rel_amplitude: float = 0.05
-    stable_sd_abs_ppm: float = 1.0
-    stable_sd_rel_amplitude: float = 0.05
+    stable_window_max_s: float = 300.0
+    stable_mean_error_abs_ppm: float = 0.5
+    stable_mean_error_rel_amplitude: float = 0.025
+    stable_confirm_s: float = 10.0
+    fluctuation_correlation_s: float = 5.0
     max_gap_s: float = 5.0
     timeout_s: float = 900.0
     max_samples: int = 4_000
@@ -55,8 +69,30 @@ class ResponseCriteria:
                 raise ValueError(f"{name} must be a positive integer.")
         if self.baseline_window_s < self.baseline_min_span_s:
             raise ValueError("The baseline window cannot be shorter than its minimum span.")
+        if self.stable_window_max_s < self.stable_window_s:
+            raise ValueError("The longest plateau window cannot be shorter than the shortest.")
         if self.recommendation_max_s < self.recommendation_min_s:
             raise ValueError("The recommendation maximum must not be below its minimum.")
+
+
+# The criteria an operator may change, with the lowest and highest value of each.
+# The longest averaging and hold together stay inside ``timeout_s``.
+RESPONSE_SETTING_RANGES = {
+    "stable_drift_rel_amplitude": (0.01, 0.20),
+    "stable_window_max_s": (20.0, 600.0),
+    "stable_confirm_s": (5.0, 60.0),
+}
+
+
+def checked_response_setting(name: str, value: float) -> float:
+    """Return one operator-set criterion as a float, or raise with its range."""
+    if name not in RESPONSE_SETTING_RANGES:
+        raise ValueError("Unknown response-test setting.")
+    low, high = RESPONSE_SETTING_RANGES[name]
+    value = float(value)
+    if not low <= value <= high:   # also refuses NaN
+        raise ValueError(f"The response-test setting must be {low:g} to {high:g}.")
+    return value
 
 
 @dataclass(frozen=True)
@@ -71,13 +107,24 @@ class ResponseSample:
 
 @dataclass(frozen=True)
 class WindowMetrics:
-    """Mean, sample standard deviation, least-squares slope and time span."""
+    """Level, scatter and trend of a run of readings.
+
+    ``sd_ppm`` is the scatter about the mean, so a trend adds to it.
+    ``fluctuation_ppm`` is the scatter about the least-squares line, which is
+    what remains once the trend is taken out.
+    """
 
     mean_ppm: float
     sd_ppm: float
     slope_ppm_per_s: float
     span_s: float
     sample_count: int
+    fluctuation_ppm: float = 0.0
+
+    @property
+    def drift_ppm(self) -> float:
+        """Size of the least-squares trend across the whole window."""
+        return abs(self.slope_ppm_per_s) * self.span_s
 
 
 @dataclass(frozen=True)
@@ -167,7 +214,10 @@ def _metrics(samples: list[ResponseSample]) -> WindowMetrics:
     slope = (sum((time - time_mean) * (value - mean)
                  for time, value in zip(times, values)) / denominator
              if denominator else 0.0)
-    return WindowMetrics(mean, sd, slope, times[-1] - times[0], len(samples))
+    residual = sum((value - mean - slope * (time - time_mean)) ** 2
+                   for time, value in zip(times, values))
+    fluctuation = math.sqrt(residual / (len(values) - 2)) if len(values) > 2 else 0.0
+    return WindowMetrics(mean, sd, slope, times[-1] - times[0], len(samples), fluctuation)
 
 
 class AnalyserResponseDetector:
@@ -189,6 +239,8 @@ class AnalyserResponseDetector:
         self._change_at: float | None = None
         self._departure_sign: int | None = None
         self._departure_streak: list[ResponseSample] = []
+        self._plateau_start: int | None = None  # index into the post-step readings
+        self._plateau_found_at = 0.0
         self._result: AnalyserResponseResult | None = None
         self._state = "baseline"
         self._failure_reason: str | None = None
@@ -293,6 +345,7 @@ class AnalyserResponseDetector:
         if self._change_at is None:
             self._waiting_for = self._no_change_yet()
         elif not allow_stable:
+            self._plateau_start = None
             self._waiting_for = "the condition B flows have not been confirmed settled"
         else:
             return self._try_complete()
@@ -348,7 +401,7 @@ class AnalyserResponseDetector:
             self.criteria.baseline_drift_rel
             * max(abs(metrics.mean_ppm), self.criteria.relative_mean_floor_ppm),
         )
-        drift = abs(metrics.slope_ppm_per_s) * metrics.span_s
+        drift = metrics.drift_ppm
         stable = drift <= drift_band
         self._state = "ready" if enough and stable else "baseline"
         self._waiting_for = (
@@ -381,60 +434,117 @@ class AnalyserResponseDetector:
             self._change_at = self._departure_streak[0].timestamp_s
             self._departure_sign = sign
 
+    def _trailing_window(self, span_s: float) -> list[ResponseSample]:
+        """The latest post-step readings, back to the last one spanning ``span_s``.
+
+        Readings arrive at the analyser's own cadence: counting only those
+        inside ``span_s`` gives a span that reaches it solely when one lands on
+        it exactly, which real timestamps never do.
+        """
+        end = self._post_step[-1].timestamp_s
+        start = len(self._post_step) - 1
+        while start > 0 and end - self._post_step[start].timestamp_s < span_s:
+            start -= 1
+        return self._post_step[start:]
+
+    def _averaging_needed_s(self, final: WindowMetrics, amplitude: float) -> float:
+        """How long to average so the fluctuation leaves the mean close enough.
+
+        Readings closer together than the correlation time rise and fall
+        together, so a mean over T seconds holds T / correlation time
+        independent readings and its standard error is
+        fluctuation / sqrt(T / correlation time).
+        """
+        c = self.criteria
+        allowed = max(c.stable_mean_error_abs_ppm,
+                      c.stable_mean_error_rel_amplitude * abs(amplitude))
+        return max(c.stable_window_s,
+                   c.fluctuation_correlation_s * (final.fluctuation_ppm / allowed) ** 2)
+
+    def _drift_limit_ppm(self, amplitude: float) -> float:
+        return max(self.criteria.stable_drift_abs_ppm,
+                   self.criteria.stable_drift_rel_amplitude * abs(amplitude))
+
+    def _find_plateau(self) -> list[ResponseSample] | None:
+        """The shortest settled window ending now, or None with the reason why not.
+
+        It starts from the shortest window allowed and lengthens it until it
+        averages out the fluctuation found inside it.
+        """
+        assert self._baseline is not None
+        c = self.criteria
+        threshold = self.departure_threshold_ppm
+        assert threshold is not None
+        needed = c.stable_window_s
+        while True:
+            window = self._trailing_window(needed)
+            final = _metrics(window)
+            amplitude = final.mean_ppm - self._baseline.mean_ppm
+            if final.span_s < needed:
+                self._waiting_for = (
+                    f"the NO plateau has {final.span_s:.0f} of the {needed:.0f} s it must hold")
+                if needed > c.stable_window_s:
+                    self._waiting_for += " to average out the NO fluctuation"
+                return None
+            if len(window) < c.stable_min_samples:
+                self._waiting_for = (
+                    f"the NO plateau has {len(window)} of the {c.stable_min_samples} readings "
+                    f"it needs over {final.span_s:.0f} s")
+                return None
+            if abs(amplitude) < threshold:
+                self._waiting_for = (
+                    f"NO averaged {final.mean_ppm:.1f} ppm over the last {final.span_s:.0f} s, "
+                    f"which is not {threshold:.1f} ppm away from the "
+                    f"{self._baseline.mean_ppm:.1f} ppm baseline")
+                return None
+            longer = self._averaging_needed_s(final, amplitude)
+            if longer <= final.span_s:
+                break
+            if longer > c.stable_window_max_s:
+                self._waiting_for = (
+                    f"NO is fluctuating by {final.fluctuation_ppm:.1f} ppm (SD) on a "
+                    f"{abs(amplitude):.1f} ppm step, which would take {longer:.0f} s to average "
+                    f"out (limit {c.stable_window_max_s:g} s); if this persists, choose A and B "
+                    "further apart")
+                return None
+            needed = longer
+        limit = self._drift_limit_ppm(amplitude)
+        if final.drift_ppm > limit:
+            self._waiting_for = (
+                f"the NO plateau is still drifting {final.drift_ppm:.1f} ppm over "
+                f"{final.span_s:.0f} s (limit {limit:.1f} ppm for a "
+                f"{abs(amplitude):.1f} ppm step)")
+            return None
+        return window
+
+    def _plateau_still_holds(self) -> bool:
+        """Whether the plateau already found is settled with the newest reading in it."""
+        assert self._baseline is not None and self._plateau_start is not None
+        final = _metrics(self._post_step[self._plateau_start:])
+        amplitude = final.mean_ppm - self._baseline.mean_ppm
+        return (abs(amplitude) >= self.departure_threshold_ppm
+                and self._averaging_needed_s(final, amplitude) <= final.span_s
+                and final.drift_ppm <= self._drift_limit_ppm(amplitude))
+
     def _try_complete(self) -> AnalyserResponseResult | None:
         assert self._baseline is not None and self._command_at is not None
-        end = self._post_step[-1].timestamp_s
-        # The window runs back to the last reading spanning at least
-        # stable_window_s.  Readings arrive at the analyser's own cadence:
-        # counting only those inside end - stable_window_s gives a span that
-        # reaches stable_window_s solely when one lands on it exactly, which
-        # real timestamps never do.
-        start = len(self._post_step) - 1
-        while start > 0 and end - self._post_step[start].timestamp_s < self.criteria.stable_window_s:
-            start -= 1
-        window = self._post_step[start:]
+        now = self._post_step[-1].timestamp_s
+        if self._plateau_start is None or not self._plateau_still_holds():
+            found = self._find_plateau()
+            self._plateau_start = None if found is None else len(self._post_step) - len(found)
+            self._plateau_found_at = now
+        if self._plateau_start is None:
+            return None
+        held = now - self._plateau_found_at
+        if held < self.criteria.stable_confirm_s:
+            self._waiting_for = (
+                f"the NO plateau has settled and must stay so for "
+                f"{self.criteria.stable_confirm_s - held:.0f} s more")
+            return None
+        window = self._post_step[self._plateau_start:]
         final = _metrics(window)
-        if (len(window) < self.criteria.stable_min_samples
-                or final.span_s < self.criteria.stable_window_s):
-            if final.span_s < self.criteria.stable_window_s:
-                self._waiting_for = (
-                    f"the NO plateau has {final.span_s:.0f} of the "
-                    f"{self.criteria.stable_window_s:g} s it must hold")
-            else:
-                self._waiting_for = (
-                    f"the NO plateau has {len(window)} of the "
-                    f"{self.criteria.stable_min_samples} readings it needs over "
-                    f"{final.span_s:.0f} s")
-            return None
-        amplitude = final.mean_ppm - self._baseline.mean_ppm
-        threshold = self.departure_threshold_ppm
-        assert threshold is not None and self._departure_sign is not None
-        if abs(amplitude) < threshold or amplitude * self._departure_sign <= 0:
-            self._waiting_for = (
-                f"NO averaged {final.mean_ppm:.1f} ppm over the last {final.span_s:.0f} s, which is "
-                f"not {threshold:.1f} ppm {'above' if self._departure_sign > 0 else 'below'} the "
-                f"{self._baseline.mean_ppm:.1f} ppm baseline")
-            return None
-        drift_band = max(
-            self.criteria.stable_drift_abs_ppm,
-            self.criteria.stable_drift_rel_amplitude * abs(amplitude),
-        )
-        sd_band = max(
-            self.criteria.stable_sd_abs_ppm,
-            self.criteria.stable_sd_rel_amplitude * abs(amplitude),
-        )
-        drift = abs(final.slope_ppm_per_s) * final.span_s
-        if drift > drift_band:
-            self._waiting_for = (
-                f"the NO plateau is still drifting {drift:.1f} ppm over {final.span_s:.0f} s "
-                f"(limit {drift_band:.1f} ppm for a {abs(amplitude):.1f} ppm step)")
-            return None
-        if final.sd_ppm > sd_band:
-            self._waiting_for = (
-                f"the NO plateau is too noisy: SD {final.sd_ppm:.1f} ppm over {final.span_s:.0f} s "
-                f"(limit {sd_band:.1f} ppm for a {abs(amplitude):.1f} ppm step)")
-            return None
-        self._result = self._build_result(window, final, amplitude)
+        self._result = self._build_result(
+            window, final, final.mean_ppm - self._baseline.mean_ppm)
         self._state = "completed"
         return self._result
 
@@ -444,6 +554,16 @@ class AnalyserResponseDetector:
         intervals = [right.timestamp_s - left.timestamp_s
                      for left, right in zip(self._samples, self._samples[1:])]
         resolution = statistics.median(intervals) if intervals else 0.0
+        # Fluctuation can carry NO briefly the other way before the response
+        # arrives.  The reported change is then the first one towards the plateau.
+        change_at = self._change_at
+        if self._departure_sign != (1 if amplitude > 0 else -1):
+            towards = self._sustained_crossing(
+                self.departure_threshold_ppm / abs(amplitude), amplitude)
+            change_at = change_at if towards is None else towards
+        # On a small step it can also keep dipping under the departure threshold
+        # after NO has settled.  The change came no later than the plateau.
+        change_at = min(change_at, window[0].timestamp_s)
         crossings = [self._sustained_crossing(fraction, amplitude)
                      for fraction in (0.1, 0.5, 0.9)]
         elapsed = [None if value is None else value - self._command_at
@@ -456,16 +576,21 @@ class AnalyserResponseDetector:
             "Crossing times are quantised by the NO sampling interval.",
             "The recommended delay requires flow_reached_at from the controller.",
         )
+        if self._averaging_needed_s(final, amplitude) > self.criteria.stable_window_s:
+            caveats += (
+                f"NO fluctuated by {final.fluctuation_ppm:.1f} ppm (SD) on a {abs(amplitude):.1f} ppm "
+                f"step, so the plateau was averaged over {final.span_s:.0f} s. The crossing times and "
+                "the start of the plateau are less certain; repeat the test to check them.",)
         return AnalyserResponseResult(
             criteria=self.criteria,
             baseline=self._baseline,
             final=final,
             signed_amplitude_ppm=amplitude,
             command_at=self._command_at,
-            change_at=self._change_at,
+            change_at=change_at,
             stable_window_start=window[0].timestamp_s,
             stable_window_end=window[-1].timestamp_s,
-            command_to_change_s=self._change_at - self._command_at,
+            command_to_change_s=change_at - self._command_at,
             command_to_stable_s=window[0].timestamp_s - self._command_at,
             t10_s=elapsed[0], t50_s=elapsed[1], t90_s=elapsed[2],
             rise_10_90_s=rise,
@@ -474,7 +599,7 @@ class AnalyserResponseDetector:
             first_sequence=self._samples[0].sequence,
             last_sequence=self._samples[-1].sequence,
             raw_accepted_samples=tuple(self._samples),
-            quality="Accepted: sustained departure and stable final plateau met all criteria.",
+            quality="Accepted: sustained departure and settled final level met all criteria.",
             caveats=caveats,
         )
 

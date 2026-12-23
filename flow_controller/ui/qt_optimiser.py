@@ -24,6 +24,7 @@ from ..core.optimisation import (FLOW_ABS_TOL, FLOW_ABS_TOL_RANGE, FLOW_REL_TOL,
                                  FLOW_REL_TOL_RANGE, MAX_TRIALS, campaign_departures,
                                  validate_plan)
 from ..core.session import DEFAULT_LOG_DIR
+from ..domain.analyser_response import RESPONSE_SETTING_RANGES
 from ..domain.bayesian import (FIXED_POWER_TOLERANCE, FIXED_POWER_TOLERANCE_RANGE,
                                OPTIONAL_VARIABLES, SearchConfig, corrected_no, finite)
 from ..domain.convergence import (DEFAULT_CONSECUTIVE, DEFAULT_MIN_IMPROVEMENT_PPM,
@@ -2558,8 +2559,72 @@ class OptimiserPane(QWidget):
             "For future live optimiser windows, the selected calibration is used as a pre-averaging "
             "delay. Transient readings remain in the receiver audit log but are excluded from the "
             "Bayesian NO/O2 mean."))
+        self._build_response_settings(layout)
         layout.addStretch(1)
         self._add_tab(page, "Response time")
+
+    def _build_response_settings(self, layout):
+        """The limits that decide when NO has settled at B."""
+        heading = QLabel("Settling limits")
+        heading.setObjectName("SectionLabel")
+        layout.addWidget(heading)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        # Criterion name -> its box and how many of the box's units make one of its own.
+        self.response_setting_boxes = {}
+        for row, (name, title, suffix, scale, step) in enumerate((
+                ("stable_drift_rel_amplitude", "Allowed drift, % of the NO change", " %", 100, .5),
+                ("stable_window_max_s", "Longest averaging time", " s", 1, 30),
+                ("stable_confirm_s", "Time it must stay settled", " s", 1, 5))):
+            grid.addWidget(_plain_note(title), row, 0)
+            low, high = RESPONSE_SETTING_RANGES[name]
+            box = QDoubleSpinBox()
+            box.setDecimals(1 if scale == 100 else 0)
+            box.setSingleStep(step)
+            box.setRange(low * scale, high * scale)
+            box.setSuffix(suffix)
+            box.setKeyboardTracking(False)
+            box.setAccessibleName(f"Response test: {title}")
+            box.valueChanged.connect(
+                lambda _value, setting=name: self._response_setting_edited(setting))
+            grid.addWidget(box, row, 1)
+            self.response_setting_boxes[name] = (box, scale)
+        grid.setColumnStretch(2, 1)
+        layout.addLayout(grid)
+        line = QHBoxLayout()
+        self.response_settings_reset_button = QPushButton("Reset to defaults")
+        self.response_settings_reset_button.clicked.connect(
+            lambda _checked=False: self._run_response(
+                "The limits were not reset", self.controller.response.reset_settings))
+        line.addWidget(self.response_settings_reset_button)
+        line.addStretch(1)
+        layout.addLayout(line)
+        layout.addWidget(note(
+            "The size of the normal NO fluctuation is measured by the test, so it is not set "
+            "here. If the test says NO fluctuates too much, first choose A and B further apart, "
+            "then allow a longer averaging time. A larger allowed drift can end the test before "
+            "NO has settled and make the delay too short. A drift of 1.5 ppm is always allowed. "
+            "The limits are kept between sessions, cannot change while a test runs, and are saved "
+            "with each test."))
+        self._refresh_response_settings(self.controller, self.controller.response.active)
+
+    def _response_setting_edited(self, name):
+        box, scale = self.response_setting_boxes[name]
+        self._run_response("The limit was not changed", lambda: self.controller.response.set_setting(
+            name, box.value() / scale))
+        self._refresh_response_settings(self.controller, self.controller.response.active)
+
+    def _refresh_response_settings(self, c, running):
+        """Show the controller's limits without sending them back to it."""
+        for name, (box, scale) in self.response_setting_boxes.items():
+            value = getattr(c.response.criteria, name) * scale
+            if abs(box.value() - value) > 1e-9:
+                box.blockSignals(True)
+                box.setValue(value)
+                box.blockSignals(False)
+            box.setEnabled(not running)
+        self.response_settings_reset_button.setEnabled(not running)
 
     def _build_tolerances(self):
         """How far each flow meter may sit from its target before it is flagged."""
@@ -3084,6 +3149,7 @@ class OptimiserPane(QWidget):
                 "The test is kept at its measured condition, which is where the model is fitted."])))
         self.deviation_label.setVisible(bool(off or departures))
         self._refresh_tolerances(c, capturing or response_active)
+        self._refresh_response_settings(c, response_active)
 
         can_store_response = bool(experiment and not busy and not capturing)
         for button in self.response_store_buttons.values():
