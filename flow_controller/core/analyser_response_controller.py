@@ -525,7 +525,7 @@ class AnalyserResponseController(QObject):
 
     def cancel(self, reason="Response measurement cancelled. No recovery setpoints were sent."):
         if self.detector and self.detector.state not in ("completed", "failed", "cancelled"):
-            self.detector.cancel(reason)
+            self.detector.cancel()
         self.phase = "idle"
         self.detector = None
         self.flow_reached_at = None

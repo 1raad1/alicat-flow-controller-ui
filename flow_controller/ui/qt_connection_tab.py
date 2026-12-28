@@ -181,9 +181,6 @@ class AssignRow(QFrame):
     def included(self):
         return self.include.isChecked()
 
-    def set_included(self, included):
-        self.include.setChecked(bool(included))
-
     def selection(self):
         """``(gas, zone)`` as the session wants it."""
         return self.gas_combo.currentText(), self.zone_combo.currentText()

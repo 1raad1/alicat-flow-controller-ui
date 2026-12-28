@@ -1,13 +1,9 @@
 """PySide6 + pyqtgraph implementation of the Logging & Graphs plot area.
 
-This began as the step-2 rendering spike and is now the panel the Qt app
-draws with, so it takes its metric table from
-``flow_controller.core.graph_history`` and its colours from the theme instead
-of carrying copies of either.  What it deliberately keeps is the spike's
-*interface*: history is duck-typed (``.times``, ``.values(unit, metric)``,
-``.unit_meta(unit)``) and the constructor still accepts every rendering
-option the benchmark sweeps, so ``bench_render_cpu.py`` measures the same
-widget the operator uses rather than a lookalike.
+Its metric table comes from ``flow_controller.core.graph_history`` and its
+colours from the theme.  History is duck-typed (``.times``,
+``.values(unit, metric)``, ``.unit_meta(unit)``), so ``bench_render_cpu.py``
+can feed made-up data to the same widget the operator uses.
 
 The scaling policy stays in ``flow_controller.domain.graphing``: limits are
 computed by ``padded_limits``/``should_rescale`` and pushed into pyqtgraph,
@@ -89,21 +85,16 @@ class QtGraphPanel(QWidget):
     LIMIT_CHECK_FRAMES = 5
 
     def __init__(self, history: GraphHistory, parent=None, *,
-                 gap_aware=True, downsample=False, clip_to_view=False,
-                 pen_width=1, use_opengl=False):
-        """``gap_aware`` breaks traces at dropped readings.
-
-        ``downsample``/``clip_to_view`` are pyqtgraph's long-history
+                 downsample=False, clip_to_view=False, pen_width=1):
+        """``downsample``/``clip_to_view`` are pyqtgraph's long-history
         optimisations. They default off for the app's bounded history and can
         be enabled when a larger history makes them worthwhile.
 
         ``pen_width`` of 1 gets Qt's fast cosmetic-pen path; anything wider
         goes through the general stroker and costs noticeably more.
-        ``use_opengl`` moves rasterisation onto the GPU.
         """
         super().__init__(parent)
         self._history = history
-        self._gap_aware = gap_aware
         self._downsample = downsample
         self._clip_to_view = clip_to_view
         self._pen_width = pen_width
@@ -131,8 +122,7 @@ class QtGraphPanel(QWidget):
         # Antialiasing is the single biggest pyqtgraph cost and buys little on
         # dense telemetry traces, so it stays off by default.
         pg.setConfigOptions(antialias=False, background=theme.BG_CARD,
-                            foreground=theme.TEXT_MUTED, useOpenGL=use_opengl,
-                            enableExperimental=use_opengl)
+                            foreground=theme.TEXT_MUTED)
         self._graphics = pg.GraphicsLayoutWidget()
         self._graphics.setBackground(theme.BG_PANEL)
         self._graphics.hide()
@@ -347,7 +337,8 @@ class QtGraphPanel(QWidget):
             # allocating a temporary boolean array.
             all_finite = math.isfinite(float(ys.sum()))
             self._curve_all_finite[(unit, metric)] = all_finite
-            if self._gap_aware and not all_finite:
+            if not all_finite:
+                # Break the trace at dropped readings.
                 curve.setData(xs, ys, connect='finite')
             else:
                 curve.setData(xs, ys)

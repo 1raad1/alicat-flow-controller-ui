@@ -12,7 +12,6 @@ import os
 from pathlib import Path
 import shutil
 import stat
-import struct
 import subprocess
 import sys
 import tempfile
@@ -301,16 +300,6 @@ def compile_library(
     args.extend(f'"{item}"' for item in sources)
     response.write_text("\n".join(args), encoding="utf-8")
     run(str(compiler), f"@{response}")
-
-
-def pe_machine(path: Path) -> int:
-    data = path.read_bytes()
-    if data[:2] != b"MZ" or len(data) < 64:
-        raise RuntimeError(f"Not a PE binary: {path}")
-    offset = struct.unpack_from("<I", data, 0x3C)[0]
-    if data[offset : offset + 4] != b"PE\0\0":
-        raise RuntimeError(f"Invalid PE header: {path}")
-    return struct.unpack_from("<H", data, offset + 4)[0]
 
 
 def file_version(path: Path) -> str:

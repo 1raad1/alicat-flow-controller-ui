@@ -15,7 +15,7 @@ from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtGui import QColor, QImage, QKeyEvent, QKeySequence, QRegion
 from PySide6.QtWidgets import (
-    QApplication, QInputDialog, QLabel, QMessageBox, QWidget)
+    QApplication, QInputDialog, QLabel, QMessageBox, QSlider, QWidget)
 
 from flow_controller import APP_VERSION
 from flow_controller.core.sequence import Keyframe, Sequence, Track
@@ -331,7 +331,7 @@ class ShellTests(unittest.TestCase):
             theme.apply()
             self.assertFalse(theme.FROSTED)
             menu = window.appearance_menu()
-            self.assertIsNone(menu.tint_slider)
+            self.assertIsNone(menu.findChild(QSlider))
             entry = self._entry(window, 'Transparent tint')
             self.assertTrue(entry.isEnabled())
             self.assertFalse(entry.isChecked())
@@ -345,7 +345,7 @@ class ShellTests(unittest.TestCase):
                           theme.STYLESHEET)
             self.assertIn('Transparent tint', self._ticked(window))
             menu = window.appearance_menu()
-            self.assertIsNotNone(menu.tint_slider)
+            self.assertIsNotNone(menu.findChild(QSlider))
 
             self._entry(window, 'Transparent tint').trigger()
             self.assertTrue(theme.OPAQUE)
@@ -363,7 +363,7 @@ class ShellTests(unittest.TestCase):
         saved = self.folder / 'ui_theme.json'
         glass = qt_config.defaults()['glass']
         # Nothing to set where Windows cannot blur behind the window.
-        self.assertIsNone(window.appearance_menu().tint_slider)
+        self.assertIsNone(window.appearance_menu().findChild(QSlider))
         self.assertEqual(theme.TINT, 0)
 
         with patch.object(qt_win_frame, 'frost_method',
@@ -372,7 +372,7 @@ class ShellTests(unittest.TestCase):
             theme.apply(dict(theme.CONFIG, opaque=False))
             low, high = theme.FROST_ALPHA_RANGE['accent']
             menu = window.appearance_menu()
-            slider = menu.tint_slider
+            slider = menu.findChild(QSlider)
             # Named for what it sets: Windows fixes the width of the blur.
             self.assertEqual(slider.accessibleName(), 'Tint')
             self.assertEqual(
@@ -402,7 +402,7 @@ class ShellTests(unittest.TestCase):
             self.assertFalse(saved.exists())
             menu.aboutToHide.emit()
             self.assertEqual(json.loads(saved.read_text()), {'tint': 0})
-            self.assertEqual(window.appearance_menu().tint_slider.value(), 0)
+            self.assertEqual(window.appearance_menu().findChild(QSlider).value(), 0)
             # A menu closed with the slider where it was writes nothing.
             saved.unlink()
             window.appearance_menu().aboutToHide.emit()
@@ -410,7 +410,7 @@ class ShellTests(unittest.TestCase):
 
             # The strength outlives a rebuild, and a choice that is waiting
             # for the run to stop carries it.
-            window.toggle_mode()
+            window.set_mode('light')
             window.set_tint(40)
             with patch.object(window, '_run_is_live', return_value=False):
                 window._rebuild_if_still_idle()
@@ -422,7 +422,7 @@ class ShellTests(unittest.TestCase):
             # An opaque window has no blur to set.
             with patch.object(window, '_run_is_live', return_value=False):
                 window.set_opaque(True)
-            self.assertIsNone(window.appearance_menu().tint_slider)
+            self.assertIsNone(window.appearance_menu().findChild(QSlider))
             self.assertIsNone(theme.FROST_TINT)
 
         # Windows 11 tints its own backdrop, so the window starts with only
@@ -512,7 +512,7 @@ class ShellTests(unittest.TestCase):
         # The keys are the same after the window has been rebuilt.
         shortcuts = dict(window._shortcuts)
         with patch.object(window, '_run_is_live', return_value=False):
-            window.toggle_mode()
+            window.set_mode('light')
         self.assertEqual(window._shortcuts, shortcuts)
         window._shortcuts['ZERO ALL'].activated.emit()
         self.assertEqual(self.zero_all.call_count, 2)
@@ -700,7 +700,7 @@ class ShellTests(unittest.TestCase):
 
         # The keys are still there after a rebuild, and in a new window.
         with patch.object(window, '_run_is_live', return_value=False):
-            window.toggle_mode()
+            window.set_mode('light')
         hint = window._safety.buttons['ZERO FUEL'].findChild(QLabel, 'KeyHint')
         self.assertEqual(hint.text(), 'F7')
         self.assertEqual(json.loads(saved.read_text())['keys']['zero_fuel'],
@@ -735,7 +735,7 @@ class ShellTests(unittest.TestCase):
         saved = self.folder / 'ui_theme.json'
         self.assertTrue(window._run_is_live())
         tabs = window._tabs
-        window.toggle_mode()
+        window.set_mode('light')
         # Remembered at once, applied later: nothing on screen has changed.
         self.assertEqual(json.loads(saved.read_text())['mode'], 'light')
         self.assertEqual(theme.MODE, 'dark')
@@ -745,12 +745,12 @@ class ShellTests(unittest.TestCase):
         self.assertIn('Light', self._ticked(window))
 
         # Changing your mind during the run leaves nothing waiting.
-        window.toggle_mode()
+        window.set_mode('dark')
         self.assertFalse(window._theme_pending)
         self.assertEqual(json.loads(saved.read_text())['mode'], 'dark')
 
         # Two choices made during the run are both kept.
-        window.toggle_mode()
+        window.set_mode('light')
         window.set_opaque(False)
         self.assertEqual(json.loads(saved.read_text()),
                          {'mode': 'light', 'opaque': False})
@@ -767,7 +767,7 @@ class ShellTests(unittest.TestCase):
         saved = self.folder / 'ui_theme.json'
         saved.write_text(json.dumps(
             {'mode': 'dark', 'colors': {'accent': '#123456'}}))
-        self.assertIsNone(qt_config.save_mode('light'))
+        self.assertIsNone(qt_config.save_appearance(mode='light'))
         self.assertEqual(json.loads(saved.read_text()),
                          {'mode': 'light', 'colors': {'accent': '#123456'}})
         config, error = qt_config.load()
@@ -785,7 +785,7 @@ class ShellTests(unittest.TestCase):
         self.assertFalse(qt_config.load()[0]['opaque'])
         self.assertTrue(qt_config.defaults()['opaque'])
         saved.write_text('not json')
-        self.assertIsNone(qt_config.save_mode('dark'))
+        self.assertIsNone(qt_config.save_appearance(mode='dark'))
         self.assertEqual(json.loads(saved.read_text()), {'mode': 'dark'})
 
     def test_labels_keep_the_size_and_face_they_ask_for(self):
@@ -820,7 +820,7 @@ class ShellTests(unittest.TestCase):
         window = self.window
         window.resize(1400, 800)
         self.app.processEvents()
-        bar = window.title_bar
+        bar = window.findChild(QWidget, 'TitleBar')
         ratio = window.devicePixelRatioF()
 
         def at(widget, point):
@@ -864,8 +864,8 @@ class ShellTests(unittest.TestCase):
         rows = self.window.sidebar._rows
         self.assertEqual([Path(row.path).name for row in rows],
                          ['newer.fcseq.json', 'older.fcseq.json'])
-        self.assertEqual(rows[0].sub.full_text(), '2:05 · 3 keyframes')
-        self.assertEqual(rows[1].sub.full_text(), '0:30 · 2 keyframes')
+        self.assertEqual(rows[0].sub._full, '2:05 · 3 keyframes')
+        self.assertEqual(rows[1].sub._full, '0:30 · 2 keyframes')
         self.assertEqual(self.window.sidebar._count.text(), '2 saved')
 
         self._save('newest', [(0, 2.0), (10, 2.0)])
@@ -920,7 +920,7 @@ class ShellTests(unittest.TestCase):
             self.session.sequence_state_changed.emit(SEQ_REPLAYING)
             self.session.sequence_progress.emit(12.0, 125.0)
             running, other = window.sidebar._rows
-            self.assertEqual(running.sub.full_text(), 'running · 0:12 / 2:05')
+            self.assertEqual(running.sub._full, 'running · 0:12 / 2:05')
             self.assertEqual(running.property('on'), '1')
             self.assertTrue(running.button.isEnabled())
             self.assertFalse(other.button.isEnabled())
@@ -929,7 +929,7 @@ class ShellTests(unittest.TestCase):
             stop.assert_called_once_with()
         self.session.sequence_state_changed.emit(SEQ_IDLE)
         running, other = window.sidebar._rows
-        self.assertEqual(running.sub.full_text(), '2:05 · 3 keyframes')
+        self.assertEqual(running.sub._full, '2:05 · 3 keyframes')
         self.assertTrue(other.button.isEnabled())
 
     def _listed(self):
@@ -1013,7 +1013,7 @@ class ShellTests(unittest.TestCase):
         self.assertEqual(session.sequence.name, 'kept')
         row = next(row for row in sidebar._rows if Path(row.path) == kept)
         self.assertEqual(row.property('on'), '1')
-        self.assertTrue(row.sub.full_text().startswith('running'))
+        self.assertTrue(row.sub._full.startswith('running'))
         row.button.click()
         self.app.processEvents()
         self.assertEqual(session.sequence_state, SEQ_IDLE)
@@ -1192,7 +1192,7 @@ class ShellTests(unittest.TestCase):
                 if theme.MODE != mode:
                     with patch.object(window, '_run_is_live',
                                       return_value=False):
-                        window.toggle_mode()
+                        window.set_mode(mode)
                 self.assertEqual(theme.MODE, mode)
                 self.assertEqual(theme.ACCENT, accent)
                 self.assertEqual(theme.STOP, '#ff0000')
@@ -1223,7 +1223,7 @@ class ShellTests(unittest.TestCase):
                 if theme.MODE != mode:
                     with patch.object(window, '_run_is_live',
                                       return_value=False):
-                        window.toggle_mode()
+                        window.set_mode(mode)
                 sheet = theme.STYLESHEET
                 # Zero fuel is an orange of its own, not the amber of a
                 # warning and not the red of Zero all.
@@ -1654,9 +1654,9 @@ class ShellTests(unittest.TestCase):
             bar.setCurrentIndex(2)
             # The page is the new one at once; only the block is on its way.
             self.assertEqual(window._tabs.currentIndex(), 2)
-            self.assertTrue(bar.is_sliding())
+            self.assertIsNotNone(bar._pill)
             QTest.qWait(motion.SLIDE_MS + 80)
-        self.assertFalse(bar.is_sliding())
+        self.assertIsNone(bar._pill)
         self.assertEqual(bar.highlight_rect().toRect(),
                          bar.tabRect(2).adjusted(2, 0, -2, 0))
 
@@ -1682,9 +1682,9 @@ class ShellTests(unittest.TestCase):
             # With nothing left unsent the send button goes back to its
             # outline: the look is changed at once and the drawing fades.
             self.assertEqual(send.property('variant'), 'plain')
-            self.assertTrue(send.is_fading())
+            self.assertIsNotNone(send._before)
             QTest.qWait(motion.SENT_HOLD_MS + motion.SENT_FADE_MS + 150)
-        self.assertFalse(send.is_fading())
+        self.assertIsNone(send._before)
         self.assertFalse(card.entry.findChild(QWidget, 'SentFlash').isVisible())
 
         # A number that cannot be sent is not marked as sent.
@@ -1699,7 +1699,7 @@ class ShellTests(unittest.TestCase):
             for name in ('ZERO FUEL', 'ZERO ALL'):
                 button = window._safety.buttons[name]
                 button.click()
-                self.assertFalse(button.is_fading())
+                self.assertIsNone(button._before)
         self.zero_fuel.assert_called_once()
         self.zero_all.assert_called_once()
 

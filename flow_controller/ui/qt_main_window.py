@@ -320,7 +320,6 @@ class MainWindow(QMainWindow):
     def _build_title_bar(self):
         """The first row: tabs, the run controls, room for the window buttons."""
         bar = GlassBar(None)
-        self.title_bar = bar
         bar.setObjectName('TitleBar')
         bar.setFixedHeight(theme.scale(ROW_HEIGHT))
         row = QHBoxLayout(bar)
@@ -482,7 +481,6 @@ class MainWindow(QMainWindow):
         self.operation_tab = OperationTab(self.session, optimiser=self.optimiser,
                                           camera=self.camera)
         self.optimiser_tab = OptimiserTab(self.optimiser)
-        self.optimiser_pane = self.optimiser_tab.pane
         self.logging_tab = LoggingTab(self.session)
         self.mexa_tab = MexaTab(self.session.mexa)
         # '&&' because QTabBar reads a single '&' as a mnemonic marker and
@@ -1224,7 +1222,6 @@ class MainWindow(QMainWindow):
         transparent.setEnabled(can_frost)
         transparent.triggered.connect(
             lambda checked=False: self.set_opaque(not checked))
-        menu.tint_slider = None
         if frosted:
             menu.addAction(self._tint_row(menu))
         menu.addSeparator()
@@ -1252,7 +1249,6 @@ class MainWindow(QMainWindow):
         slider.setValue(self._wanted_tint())
         slider.valueChanged.connect(self.set_tint)
         line.addWidget(slider)
-        menu.tint_slider = slider
         # Dragging changes the window as it goes; the file is written once.
         before = slider.value()
         menu.aboutToHide.connect(
@@ -1272,10 +1268,6 @@ class MainWindow(QMainWindow):
     def set_mode(self, mode):
         """Light or dark, remembered."""
         self._choose(mode='light' if mode == 'light' else 'dark')
-
-    def toggle_mode(self):
-        """Switch between light and dark, and remember the choice."""
-        self.set_mode('dark' if self._wanted_mode() == 'light' else 'light')
 
     def set_opaque(self, opaque):
         """An opaque window, or the frosted one, remembered."""

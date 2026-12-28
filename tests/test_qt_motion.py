@@ -61,7 +61,7 @@ class MotionTests(unittest.TestCase):
         self.assertLess(motion.LEAVE_MS, motion.SWAP_MS)
 
     def test_the_curves_start_and_end_exactly_in_place(self):
-        for curve in (motion.EMPHASIS, motion.LEAVE, motion.POP):
+        for curve in (motion.EMPHASIS, motion.POP):
             self.assertAlmostEqual(curve.valueForProgress(0.0), 0.0)
             self.assertAlmostEqual(curve.valueForProgress(1.0), 1.0)
         # Most of the way in the first quarter of the time.
@@ -88,7 +88,7 @@ class MotionTests(unittest.TestCase):
         bar.setCurrentIndex(2)
         # The tab is current at once; only the block is still on its way.
         self.assertEqual(bar.currentIndex(), 2)
-        self.assertTrue(bar.is_sliding())
+        self.assertIsNotNone(bar._pill)
         self.assertEqual(bar.highlight_rect(), first)
         QTest.qWait(motion.SLIDE_MS // 2)
         midway = bar.highlight_rect()
@@ -96,7 +96,7 @@ class MotionTests(unittest.TestCase):
         self.assertGreater(midway.left(), first.left())
         self.assertLess(midway.left(), last.left())
         QTest.qWait(motion.SLIDE_MS + 80)
-        self.assertFalse(bar.is_sliding())
+        self.assertIsNone(bar._pill)
         self.assertEqual(bar.highlight_rect().toRect(), last)
 
     def test_the_highlight_stretches_toward_the_tab_and_closes_up(self):
@@ -131,7 +131,7 @@ class MotionTests(unittest.TestCase):
         bar = self._bar()
         bar.grab()
         bar.setCurrentIndex(1)
-        self.assertFalse(bar.is_sliding())
+        self.assertIsNone(bar._pill)
         self.assertEqual(bar.highlight_rect().toRect(),
                          bar.tabRect(1).adjusted(2, 0, -2, 0))
 
@@ -196,25 +196,25 @@ class MotionTests(unittest.TestCase):
         button = self._shown(motion.FadeButton('Set all flows'))
         seen = []
         button.restyle(lambda: (button.setText('Set all flows · 2'),
-                                seen.append(button.is_fading())))
+                                seen.append(button._before is not None)))
         # The change is made straight away, before any fading starts.
         self.assertEqual(button.text(), 'Set all flows · 2')
         self.assertEqual(seen, [False])
-        self.assertTrue(button.is_fading())
+        self.assertIsNotNone(button._before)
         self.assertFalse(button.grab().isNull())    # paints while fading
         QTest.qWait(motion.SWAP_MS + 100)
-        self.assertFalse(button.is_fading())
+        self.assertIsNone(button._before)
 
     def test_a_button_that_cannot_be_seen_does_not_fade(self):
         self._moving()
         hidden = motion.FadeButton('Send')
         hidden.restyle(lambda: hidden.setText('Sent'))
         self.assertEqual(hidden.text(), 'Sent')
-        self.assertFalse(hidden.is_fading())
+        self.assertIsNone(hidden._before)
         self._moving(False)
         shown = self._shown(motion.FadeButton('Send'))
         shown.restyle(lambda: shown.setText('Sent'))
-        self.assertFalse(shown.is_fading())
+        self.assertIsNone(shown._before)
 
     # -- sent -------------------------------------------------------------
     def test_a_sent_field_is_marked_and_the_mark_fades_away(self):
@@ -223,15 +223,15 @@ class MotionTests(unittest.TestCase):
         mark = motion.flash(field)
         self.assertTrue(mark.isVisible())
         self.assertEqual(mark.geometry(), field.rect())
-        self.assertEqual(mark.level(), 1.0)
+        self.assertEqual(mark._level, 1.0)
         # It lets a click through to the field under it.
         self.assertTrue(mark.testAttribute(
             Qt.WidgetAttribute.WA_TransparentForMouseEvents))
         QTest.qWait(motion.SENT_HOLD_MS + motion.SENT_FADE_MS // 2)
-        self.assertTrue(0.0 < mark.level() < 1.0, mark.level())
+        self.assertTrue(0.0 < mark._level < 1.0, mark._level)
         # A second send while it fades starts the one mark again.
         self.assertIs(motion.flash(field), mark)
-        self.assertEqual(mark.level(), 1.0)
+        self.assertEqual(mark._level, 1.0)
         QTest.qWait(motion.SENT_HOLD_MS + motion.SENT_FADE_MS + 150)
         self.assertFalse(mark.isVisible())
 

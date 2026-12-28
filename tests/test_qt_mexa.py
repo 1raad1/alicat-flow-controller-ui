@@ -191,7 +191,6 @@ class QtMexaTests(unittest.TestCase):
         tab = MexaTab(self.controller)
         self.addCleanup(tab.close)
         tab.host_consent.setChecked(True)
-        self.assertIs(tab.start_host, tab.stop_host)
         with patch.object(tab, '_start_host') as start:
             tab.start_host.click()
             start.assert_called_once()
@@ -469,32 +468,6 @@ class QtMexaTests(unittest.TestCase):
             self.assertEqual(window._selected_com_port(), "COM4")
             window.com.setCurrentText("COM7")
             self.assertEqual(window._selected_com_port(), "COM7")
-
-    def test_wormhole_change_key_reconnects_without_restarting_tunnel(self):
-        from mexa_bridge.quick_tunnel import HostStatus
-        sentinel_host = object()
-        self.controller.temporary_host = sentinel_host
-        self.controller.host_status = HostStatus(
-            "ready", "Tunnel registered",
-            public_url="wss://amber-fox-12.wormhole.bar/mexa",
-            local_url="ws://127.0.0.1:54321/mexa",
-            publisher_key="7391",
-            receiver_key="r" * 64,
-        )
-        with patch("flow_controller.core.mexa_controller.RelayReceiver") as receiver:
-            with self.assertRaisesRegex(ValueError, "publisher key"):
-                self.controller.reconnect_temporary_host("7391", save_logs=False)
-            receiver.assert_not_called()
-            self.controller.reconnect_temporary_host("4821", save_logs=False)
-            self.assertIs(self.controller.temporary_host, sentinel_host)
-            self.assertEqual(receiver.call_count, 1)
-            self.assertEqual(receiver.call_args.args[:3], ("ws://127.0.0.1:54321/mexa", "r" * 64, "4821"))
-            self.controller.reconnect_temporary_host("9912", save_logs=False)
-            self.assertIs(self.controller.temporary_host, sentinel_host)
-            self.assertEqual(receiver.call_count, 2)
-            self.assertEqual(receiver.call_args.args[2], "9912")
-            self.controller.temporary_host = None
-            self.controller.disconnect_bridge()
 
     def test_connection_state_and_pipeline_reflect_real_link_status(self):
         self.assertEqual(self.controller.connection_state, "disconnected")

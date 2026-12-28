@@ -13,7 +13,6 @@ import os
 from pathlib import Path, PureWindowsPath
 import queue
 import re
-import struct
 import sys
 import threading
 import time
@@ -249,65 +248,6 @@ class DccEngine:
             return manager
         except Exception as exc:
             raise RuntimeError(f"Could not initialise digiCamControl DeviceManager: {exc}") from exc
-
-    @staticmethod
-    def _pe_architecture(path: Path) -> str | None:
-        names = {0x14C: "32-bit", 0x8664: "64-bit", 0xAA64: "ARM64"}
-        try:
-            with path.open("rb") as stream:
-                stream.seek(0x3C)
-                pe_offset = struct.unpack("<I", stream.read(4))[0]
-                stream.seek(pe_offset + 4)
-                machine = struct.unpack("<H", stream.read(2))[0]
-            return names.get(machine, f"machine 0x{machine:04x}")
-        except (OSError, struct.error):
-            return None
-
-    @staticmethod
-    def _file_version(path: Path) -> str:
-        from ctypes import wintypes
-
-        version = ctypes.WinDLL("version", use_last_error=True)
-        version.GetFileVersionInfoSizeW.argtypes = [
-            wintypes.LPCWSTR,
-            ctypes.POINTER(wintypes.DWORD),
-        ]
-        version.GetFileVersionInfoSizeW.restype = wintypes.DWORD
-        version.GetFileVersionInfoW.argtypes = [
-            wintypes.LPCWSTR,
-            wintypes.DWORD,
-            wintypes.DWORD,
-            ctypes.c_void_p,
-        ]
-        version.GetFileVersionInfoW.restype = wintypes.BOOL
-        version.VerQueryValueW.argtypes = [
-            ctypes.c_void_p,
-            wintypes.LPCWSTR,
-            ctypes.POINTER(ctypes.c_void_p),
-            ctypes.POINTER(wintypes.UINT),
-        ]
-        version.VerQueryValueW.restype = wintypes.BOOL
-        size = version.GetFileVersionInfoSizeW(str(path), None)
-        if not size:
-            raise OSError(f"No Windows version metadata in {path.name}")
-        buffer = ctypes.create_string_buffer(size)
-        if not version.GetFileVersionInfoW(str(path), 0, size, buffer):
-            raise ctypes.WinError(ctypes.get_last_error())
-        pointer, length = ctypes.c_void_p(), wintypes.UINT()
-        if not version.VerQueryValueW(
-            buffer, "\\", ctypes.byref(pointer), ctypes.byref(length)
-        ):
-            raise ctypes.WinError(ctypes.get_last_error())
-        values = ctypes.cast(pointer, ctypes.POINTER(wintypes.DWORD))
-        return ".".join(
-            str(part)
-            for part in (
-                values[2] >> 16,
-                values[2] & 0xFFFF,
-                values[3] >> 16,
-                values[3] & 0xFFFF,
-            )
-        )
 
     def _prepare_native_runtime(self, runtime: Path) -> None:
         from .canon_sdk import installed_sdk_directory, validate_sdk

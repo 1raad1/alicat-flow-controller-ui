@@ -180,7 +180,6 @@ class FlowSession(QObject):
     # -- recorded sequences ----------------------------------------------- #
     sequence_state_changed = Signal(str)    # SEQ_IDLE | SEQ_RECORDING | SEQ_REPLAYING
     sequence_progress = Signal(float, float)  # position s, duration s (0 = open)
-    sequence_keyframe_added = Signal(float)   # t of an operator-placed marker
     sequence_changed = Signal(object)       # the loaded Sequence, or None
     sequence_saved = Signal(object)         # Path
     sequence_cycle = Signal(int, int)       # pass now running, of how many (0 = endless)
@@ -227,7 +226,6 @@ class FlowSession(QObject):
         self.controllers_connected = False
         self.is_connecting = False
         self.controller_instances = {}
-        self._connection_future = None
         self._scan_cancelled = False
         #: The last scan that produced an answer.  Kept on the session rather
         #: than only in the view because a view can be rebuilt — re-theming
@@ -845,7 +843,7 @@ class FlowSession(QObject):
             f"Connecting to {len(units)} assigned unit(s) on {port} at "
             f"{self.baudrate} baud…")
         try:
-            self._connection_future = self._submit(
+            self._submit(
                 self._configure_async(
                     port, self.baudrate, units, gas_map, gas_indexes),
                 self._finish_connect)
@@ -995,7 +993,6 @@ class FlowSession(QObject):
                 await asyncio.sleep(min(CONNECT_OPEN_RETRY_S, remaining))
 
     def _finish_connect(self, future):
-        self._connection_future = None
         self.is_connecting = False
         self.connecting_changed.emit(False)
         try:
@@ -1052,15 +1049,6 @@ class FlowSession(QObject):
     # ==================================================================== #
     #  Monitoring lifecycle                                                #
     # ==================================================================== #
-
-    def set_poll_interval(self, seconds):
-        """Post-pass delay, applied live.  Raises ValueError if out of range."""
-        value = float(seconds)
-        if not 0.0 <= value <= 5.0:
-            raise ValueError("Polling delay must be between 0 and 5000 ms.")
-        self.poll_interval_s = value
-        self._log(f"Polling pass delay set to {value * 1000:g} ms"
-                  + (" (applied live)." if self.is_monitoring else "."))
 
     def toggle_monitoring(self, port=None):
         if self.is_monitoring:
@@ -1259,7 +1247,7 @@ class FlowSession(QObject):
             self._set_estop_armed(self.controllers_connected)
             return
         if self._emergency_stop_active:
-            # A plan abort can request zero while the monitor is closing.
+            # Zero all can be requested while the monitor is closing.
             # Finish that verified zero before opening a replacement monitor.
             return
         reason = self._restart_reason
@@ -2260,9 +2248,6 @@ class FlowSession(QObject):
             self._log(f"Unit {unit}: taken out of the running {label} ramp by "
                       "a newer command. Any other lines in it continue.")
 
-    def ramp_active(self, key):
-        return self._ramps.is_active(key)
-
     def start_ramp(self, key, target, steps=20, interval=0.5, *, seconds=None,
                    replace=False):
         """Walk one role to ``target``.
@@ -2312,10 +2297,6 @@ class FlowSession(QObject):
         """Remember the complete input condition behind calculated targets."""
         self.autocalc_request = request
         return request
-
-    def abort(self):
-        """The abort button: zero everything, including air."""
-        return self.zero_all()
 
     # ==================================================================== #
     #  Recorded sequences                                                  #
@@ -2396,17 +2377,6 @@ class FlowSession(QObject):
         self.sequence_progress.emit(0.0, 0.0)
         return True
 
-    def add_sequence_keyframe(self):
-        """Drop the operator's own key point at the current instant."""
-        if not self._recorder.active:
-            return None
-        at = self._recorder.mark()
-        if at is None:
-            return None
-        self._log(f"Keyframe placed at {at:.2f} s.")
-        self.sequence_keyframe_added.emit(at)
-        return at
-
     def stop_recording(self, name=None, *, save=True):
         """Close the recording and, by default, write it straight to disk."""
         if not self._recorder.active:
@@ -2426,16 +2396,6 @@ class FlowSession(QObject):
         if save:
             self.save_sequence()
         return sequence
-
-    def cancel_recording(self):
-        if not self._recorder.active:
-            return False
-        self._recorder.cancel()
-        self._record_keys = {}
-        self._replay_timer.stop()
-        self._set_sequence_state(SEQ_IDLE)
-        self._log("Recording discarded.")
-        return True
 
     # -- the sequence in hand --------------------------------------------- #
 

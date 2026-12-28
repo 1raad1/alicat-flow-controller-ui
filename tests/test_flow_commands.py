@@ -98,7 +98,7 @@ class TypedSetpointDuringARampTests(SessionCase):
         self.assertTrue(self.session.set_role_setpoint('nh3_rich', 0.0))
         self.finish()
         self.assertEqual(self.queued(), [('A', 2.5), ('A', 0.0)])
-        self.assertFalse(self.session.ramp_active('nh3_rich'))
+        self.assertNotIn('nh3_rich', self.session._ramps.active)
 
     def test_a_typed_setpoint_takes_only_its_own_line_from_a_group_ramp(self):
         self.session.unit_prefs = {unit: {'ramp_off': True} for unit in 'ABC'}
@@ -156,10 +156,10 @@ class RampRunnerReleaseTests(unittest.TestCase):
             on_done=lambda completed: (done.append(completed), finished.set()))
         self.gate.wait(self)
         self.assertEqual(self.runner.release('A'), ['group'])
-        self.assertTrue(self.runner.is_active('group'))
+        self.assertIn('group', self.runner.active)
         self.assertEqual(self.runner.release('A'), [])
         self.assertEqual(self.runner.release('B'), ['group'])
-        self.assertFalse(self.runner.is_active('group'))
+        self.assertNotIn('group', self.runner.active)
         self.gate.open()
         self.assertTrue(finished.wait(5.0))
         self.assertEqual(done, [False])

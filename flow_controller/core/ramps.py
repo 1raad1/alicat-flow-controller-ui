@@ -57,10 +57,6 @@ class RampRunner:
 
     # -- state ------------------------------------------------------------ #
 
-    def is_active(self, name):
-        with self._lock:
-            return name in self._running
-
     @property
     def active(self):
         with self._lock:
@@ -208,7 +204,7 @@ class RampRunner:
             with self._lock:
                 # Only if this thread is still the one running under the name.
                 # A superseded ramp that clears the entry would leave the ramp
-                # that replaced it invisible to :meth:`is_active`.
+                # that replaced it invisible to :attr:`active`.
                 if self._running.get(name) == token:
                     del self._running[name]
                     self._units.pop(name, None)

@@ -33,8 +33,6 @@ ACTIONS = (
 DEFAULT_KEYS = {name: qt_config.DEFAULTS['keys'][stored]
                 for name, stored, _title in ACTIONS}
 
-TITLES = {name: title for name, _stored, title in ACTIONS}
-
 _HELD = (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier
          | Qt.KeyboardModifier.MetaModifier)
 

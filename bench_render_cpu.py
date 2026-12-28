@@ -1,8 +1,7 @@
 """Measure CPU burned by the graph panel's real render loop.
 
-The per-frame timings in ``spike_qt_graph.py --bench`` force a synchronous
-repaint. What the operator actually cares about is CPU burned per wall-clock
-second with the panel running its normal loop, so that is what this measures.
+What the operator cares about is CPU burned per wall-clock second with the
+panel running its normal loop, so that is what this measures.
 
 Each run does two passes over the same window:
 

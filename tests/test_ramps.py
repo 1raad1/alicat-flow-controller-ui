@@ -60,7 +60,7 @@ class RampRunnerTests(unittest.TestCase):
     def test_a_second_ramp_under_the_same_name_is_refused(self):
         self.assertTrue(self.start(10.0))
         self.assertTrue(self.sleep.entered.wait(5.0))
-        self.assertTrue(self.runner.is_active('ch4_pilot'))
+        self.assertIn('ch4_pilot', self.runner.active)
         self.assertFalse(self.start(50.0))
 
     def test_replace_hands_the_line_to_the_new_ramp(self):
@@ -80,7 +80,7 @@ class RampRunnerTests(unittest.TestCase):
         self.finished()
         self.assertEqual(self.sent[len(first) + 3:], [])
         self.assertTrue(any('stopped' in entry for entry in self.logged))
-        self.assertFalse(self.runner.is_active('ch4_pilot'))
+        self.assertNotIn('ch4_pilot', self.runner.active)
 
     def test_a_replaced_ramp_reports_that_it_did_not_complete(self):
         outcomes = []
@@ -100,7 +100,7 @@ class RampRunnerTests(unittest.TestCase):
         self.assertTrue(self.start(10.0))
         self.assertTrue(self.sleep.entered.wait(5.0))
         self.runner.cancel('ch4_pilot')
-        self.assertFalse(self.runner.is_active('ch4_pilot'))
+        self.assertNotIn('ch4_pilot', self.runner.active)
         # And the name can be used again without asking to replace anything.
         self.assertTrue(self.start(50.0))
 
@@ -120,7 +120,7 @@ class RampRunnerTests(unittest.TestCase):
                      on_done=lambda _completed: done.set())
         self.assertTrue(done.wait(5.0))
         self.assertTrue(any('Ramp error' in entry for entry in self.logged))
-        self.assertFalse(runner.is_active('ch4_pilot'))
+        self.assertNotIn('ch4_pilot', runner.active)
 
 
 if __name__ == '__main__':

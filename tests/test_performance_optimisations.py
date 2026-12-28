@@ -178,7 +178,7 @@ class RampWakeupTests(unittest.TestCase):
         self.assertTrue(done.wait(timeout=1.0))
         elapsed = time.monotonic() - t0
         self.assertLess(elapsed, 0.25)
-        self.assertFalse(runner.is_active("A"))
+        self.assertNotIn("A", runner.active)
 
 
 class SequenceFastPathTests(unittest.TestCase):

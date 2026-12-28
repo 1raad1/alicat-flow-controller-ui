@@ -67,7 +67,8 @@ class SequenceEditorTests(unittest.TestCase):
         editor = CurveEditor()
         editor.set_sequence(Sequence(tracks=[self.track]))
         editor.set_active(self.track.key)
-        editor.select_indices([0, 1])
+        editor._select(0)
+        editor._select_range(1)
 
         self.assertTrue(editor.smooth_selected())
 
@@ -81,7 +82,8 @@ class SequenceEditorTests(unittest.TestCase):
         editor = CurveEditor()
         editor.set_sequence(Sequence(tracks=[self.track]))
         editor.set_active(self.track.key)
-        editor.select_indices([0, 2])
+        editor._select(0)
+        editor._toggle_select(2)
 
         self.assertFalse(editor.smooth_selected())
         self.assertEqual(self.track.sorted_frames()[0].interp, HOLD)

@@ -417,9 +417,6 @@ class Card(QFrame):
         self._header_actions.addWidget(widget)
         return widget
 
-    def is_collapsed(self):
-        return self._collapsed
-
     def set_index(self, index):
         """Renumber the step badge, or drop it with ``None``.
 
@@ -1080,10 +1077,6 @@ class UnitCard(QFrame):
             "red OFF latch is cleared. 'step' means no declared rate.")
         set_variant(self.ramp_off_btn, 'danger' if off else 'quiet')
 
-    def set_caption(self, text):
-        """Replace the line under the gas name."""
-        self._caption.setText(text)
-
     def _set_guarded(self, guard_attr, setter, value):
         setattr(self, guard_attr, True)
         try:
@@ -1203,59 +1196,3 @@ class MetricTile(QFrame):
     def set_value(self, text):
         if self.value.text() != text:
             self.value.setText(text)
-
-
-class StateBanner(QFrame):
-    """The ignition state line, colour-coded to the current phase."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(theme.PAD_MD + 2, theme.PAD_MD,
-                                  theme.PAD_MD + 2, theme.PAD_MD)
-        layout.setSpacing(theme.PAD_SM + 2)
-        self._dot = StatusDot(theme.TEXT_MUTED, diameter=7)
-        layout.addWidget(self._dot)
-        self._text = label('IDLE — calculate targets first',
-                           color=theme.TEXT_MUTED, size=9, bold=True,
-                           monospace=True)
-        layout.addWidget(self._text)
-        layout.addStretch(1)
-        self._color = QColor(theme.TEXT_MUTED)
-        self._state = None
-        self.set_state('idle', 'IDLE — calculate targets first')
-
-    def state(self):
-        """The current ``(kind, text)`` — so a rebuilt view can be put back
-        into the phase the rig is actually in."""
-        return self._state
-
-    def paintEvent(self, _event):
-        # Tinted glass: the phase colour bled into the sheet rather than a
-        # solid block, so the banner still belongs to the surface behind it.
-        tint = QColor(self._color)
-        tint.setAlpha(34)
-        rim = QColor(self._color)
-        rim.setAlpha(120)
-        paint_glass(self, radius=theme.RADIUS_TILE,
-                    tint=(tint.red(), tint.green(), tint.blue(), tint.alpha()),
-                    rim=(rim.red(), rim.green(), rim.blue(), 90),
-                    rim_high=(rim.red(), rim.green(), rim.blue(), 165))
-
-    def set_state(self, kind, text):
-        new_state = (kind, text)
-        if new_state == self._state:
-            return
-        colors = {
-            'idle': theme.TEXT_MUTED,
-            'ready': theme.WARN,
-            'running': theme.OK,
-            'fault': '#f87171',
-        }
-        color = colors.get(kind, colors['idle'])
-        self._state = new_state
-        self._color = QColor(color)
-        self._dot.set_color(color)
-        set_text_color(self._text, color)
-        self._text.setText(text)
-        self.update()

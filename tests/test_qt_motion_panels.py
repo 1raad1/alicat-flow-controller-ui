@@ -57,8 +57,8 @@ class MotionSplitterTests(unittest.TestCase):
 
     def test_original_widgets_are_kept_mounted_inside_clipping_panes(self):
         splitter, first, second = self.make_splitter()
-        self.assertIs(splitter.content_widget(0), first)
-        self.assertIs(splitter.content_widget(1), second)
+        self.assertIs(splitter.widget(0).content, first)
+        self.assertIs(splitter.widget(1).content, second)
         self.assertIs(first.parentWidget(), splitter.widget(0))
         self.assertTrue(first.isVisibleTo(splitter))
 

@@ -27,7 +27,7 @@ from flow_controller.ui import qt_config
 from flow_controller.ui.qt_main_window import MainWindow
 from flow_controller.ui.qt_connection_tab import ConnectionTab, GasTableDialog
 from flow_controller.ui.qt_operation_tab import (
-    OperationTab, SafetyBar, _area_from_diameter, _sequence_stem,
+    OperationTab, SafetyBar, _sequence_stem,
 )
 from flow_controller.ui.qt_widgets import Card
 
@@ -430,13 +430,12 @@ class QtUiTests(unittest.TestCase):
     def test_the_optimiser_has_its_own_page(self):
         session = FlowSession(worker=SimpleNamespace(shutdown=lambda: None))
         window = MainWindow(session)
-        self.assertIs(window.optimiser_pane, window.optimiser_tab.pane)
         self.assertEqual(window._tabs.indexOf(window.optimiser_tab), 5)
         self.assertEqual(window._nav_tabs.tabText(3), 'NO Analyser')
         self.assertEqual(window._nav_tabs.tabText(5), 'Bayesian Optimiser')
-        self.assertFalse(window.operation_tab.isAncestorOf(window.optimiser_pane))
+        self.assertFalse(window.operation_tab.isAncestorOf(window.optimiser_tab.pane))
         self.assertFalse(hasattr(window.operation_tab, 'optimiser_pane'))
-        self.assertFalse(window.optimiser_pane.ask_button.isEnabled())
+        self.assertFalse(window.optimiser_tab.pane.ask_button.isEnabled())
         window.close()
         self.app.processEvents()
 
@@ -454,10 +453,6 @@ class QtUiTests(unittest.TestCase):
         window.optimiser.shutdown = Mock(return_value=True)
         window.close()
         self.app.processEvents()
-
-    def test_inlet_area_is_calculated_from_the_diameter(self):
-        self.assertAlmostEqual(_area_from_diameter(20.0), math.pi * 100.0)
-        self.assertIsNone(_area_from_diameter(None))
 
     def test_saved_sequence_rename_updates_file_metadata_and_open_copy(self):
         with tempfile.TemporaryDirectory() as directory:

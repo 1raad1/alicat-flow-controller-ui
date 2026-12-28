@@ -318,11 +318,6 @@ def resolved(config):
     return result
 
 
-def save_mode(mode, config_path=None):
-    """Record light or dark in the file, leaving the rest of it alone."""
-    return save_appearance(mode=mode, config_path=config_path)
-
-
 def save_appearance(mode=None, opaque=None, tint=None, config_path=None):
     """Record the choices the window offers, leaving the rest of the file.
 

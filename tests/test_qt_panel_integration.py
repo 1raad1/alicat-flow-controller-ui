@@ -161,7 +161,7 @@ class QtPanelIntegrationTests(unittest.TestCase):
         self.assertFalse(tab.sequence_panel_btn.isChecked())
         self.assertFalse(tab.sequence_btn.isChecked())
         self.assertTrue(tab._columns_splitter.widget(0).isEnabled())
-        self.assertTrue(tab._columns_splitter.content_widget(0).isEnabled())
+        self.assertTrue(tab._columns_splitter.widget(0).content.isEnabled())
         self.assertGreater(tab._columns_splitter.sizes()[0], 0)
         self.assertGreater(tab._columns_splitter.sizes()[1], 0)
         self.assertEqual(tab._split.sizes()[1], 0)
@@ -196,7 +196,7 @@ class QtPanelIntegrationTests(unittest.TestCase):
         self.assertGreater(tab._split.sizes()[0], 0)
         self.assertGreater(tab._split.sizes()[1], 0)
         self.assertTrue(controls.isEnabled())
-        self.assertTrue(tab._split.content_widget(0).isEnabled())
+        self.assertTrue(tab._split.widget(0).content.isEnabled())
         self.assertGreater(plots.geometry().width(), 0)
 
 

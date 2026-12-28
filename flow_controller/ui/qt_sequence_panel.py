@@ -787,19 +787,6 @@ class CurveEditor(pg.PlotWidget):
         self._redraw()
         self.selection_changed.emit(-1)
 
-    def select_indices(self, indices):
-        """Select a point group programmatically (also useful for shortcuts)."""
-        track = self.active_track
-        count = len(track.sorted_frames()) if track is not None else 0
-        selected = {int(index) for index in indices
-                    if 0 <= int(index) < count}
-        self._selected_indices = selected
-        self._selected_index = max(selected) if selected else None
-        self._selection_anchor = self._selected_index
-        self._redraw()
-        self.selection_changed.emit(
-            self._selected_index if self._selected_index is not None else -1)
-
     def _show_context_menu(self, index, point, global_position):
         """Show deliberate point actions instead of deleting on right-click."""
         track = self.active_track
@@ -961,7 +948,6 @@ class SequencePanel(QWidget):
         session.sequence_state_changed.connect(self._on_state)
         session.sequence_progress.connect(self._on_progress)
         session.sequence_changed.connect(self._on_sequence)
-        session.sequence_keyframe_added.connect(self._on_marker)
         session.sequence_saved.connect(self._on_saved)
         session.sequence_cycle.connect(self.timeline.set_cycle)
         session.sequence_hold.connect(self.timeline.set_hold)
@@ -1232,9 +1218,6 @@ class SequencePanel(QWidget):
         self.timeline.set_progress(position, duration)
         if self.session.sequence_state == SEQ_REPLAYING:
             self.editor.set_playhead(position)
-
-    def _on_marker(self, at):
-        self.timeline.set_markers(list(self.timeline._markers) + [at])
 
     def _on_saved(self, path):
         self.name_label.setToolTip(str(path))
