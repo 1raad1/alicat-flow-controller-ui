@@ -2,7 +2,7 @@
 
 A sequence is what the rig was *asked* to do, not what it did.  Recording
 watches every setpoint the session commands -- typed, batched, ramped,
-ignition, zeroed -- and stores it as a list of keyframes per controller.
+zeroed -- and stores it as a list of keyframes per controller.
 Replaying walks the same keyframes back out through the ordinary setpoint queue, so a
 replay is subject to every interlock a hand-typed setpoint is subject to: the
 zero lock still wins, the monitor loop is still the only thing that writes to
@@ -586,7 +586,7 @@ class SequenceRecorder:
     """Collects commanded setpoints into keyframes.
 
     ``note`` is called from whichever thread issued the setpoint -- the GUI
-    thread for a manual set, a ramp thread for an ignition step -- so the
+    thread for a manual set, a ramp thread for a ramped one -- so the
     keyframe lists are guarded by a lock.  Nothing else here is shared.
     """
 

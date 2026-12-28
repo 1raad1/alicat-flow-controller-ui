@@ -1520,10 +1520,10 @@ class OperationTab(QWidget):
     #
     # Two cards, built once and shown one at a time.  They answer the same
     # question from the two shapes the rig comes in: the staged card reads the
-    # RQL roles, so its numbers agree stage by stage with the ignition
-    # sequence and the CSV; the standard card reads the assigned *gas* of
-    # every controller, because a burner that is not staged has no roles and
-    # three NH₃ lines into one inlet are simply three NH₃ lines.
+    # RQL roles, so its numbers agree stage by stage with the CSV; the
+    # standard card reads the assigned *gas* of every controller, because a
+    # burner that is not staged has no roles and three NH₃ lines into one
+    # inlet are simply three NH₃ lines.
     #
     # Everything on both is derived from flows the meters are already
     # reporting.  Nothing here is written to hardware, and nothing here

@@ -1,7 +1,7 @@
 """The rig's vocabulary: burner roles, zones, and the gases that fill them.
 
-These names are the contract between the assignment screen, the ignition
-sequence and the CSV columns.
+These names are the contract between the assignment screen and the CSV
+columns.
 """
 
 from __future__ import annotations

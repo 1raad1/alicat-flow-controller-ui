@@ -296,7 +296,6 @@ class QtUiTests(unittest.TestCase):
     def test_staged_combustion_is_grouped_by_pilot_and_stage(self):
         session = FlowSession(worker=SimpleNamespace(shutdown=lambda: None))
         tab = OperationTab(session)
-        self.assertFalse(hasattr(tab, '_ignition_card'))
         # Saved sequences are listed once, in the window's sidebar.
         self.assertFalse(hasattr(tab, '_sequence_card'))
         self.assertFalse(hasattr(tab, 'saved_list'))

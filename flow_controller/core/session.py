@@ -108,14 +108,11 @@ RAMP_STEP_S = 0.5
 #: journey would otherwise schedule thousands of them.
 MAX_RAMP_STEPS = 600
 
-#: What the log calls the ramps that are not named after a single line.
-RAMP_LABELS = {'pre_ignition': 'Pre-ignition', 'ignition': 'Ignition'}
-
-#: The two ways the rig is run.  ``staged`` is the RQL burner -- auto-calc,
-#: the ignition sequence and equivalence ratios all mean something.
-#: ``standard`` is the same hardware used as plain flow control, where those
-#: are noise.  The mode lives here rather than in a widget so that the views
-#: and the recorder cannot disagree about which rig they are driving.
+#: The two ways the rig is run.  ``staged`` is the RQL burner -- auto-calc
+#: and equivalence ratios mean something.  ``standard`` is the same hardware
+#: used as plain flow control, where those are noise.  The mode
+#: lives here rather than in a widget so that the views and the recorder cannot
+#: disagree about which rig they are driving.
 MODE_STANDARD = "standard"
 MODE_STAGED = "staged"
 
@@ -174,7 +171,6 @@ class FlowSession(QObject):
 
     # -- sequencing ------------------------------------------------------- #
     ramp_progress = Signal(str, int)        # role key, percent
-    ignition_changed = Signal(str)
     targets_changed = Signal(dict)
     mode_changed = Signal(str)              # MODE_STANDARD | MODE_STAGED
     #: The live combustion estimate's settings changed -- an inlet bore,
@@ -308,9 +304,6 @@ class FlowSession(QObject):
 
         # -- sequencing state --
         self.target_flows = {}
-        self.ignition_state = "IDLE"
-        self.pre_fuel_scale = 1.0
-        self.pre_air_scale = 1.0
         # Plain multi-channel control is the safe, least-assumptive startup
         # surface.  RQL controls are exposed only after the operator explicitly
         # selects Staged mode; a complete role assignment must not opt them in.
@@ -554,8 +547,8 @@ class FlowSession(QObject):
 
         This is deliberately separate from the meter full scale.  A full scale
         only changes a tracking bar; this value rejects any higher command at
-        the session boundary, regardless of whether it came from a card,
-        replay, ignition sequence, or a future automation interface.
+        the session boundary, regardless of whether it came from a card, a
+        replay, or a future automation interface.
         """
         cleaned = self._set_pref(
             unit, 'max_flow', value,
@@ -714,11 +707,10 @@ class FlowSession(QObject):
         The refusals are the interesting part.  A zone change rewrites the
         role map, so it must not happen while anything downstream has already
         committed to the old one: the CSV header is baked at ``start_logging``,
-        the ignition ramps are addressed by role, and a recording's tracks are
-        keyed by role.  While connected the unit may move anywhere except out
-        of the assignment altogether -- the monitor loop already holds that
-        controller open, and dropping it would leave the loop polling a unit
-        that no longer has a column to write into.
+        and a recording's tracks are keyed by role.  While connected the unit may
+        move anywhere except out of the assignment altogether -- the monitor
+        loop already holds that controller open, and dropping it would leave the
+        loop polling a unit that no longer has a column to write into.
         """
         if unit not in self.selection:
             return False
@@ -734,11 +726,6 @@ class FlowSession(QObject):
                 "Zone",
                 "Stop CSV logging before changing zones — the column headings "
                 "were written from the assignment in force when logging started.")
-            return False
-        if self.ignition_state != "IDLE":
-            self.failed.emit(
-                "Zone",
-                "Zones cannot be reassigned during the ignition sequence.")
             return False
         if self._zero_action_active:
             self.failed.emit("Zone", "Wait for the zero-flow command to finish.")
@@ -762,8 +749,8 @@ class FlowSession(QObject):
         self.autocalc_available = not problems
         self.autocalc_config = config
         # Targets are keyed by role; a role that just lost its unit has no
-        # target any more, and leaving a stale one would arm ignition against
-        # a controller that is no longer there.
+        # target any more, and a stale one would point at a controller
+        # that is no longer there.
         pruned = {key: value for key, value in self.target_flows.items()
                   if self.assignments.get(key)}
         if pruned != self.target_flows:
@@ -786,11 +773,6 @@ class FlowSession(QObject):
         """Switch between the staged burner and plain flow control."""
         mode = MODE_STAGED if mode == MODE_STAGED else MODE_STANDARD
         if mode == self.operating_mode:
-            return False
-        if self.ignition_state != "IDLE":
-            self.failed.emit(
-                "Operating mode",
-                "The ignition sequence is running. Zero all flows first.")
             return False
         self.operating_mode = mode
         self._log(f"Operating mode: {'staged (RQL)' if mode == MODE_STAGED else 'standard'}.")
@@ -1586,7 +1568,7 @@ class FlowSession(QObject):
         """Queue a normal command unless a priority zero holds this unit.
 
         Every ordinary setpoint the application issues -- typed, batched,
-        ramped, ignition, replayed -- passes through here, which is why the
+        ramped, replayed -- passes through here, which is why the
         recorder listens here; the zero commands are the only other thing it
         hears, and they travel on their own priority queue.  A command that is
         refused is not recorded: the sequence is what the rig was asked *and
@@ -2069,7 +2051,6 @@ class FlowSession(QObject):
 
         self._zero_action_active = True
         self._zero_locked_units.update(units)
-        self._set_ignition_state("IDLE")
         self._ramps.cancel_all()
         # A replay is a stream of setpoints like any other, and the zero lock
         # would block each one individually anyway; stopping it here means the
@@ -2264,7 +2245,7 @@ class FlowSession(QObject):
         self.zero_finished.emit(request, confirmed, errors)
 
     # ==================================================================== #
-    #  Ramps and the ignition sequence                                     #
+    #  Ramps                                                               #
     # ==================================================================== #
 
     def _emit_ramp_setpoint(self, unit, setpoint):
@@ -2275,7 +2256,7 @@ class FlowSession(QObject):
         for name in self._ramps.release(unit):
             if name == key:
                 continue
-            label = RAMP_LABELS.get(name) or roles.ROLE_LABELS.get(name, name)
+            label = roles.ROLE_LABELS.get(name, name)
             self._log(f"Unit {unit}: taken out of the running {label} ramp by "
                       "a newer command. Any other lines in it continue.")
 
@@ -2331,111 +2312,6 @@ class FlowSession(QObject):
         """Remember the complete input condition behind calculated targets."""
         self.autocalc_request = request
         return request
-
-    def _set_ignition_state(self, state):
-        if state != self.ignition_state:
-            self.ignition_state = state
-            self.ignition_changed.emit(state)
-
-    def ready_ignition(self, fuel_scale, air_scale, steps, interval):
-        """Ramp every assigned flow to a fraction of target, ready to light."""
-        # The view hides the ignition card in standard mode, but hiding a
-        # button while leaving its method callable is exactly the gap that a
-        # UDP command or a stale shortcut walks through.
-        if not self.is_staged:
-            self.failed.emit(
-                "Pre-ignition",
-                "The ignition sequence belongs to staged mode. Switch to "
-                "staged operation first.")
-            return False
-        if not self.target_flows:
-            self.failed.emit("Pre-ignition", "Calculate targets first.")
-            return False
-        if not self.is_monitoring:
-            self.failed.emit("Pre-ignition", "Start the monitor first.")
-            return False
-        if not (0 < fuel_scale <= 1) or not (0 < air_scale <= 1):
-            self.failed.emit(
-                "Pre-ignition", "Fuel% and Air% must be > 0 and ≤ 100.")
-            return False
-        if steps < 1 or interval < 0.05:
-            self.failed.emit(
-                "Pre-ignition", "Ramp steps ≥ 1 and interval ≥ 0.05 s.")
-            return False
-
-        self.pre_fuel_scale = fuel_scale
-        self.pre_air_scale = air_scale
-        legs = []
-        for key, target in self.target_flows.items():
-            unit = self.assignments.get(key)
-            if not unit:
-                continue
-            scale = fuel_scale if key in roles.FUEL_KEYS else air_scale
-            legs.append(RampLeg(unit, self.flow_for_role(key), target * scale))
-        if not legs:
-            self.failed.emit("Pre-ignition", "No assigned unit has a target.")
-            return False
-
-        self._set_ignition_state("PRE_IGNITION")
-        self.banner.emit(
-            f"PRE-IGNITION — ramping to {fuel_scale * 100:.0f}% fuel / "
-            f"{air_scale * 100:.0f}% air — ({steps} steps × {interval} s)",
-            'pre')
-        self._log(f"Pre-ignition: ramping to {fuel_scale * 100:.0f}% fuel, "
-                  f"{air_scale * 100:.0f}% air ({steps} x {interval} s).")
-        self._ramps.start(
-            'pre_ignition', legs, int(steps), float(interval),
-            guard=lambda: self.ignition_state == "PRE_IGNITION",
-            on_done=lambda completed: self._post(
-                self._pre_ignition_done, completed),
-            label="Pre-ignition")
-        return True
-
-    def _pre_ignition_done(self, completed):
-        if not completed or self.ignition_state != "PRE_IGNITION":
-            return
-        self.banner.emit("PRE-IGNITION COMPLETE — ready to ignite", 'pre')
-        self._log("Pre-ignition ramp complete — ready to ignite. ✓")
-
-    def ignite(self, steps, interval):
-        """Ramp from the pre-ignition fractions up to the full targets."""
-        if self.ignition_state != "PRE_IGNITION":
-            self.failed.emit("Ignite", "Pre-ignition first.")
-            return False
-        if steps < 1 or interval < 0.05:
-            self.failed.emit("Ignite", "Steps ≥ 1 and interval ≥ 0.05 s.")
-            return False
-
-        legs = []
-        for key, target in self.target_flows.items():
-            unit = self.assignments.get(key)
-            if not unit:
-                continue
-            scale = (self.pre_fuel_scale if key in roles.FUEL_KEYS
-                     else self.pre_air_scale)
-            legs.append(RampLeg(unit, target * scale, target))
-        if not legs:
-            self.failed.emit("Ignite", "No assigned unit has a target.")
-            return False
-
-        self._set_ignition_state("IGNITED")
-        self.banner.emit(
-            f"IGNITED — ramping to full target ({steps} steps × {interval} s)",
-            'ignited')
-        self._log(f"Ignite: ramping all flows to target "
-                  f"({steps} × {interval} s).")
-        self._ramps.start(
-            'ignition', legs, int(steps), float(interval),
-            guard=lambda: self.ignition_state == "IGNITED",
-            on_done=lambda completed: self._post(self._ignition_done, completed),
-            label="Ignition")
-        return True
-
-    def _ignition_done(self, completed):
-        if not completed or self.ignition_state != "IGNITED":
-            return
-        self.banner.emit("IGNITED — full target flows", 'ok')
-        self._log("Ignition ramp complete — at full target flows. ✓")
 
     def abort(self):
         """The abort button: zero everything, including air."""
@@ -2738,12 +2614,6 @@ class FlowSession(QObject):
         if not self.controllers_connected or not self.is_monitoring:
             self.failed.emit(
                 "Replay", "Connect the controllers and start the monitor first.")
-            return False
-        if self.ignition_state != "IDLE":
-            self.failed.emit(
-                "Replay",
-                "The ignition sequence is running. Zero all flows before "
-                "replaying a recording.")
             return False
         if self._zero_action_active or self._zero_locked_units:
             self.failed.emit("Replay", "A zero-flow command is still in force.")

@@ -8,7 +8,7 @@ something to it.  Nothing here waits on wall time.
 import threading
 import unittest
 
-from flow_controller.core.ramps import RampLeg, RampRunner, scaled_targets
+from flow_controller.core.ramps import RampLeg, RampRunner
 
 
 class Parking:
@@ -121,30 +121,6 @@ class RampRunnerTests(unittest.TestCase):
         self.assertTrue(done.wait(5.0))
         self.assertTrue(any('Ramp error' in entry for entry in self.logged))
         self.assertFalse(runner.is_active('ch4_pilot'))
-
-
-class GuardTests(unittest.TestCase):
-    """The predicate the ignition sequence rides on."""
-
-    def test_a_guard_that_goes_false_stops_the_ramp_where_it_is(self):
-        sent = []
-        allowed = {'value': True}
-        runner = RampRunner(lambda unit, value: sent.append((unit, value)),
-                            sleep=lambda _interval: allowed.update(value=False))
-        done = threading.Event()
-        runner.start('ignition', [RampLeg('A', 0.0, 10.0)], 4, 0.5,
-                     guard=lambda: allowed['value'],
-                     on_done=lambda completed: done.set())
-        self.assertTrue(done.wait(5.0))
-        # One step went out before the guard dropped, and no snap to target.
-        self.assertEqual(sent, [('A', 2.5)])
-
-
-class ScaledTargetTests(unittest.TestCase):
-    def test_fuels_and_everything_else_scale_separately(self):
-        scaled = scaled_targets({'ch4_pilot': 10.0, 'rich_air': 100.0},
-                                {'ch4_pilot'}, 0.5, 0.25)
-        self.assertEqual(scaled, {'ch4_pilot': 5.0, 'rich_air': 25.0})
 
 
 if __name__ == '__main__':

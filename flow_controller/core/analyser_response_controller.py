@@ -139,8 +139,6 @@ class AnalyserResponseController(QObject):
             raise ValueError("The flow safety controls are not armed.")
         if self.session.sequence_state != "idle" or self.session._ramps.active:
             raise ValueError("Finish sequences and ramps first.")
-        if self.session.ignition_state != "IDLE":
-            raise ValueError("Finish or abort the ignition sequence first.")
 
     def _require_fresh_flow(self):
         stamp = getattr(self.session, "_latest_timestamp", None)

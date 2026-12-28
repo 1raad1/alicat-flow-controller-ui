@@ -735,9 +735,8 @@ class UnitCard(QFrame):
             declared_ramp,
             "How fast this line may move, in SLPM per second. Every setpoint "
             "this application writes to the unit is walked at this rate -- "
-            "typed here, driven by the ignition sequence, or replayed from a "
-            "recording. 'step' writes the setpoint in one go and lets the "
-            "controller travel at its own pace.",
+            "typed here or replayed from a recording. 'step' writes the "
+            "setpoint in one go and lets the controller travel at its own pace.",
             self._emit_ramp_rate)
 
         # Ramping off outright defeats the pilot/air minimum move-time safety

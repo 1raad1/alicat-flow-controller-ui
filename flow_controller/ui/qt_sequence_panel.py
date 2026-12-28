@@ -1070,8 +1070,8 @@ class SequencePanel(QWidget):
         # How fast each line may move is not set here.  It is a property of the
         # controller and the plumbing behind it rather than of one recording, so
         # it is declared on the controller's own card in the operation tab and
-        # paces every setpoint that line is given -- typed, ignition, or
-        # replayed from here.
+        # paces every setpoint that line is given -- typed or replayed
+        # from here.
         hint = QLabel('Pick a track to edit it · drag a point to move it · '
                       'double-click to add or edit · right-click for exact '
                       'values and actions')
@@ -1262,8 +1262,8 @@ class SequencePanel(QWidget):
         so offer to start it here instead of sending the operator to another tab
         to find out what "connect the controllers and start the monitor" meant.
         Every other obstacle is the session's to report: it knows about the zero
-        lock, the ignition sequence and unassigned tracks, and its messages say
-        which one applied.
+        lock and unassigned tracks, and its messages say which
+        one applied.
 
         Public because the operation tab's quick-play list needs exactly this
         and would otherwise grow its own copy of the prompt -- two dialogs

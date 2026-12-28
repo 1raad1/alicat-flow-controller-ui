@@ -261,7 +261,7 @@ class CombustionCalculator:
     The methods are thin wrappers over the functions above.  They stay because
     the RQL auto-calculation takes a calculator to work through -- which is how
     a test substitutes one -- and because the older ``(nh3, h2, ch4)`` argument
-    order is what the ignition path and the CSV writer already call.
+    order is what the CSV writer already calls.
     """
 
     # Kept as class attributes: they were public, and a rig script reading
