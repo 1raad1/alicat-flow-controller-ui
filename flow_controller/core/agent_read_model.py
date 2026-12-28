@@ -1,21 +1,16 @@
-"""Read-only rig state for automation clients.
+"""A copied, read-only snapshot of the rig for the optimiser to record.
 
 This module deliberately has no Qt, serial, or controller dependency.  It turns
-the state already owned by :class:`FlowSession` into copied JSON-compatible
-data, and derives time-windowed observations from ``GraphHistory``.  A future
-MCP server can therefore expose these functions without gaining a route to the
-session's command queues.
+the state already owned by :class:`FlowSession` into JSON-compatible data, so
+a caller can read the rig without a route to the session's command queues.
 """
 
 from __future__ import annotations
 
-from bisect import bisect_left
 from datetime import datetime
-from itertools import islice
 import math
 
 from ..domain import roles
-from .graph_history import METRICS_BY_KEY
 
 
 TELEMETRY_FIELDS = {
@@ -173,130 +168,5 @@ def build_snapshot(session):
                     getattr(session, 'target_flows', {}) or {}).items()
             },
             'live_phi': live_phi,
-        },
-    }
-
-
-def _window_start(times, window_s):
-    if window_s is None:
-        return 0
-    try:
-        duration = float(window_s)
-    except (TypeError, ValueError) as exc:
-        raise ValueError('window_s must be a non-negative finite number') from exc
-    if not math.isfinite(duration) or duration < 0.0:
-        raise ValueError('window_s must be a non-negative finite number')
-    return bisect_left(times, times[-1] - duration)
-
-
-def windowed_history(history, *, window_s=None, units=None, metric_keys=None):
-    """Return copied graph history, trimmed to the most recent time window."""
-    units = list(history.units) if units is None else list(units)
-    keys = list(METRICS_BY_KEY) if metric_keys is None else list(metric_keys)
-    unknown = set(keys) - set(METRICS_BY_KEY)
-    if unknown:
-        raise ValueError(f"unknown metric key(s): {', '.join(sorted(unknown))}")
-
-    raw_times = history.times()
-    all_times = list(raw_times) if raw_times else []
-    total_times = len(all_times)
-    if window_s is not None and total_times:
-        global_start = _window_start(all_times, window_s)
-    elif window_s is not None:
-        # Still validate window_s even when history is empty.
-        _window_start([0.0], window_s)
-        global_start = 0
-    else:
-        global_start = 0
-
-    series = {}
-    end_s = None
-    for unit in units:
-        per_unit = {}
-        for key in keys:
-            raw_values = history.raw(unit, key)
-            count = min(len(raw_values), total_times) if raw_values else 0
-            if count == 0:
-                per_unit[key] = {'times_s': [], 'values': []}
-                continue
-            series_start = total_times - count
-            start = max(series_start, global_start)
-            val_offset = start - series_start
-            times = all_times[start:]
-            raw_len = len(raw_values)
-            val_start = raw_len - count + val_offset
-            values = list(islice(raw_values, val_start, None))
-            if times:
-                end_s = times[-1] if end_s is None else max(end_s, times[-1])
-            per_unit[key] = {'times_s': times, 'values': [_finite_or_none(v) for v in values]}
-        series[unit] = per_unit
-    return {'window_s': window_s, 'end_s': end_s, 'series': series}
-
-
-def flow_stability(history, unit, *, duration_s, tolerance):
-    """Whether ``flow`` has tracked ``sp`` continuously for ``duration_s``.
-
-    A true result requires a full, gap-free-enough historical window: the
-    oldest checked sample must be at or before the requested start.  Missing or
-    non-finite telemetry is never silently treated as stable.
-    """
-    try:
-        duration = float(duration_s)
-        allowed_error = float(tolerance)
-    except (TypeError, ValueError) as exc:
-        raise ValueError('duration_s and tolerance must be finite non-negative numbers') from exc
-    if (not math.isfinite(duration) or duration < 0.0 or
-            not math.isfinite(allowed_error) or allowed_error < 0.0):
-        raise ValueError('duration_s and tolerance must be finite non-negative numbers')
-
-    flow_times, flows = history.series(unit, 'flow')
-    sp_times, setpoints = history.series(unit, 'sp')
-    count = min(len(flow_times), len(sp_times), len(flows), len(setpoints))
-    if not count:
-        return {'stable': False, 'unit': unit, 'observed_s': 0.0, 'samples': 0,
-                'max_error': None, 'reason': 'no history'}
-    flow_times, flows, setpoints = (flow_times[-count:], flows[-count:], setpoints[-count:])
-    end_s = flow_times[-1]
-    start_s = end_s - duration
-    index = bisect_left(flow_times, start_s)
-    checked_times, checked_flows, checked_setpoints = (
-        flow_times[index:], flows[index:], setpoints[index:])
-    if not checked_times:
-        return {'stable': False, 'unit': unit, 'observed_s': 0.0, 'samples': 0,
-                'max_error': None, 'reason': 'no samples in window'}
-    observed_s = max(0.0, end_s - flow_times[0])
-    errors = []
-    for flow, setpoint in zip(checked_flows, checked_setpoints):
-        flow, setpoint = _finite_or_none(flow), _finite_or_none(setpoint)
-        if flow is None or setpoint is None:
-            return {'stable': False, 'unit': unit, 'observed_s': observed_s,
-                    'samples': len(checked_times), 'max_error': None,
-                    'reason': 'missing telemetry'}
-        errors.append(abs(flow - setpoint))
-    max_error = max(errors, default=None)
-    if flow_times[0] > start_s:
-        reason = 'insufficient history'
-    elif max_error is not None and max_error > allowed_error:
-        reason = 'outside tolerance'
-    else:
-        reason = 'stable'
-    return {'stable': reason == 'stable', 'unit': unit, 'observed_s': observed_s,
-            'samples': len(checked_times), 'max_error': max_error, 'reason': reason}
-
-
-def derive_state(session, *, duration_s, tolerance):
-    """Return role stability and current equivalence ratios from a session."""
-    phi = session.phi_values()
-    assignments = getattr(session, 'assignments', {}) or {}
-    return {
-        'phi': {'stage_1': _finite_or_none(phi[0]), 'stage_2': _finite_or_none(phi[1]),
-                'global': _finite_or_none(phi[2])},
-        'roles': {
-            role: (flow_stability(session.history, unit, duration_s=duration_s,
-                                  tolerance=tolerance) if unit else {
-                                      'stable': False, 'unit': None, 'observed_s': 0.0,
-                                      'samples': 0, 'max_error': None,
-                                      'reason': 'unassigned'})
-            for role, unit in assignments.items()
         },
     }

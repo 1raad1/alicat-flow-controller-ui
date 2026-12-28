@@ -138,7 +138,7 @@ class ZeroServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reconnect_honours_zero_locks(self):
         session = self.make_session()
-        session._watchdog_locked_units.add('A')
+        session._zero_locked_units.add('A')
         controller = FakeController([0.0])
 
         await session._restore_setpoints({'A': controller})

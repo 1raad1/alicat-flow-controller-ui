@@ -3,11 +3,11 @@
 The palette keeps the application recognisable as the same instrument while
 providing distinct hover, focus, pressed and disabled states.
 
-The whole window has one look, chosen in Settings.  *Frosted* leaves the
-window unpainted so the Windows 11 backdrop -- a blur of whatever is behind the
-window -- shows through, and every panel is a smoked sheet over it.  *Opaque*
+The whole window has one look, chosen in Settings.  *Opaque*, the default,
 paints the window in one plain colour and lifts the panels off it with a little
-white.  ``FROSTED`` says which is in force; it is false wherever the system
+white.  *Frosted* leaves the window unpainted so the Windows backdrop -- a blur
+of whatever is behind the window -- shows through, and every panel is a smoked
+sheet over it.  ``FROSTED`` says which is in force; it is false wherever the system
 cannot blur (older Windows, transparency effects off, another platform), so the
 rest of the view layer never has to ask.
 
@@ -283,7 +283,7 @@ def apply(config=None):
         RADIUS_INPUT=radius['input'],
     )
 
-    # -- Glass.  Frosted wherever the system can blur behind the window;
+    # -- Glass.  Frosted when chosen and the system can blur behind the window;
     #    asked here, once, so a machine that cannot do it gets a painted
     #    window rather than a see-through one with nothing behind it.  Before
     #    a QApplication exists the answer is no -- the window calls
@@ -646,17 +646,6 @@ QTabBar::tab:selected {{
     border-color: rgba(255, 255, 255, 44);
 }}
 #ControllerMenuButton::menu-indicator {{ width: 0; image: none; }}
-#AgentLaunchButton {{
-    min-width: 0;
-    padding: {scale(6)}px;
-    background-color: rgba(255, 255, 255, 10);
-    border: 1px solid rgba(255, 255, 255, 24);
-    border-radius: {RADIUS_CONTROL}px;
-}}
-#AgentLaunchButton:hover {{
-    background-color: rgba(255, 255, 255, 26);
-    border-color: rgba(255, 255, 255, 52);
-}}
 /* Every menu of commands: the appearance menu and the right-click menus. */
 QMenu {{
     background-color: {BG_CARD_ALT};

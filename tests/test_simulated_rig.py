@@ -1,10 +1,7 @@
 import asyncio
-from datetime import datetime, timedelta
 import math
 import unittest
 
-from flow_controller.core.agent_read_model import flow_stability
-from flow_controller.core.graph_history import GraphHistory
 from flow_controller.core.simulated_rig import SimulatedRig
 
 
@@ -43,23 +40,14 @@ class SimulatedRigTests(unittest.TestCase):
         self.assertEqual(reading['setpoint'], 4.0)
         self.assertGreater(reading['mass_flow'], 0.0)
 
-    def test_lagged_samples_drive_a_headless_stability_gate(self):
+    def test_lagged_flow_starts_off_its_setpoint_and_settles_on_it(self):
         rig = SimulatedRig(('A',), time_constant_s=1.0)
-        history = GraphHistory()
-        history.set_units(['A'])
-        started = datetime(2026, 8, 26, 12, 0)
         rig.set_setpoint('A', 2.0)
-        for generation in range(1, 9):
+        rig.advance(1.0)
+        self.assertGreater(abs(rig.samples()['A']['internal_error']), 0.05)
+        for _ in range(7):
             rig.advance(1.0)
-            history.push(generation, started + timedelta(seconds=generation - 1),
-                         rig.samples())
-            if generation == 1:
-                self.assertFalse(
-                    flow_stability(history, 'A', duration_s=0.0,
-                                   tolerance=0.05)['stable'])
-        settled = flow_stability(history, 'A', duration_s=1.0, tolerance=0.05)
-        self.assertTrue(settled['stable'])
-        self.assertEqual(settled['reason'], 'stable')
+        self.assertLess(abs(rig.samples()['A']['internal_error']), 0.05)
 
     def test_invalid_clock_and_units_fail_explicitly(self):
         with self.assertRaises(ValueError):

@@ -1023,7 +1023,6 @@ class QtOptimiserTests(unittest.TestCase):
         self.app.processEvents()
         self.assertIs(window.optimiser, old_controller)
         self.assertEqual(window.optimiser_pane.inputs["no"].text(), "123")
-        self.assertFalse(hasattr(window, "agent_manager"))
 
 
 if __name__ == "__main__":

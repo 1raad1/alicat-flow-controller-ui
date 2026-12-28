@@ -300,7 +300,6 @@ class QtUiTests(unittest.TestCase):
         # Saved sequences are listed once, in the window's sidebar.
         self.assertFalse(hasattr(tab, '_sequence_card'))
         self.assertFalse(hasattr(tab, 'saved_list'))
-        self.assertFalse(hasattr(tab, '_experiment_plan_card'))
         sizes = tab._columns_splitter.sizes()
         self.assertGreaterEqual(sizes[0] / sum(sizes), 0.39)
 
@@ -438,8 +437,6 @@ class QtUiTests(unittest.TestCase):
         self.assertEqual(window._nav_tabs.tabText(5), 'Bayesian Optimiser')
         self.assertFalse(window.operation_tab.isAncestorOf(window.optimiser_pane))
         self.assertFalse(hasattr(window.operation_tab, 'optimiser_pane'))
-        self.assertFalse(hasattr(window, 'agent_manager'))
-        self.assertFalse(hasattr(window, 'agent_gateway'))
         self.assertFalse(window.optimiser_pane.ask_button.isEnabled())
         window.close()
         self.app.processEvents()

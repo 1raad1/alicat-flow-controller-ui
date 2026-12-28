@@ -152,8 +152,19 @@ class ShellTests(unittest.TestCase):
         self.assertIn(f'v{APP_VERSION}', shown)
         self.assertIn('Flow Controller', shown)
 
-    def test_the_window_is_frosted_wherever_windows_can_blur(self):
-        config = qt_config.defaults()
+    def test_the_window_is_opaque_until_the_transparent_tint_is_chosen(self):
+        for method in ('backdrop', 'accent'):
+            with patch.object(qt_win_frame, 'frost_method',
+                              return_value=method):
+                theme.apply(qt_config.defaults())
+                self.assertFalse(theme.FROSTED)
+                self.assertIsNone(theme.FROST_TINT)
+                self.assertEqual(self._painted_alpha(
+                    GlassBackdrop(see_through=True)), 255)
+
+    def test_the_transparent_window_is_frosted_wherever_windows_can_blur(self):
+        config = dict(qt_config.defaults(), opaque=False)
+        theme.apply(config)
         glass = config['glass']
         # The offscreen platform has no compositor to blur behind the window.
         self.assertIsNone(qt_win_frame.frost_method())
@@ -265,7 +276,7 @@ class ShellTests(unittest.TestCase):
         self.assertFalse(window._mode_button.icon().isNull())
         self.assertEqual(
             [action.text() for action in window.appearance_menu().actions()],
-            ['Dark', 'Light', '', 'Opaque window', '',
+            ['Dark', 'Light', '', 'Transparent tint', '',
              'Keyboard shortcuts…'])
         self.assertIn('Dark', self._ticked(window))
         self.assertNotIn('Light', self._ticked(window))
@@ -305,12 +316,12 @@ class ShellTests(unittest.TestCase):
         self.assertIn('rgba(255, 255, 255, 24)', theme.STYLESHEET)
         self.assertEqual(json.loads(saved.read_text())['mode'], 'dark')
 
-    def test_the_window_can_be_made_opaque_from_the_menu(self):
+    def test_the_transparent_tint_is_chosen_from_the_menu(self):
         window = self.window
         saved = self.folder / 'ui_theme.json'
         # Where Windows cannot blur behind the window there is no choice.
-        entry = self._entry(window, 'Opaque window')
-        self.assertTrue(entry.isChecked())
+        entry = self._entry(window, 'Transparent tint')
+        self.assertFalse(entry.isChecked())
         self.assertFalse(entry.isEnabled())
 
         with patch.object(qt_win_frame, 'frost_method',
@@ -318,12 +329,25 @@ class ShellTests(unittest.TestCase):
                 patch.object(qt_win_frame, 'set_backdrop') as backdrop, \
                 patch.object(window, '_run_is_live', return_value=False):
             theme.apply()
-            self.assertTrue(theme.FROSTED)
-            entry = self._entry(window, 'Opaque window')
+            self.assertFalse(theme.FROSTED)
+            menu = window.appearance_menu()
+            self.assertIsNone(menu.tint_slider)
+            entry = self._entry(window, 'Transparent tint')
             self.assertTrue(entry.isEnabled())
             self.assertFalse(entry.isChecked())
 
             entry.trigger()
+            self.assertFalse(theme.OPAQUE)
+            self.assertTrue(theme.FROSTED)
+            self.assertEqual(backdrop.call_args.args, (window, True, True))
+            self.assertEqual(json.loads(saved.read_text()), {'opaque': False})
+            self.assertIn('QMainWindow { background: transparent; }',
+                          theme.STYLESHEET)
+            self.assertIn('Transparent tint', self._ticked(window))
+            menu = window.appearance_menu()
+            self.assertIsNotNone(menu.tint_slider)
+
+            self._entry(window, 'Transparent tint').trigger()
             self.assertTrue(theme.OPAQUE)
             self.assertFalse(theme.FROSTED)
             self.assertIsNone(theme.FROST_TINT)
@@ -333,13 +357,6 @@ class ShellTests(unittest.TestCase):
                              theme.STYLESHEET)
             self.assertEqual(self._painted_alpha(
                 GlassBackdrop(see_through=True)), 255)
-            self.assertIn('Opaque window', self._ticked(window))
-
-            self._entry(window, 'Opaque window').trigger()
-            self.assertFalse(theme.OPAQUE)
-            self.assertTrue(theme.FROSTED)
-            self.assertEqual(backdrop.call_args.args, (window, True, True))
-            self.assertEqual(json.loads(saved.read_text()), {'opaque': False})
 
     def test_the_tint_is_a_slider_in_the_menu(self):
         window = self.window
@@ -352,7 +369,7 @@ class ShellTests(unittest.TestCase):
         with patch.object(qt_win_frame, 'frost_method',
                           return_value='accent'), \
                 patch.object(qt_win_frame, 'set_backdrop'):
-            theme.apply()
+            theme.apply(dict(theme.CONFIG, opaque=False))
             low, high = theme.FROST_ALPHA_RANGE['accent']
             menu = window.appearance_menu()
             slider = menu.tint_slider
@@ -412,7 +429,7 @@ class ShellTests(unittest.TestCase):
         # a little tint of its own, and the slider can take it to none.
         with patch.object(qt_win_frame, 'frost_method',
                           return_value='backdrop'):
-            theme.apply(qt_config.defaults())
+            theme.apply(dict(qt_config.defaults(), opaque=False))
             self.assertEqual(theme.FROST_TINT[3], glass['backdrop_alpha'])
             self.assertEqual(theme.TINT, round(
                 100 * glass['backdrop_alpha']
@@ -427,14 +444,6 @@ class ShellTests(unittest.TestCase):
         # that is not a number is the configured look.
         self.assertIsNone(qt_config.save_appearance(tint=140))
         self.assertEqual(json.loads(saved.read_text())['tint'], 100)
-
-        # A file from when the slider was called Blur is still read, and is
-        # written back under the new name.
-        saved.write_text(json.dumps({'blur': 35}))
-        self.assertEqual(qt_config.load()[0]['tint'], 35)
-        self.assertIsNone(qt_config.save_appearance(opaque=False))
-        self.assertEqual(json.loads(saved.read_text()),
-                         {'tint': 35, 'opaque': False})
         self.assertEqual(theme.frost_alpha(glass, 'accent', 'lots'),
                          glass['frost_alpha'])
         self.assertEqual(theme.frost_alpha(glass, None, 80), 0)
@@ -742,15 +751,15 @@ class ShellTests(unittest.TestCase):
 
         # Two choices made during the run are both kept.
         window.toggle_mode()
-        window.set_opaque(True)
+        window.set_opaque(False)
         self.assertEqual(json.loads(saved.read_text()),
-                         {'mode': 'light', 'opaque': True})
+                         {'mode': 'light', 'opaque': False})
         self.assertEqual(theme.MODE, 'dark')
-        self.assertFalse(theme.OPAQUE)
+        self.assertTrue(theme.OPAQUE)
         with patch.object(window, '_run_is_live', return_value=False):
             window._rebuild_if_still_idle()
         self.assertEqual(theme.MODE, 'light')
-        self.assertTrue(theme.OPAQUE)
+        self.assertFalse(theme.OPAQUE)
         self.assertIsNot(window._tabs, tabs)
         self.assertFalse(window._theme_pending)
 
@@ -769,12 +778,12 @@ class ShellTests(unittest.TestCase):
         self.assertEqual(qt_config.resolved(config)['colors']['accent'],
                          qt_config.defaults()['light']['colors']['accent'])
         # The opaque choice is saved beside it, each leaving the other.
-        self.assertIsNone(qt_config.save_appearance(opaque=True))
+        self.assertIsNone(qt_config.save_appearance(opaque=False))
         self.assertEqual(json.loads(saved.read_text()),
-                         {'mode': 'light', 'opaque': True,
+                         {'mode': 'light', 'opaque': False,
                           'colors': {'accent': '#123456'}})
-        self.assertTrue(qt_config.load()[0]['opaque'])
-        self.assertFalse(qt_config.defaults()['opaque'])
+        self.assertFalse(qt_config.load()[0]['opaque'])
+        self.assertTrue(qt_config.defaults()['opaque'])
         saved.write_text('not json')
         self.assertIsNone(qt_config.save_mode('dark'))
         self.assertEqual(json.loads(saved.read_text()), {'mode': 'dark'})

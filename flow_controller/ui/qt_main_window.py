@@ -215,8 +215,7 @@ class MainWindow(QMainWindow):
         #: Whether the hold in progress was started by the key.
         self._key_hold = False
         # The campaign and fitting worker outlive widgets replaced by a theme
-        # rebuild. No embedded agent, live-control authority or IPC server is
-        # started by the desktop application.
+        # rebuild.
         self.optimiser = OptimiserController(
             self.session, self, preferences=QSettings('FlowController', 'Optimiser'))
         self.camera = DirectCamera(self)
@@ -348,7 +347,7 @@ class MainWindow(QMainWindow):
         self._log_button.clicked.connect(self._toggle_logging)
         row.addWidget(self._log_button)
 
-        # Settings: light or dark, frosted or opaque, how frosted, and the
+        # Settings: light or dark, opaque or frosted, how frosted, and the
         # keys of the batch commands.
         mode = QPushButton()
         mode.setObjectName('IconButton')
@@ -1217,14 +1216,16 @@ class MainWindow(QMainWindow):
                 lambda _checked=False, mode=mode: self.set_mode(mode))
         menu.addSeparator()
         can_frost = qt_win_frame.can_frost()
-        opaque = menu.addAction('Opaque window')
-        opaque.setCheckable(True)
+        frosted = can_frost and not self._wanted_opaque()
+        transparent = menu.addAction('Transparent tint')
+        transparent.setCheckable(True)
         # Where Windows cannot blur behind the window there is no choice.
-        opaque.setChecked(self._wanted_opaque() or not can_frost)
-        opaque.setEnabled(can_frost)
-        opaque.triggered.connect(self.set_opaque)
+        transparent.setChecked(frosted)
+        transparent.setEnabled(can_frost)
+        transparent.triggered.connect(
+            lambda checked=False: self.set_opaque(not checked))
         menu.tint_slider = None
-        if can_frost and not self._wanted_opaque():
+        if frosted:
             menu.addAction(self._tint_row(menu))
         menu.addSeparator()
         menu.addAction('Keyboard shortcuts…').triggered.connect(

@@ -34,8 +34,7 @@ from .csv_logger import CsvLogger, resolve_path
 from .mexa_controller import MexaController
 from .graph_history import GraphHistory
 from .history_export import HistoryExporter
-from .agent_read_model import build_snapshot, derive_state, windowed_history
-from .experiment_plan_controller import ExperimentPlanController
+from .agent_read_model import build_snapshot
 from .ramps import RampLeg, RampRunner
 from .sequence import (DEADBAND_FLOOR, DEADBAND_FRACTION, SETTLE_TOLERANCE,
                        TICK_S, Sequence, SequencePlayer, SequenceRecorder,
@@ -263,8 +262,8 @@ class FlowSession(QObject):
         self.autocalc_available = True
         self.autocalc_config = None
         # The last complete condition used by Auto-Calculate. Keeping the
-        # inputs beside the targets lets an agent change one field (for
-        # example phi_stage1) without guessing the remaining condition.
+        # inputs beside the targets lets the optimiser and the analyser check
+        # start from the whole condition instead of guessing part of it.
         self.autocalc_request = None
 
         # -- monitoring state --
@@ -297,11 +296,6 @@ class FlowSession(QObject):
 
         # -- safety state --
         self._zero_locked_units = set()
-        # A plan watchdog keeps its targets locked after the monitor confirms
-        # zero, until the GUI thread has stopped the replay and marked the plan
-        # aborted. This prevents queued GUI timer work from racing the abort
-        # when the event loop recovers from a stall.
-        self._watchdog_locked_units = set()
         self._zero_action_active = False
         self._active_zero_request = None
         self._deferred_zero_request = None
@@ -355,7 +349,6 @@ class FlowSession(QObject):
         self._replay_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._replay_timer.setInterval(max(20, int(TICK_S * 1000)))
         self._replay_timer.timeout.connect(self._sequence_tick)
-        self.experiment_plans = ExperimentPlanController(self, self)
 
     # ==================================================================== #
     #  Thread marshalling and narration                                    #
@@ -1431,7 +1424,7 @@ class FlowSession(QObject):
         for unit, controller in controllers.items():
             await self._service_zero_requests(controllers)
             wanted = self._last_sp.get(unit, 0.0)
-            if unit in self._zero_locked_units or unit in self._watchdog_locked_units:
+            if unit in self._zero_locked_units:
                 wanted = 0.0
                 self._last_sp[unit] = 0.0
             limit_error = self._setpoint_limit_error(unit, wanted)
@@ -1476,8 +1469,7 @@ class FlowSession(QObject):
         A zero requested during the write has already set that to zero, and the
         value from before the zero must not replace it.
         """
-        if (unit not in self._zero_locked_units
-                and unit not in self._watchdog_locked_units):
+        if unit not in self._zero_locked_units:
             self._last_sp[unit] = setpoint
 
     async def _write_pending_setpoints(self, controllers, timeout_counts):
@@ -1502,8 +1494,7 @@ class FlowSession(QObject):
                     f"Unit {unit}: queued SP {setpoint!r} dropped before write; "
                     f"{limit_error}.")
                 continue
-            if (unit in self._zero_locked_units
-                    or unit in self._watchdog_locked_units) and setpoint > 0.0:
+            if unit in self._zero_locked_units and setpoint > 0.0:
                 self._log(
                     f"Unit {unit}: nonzero setpoint blocked by active zero command.")
                 continue
@@ -1611,8 +1602,7 @@ class FlowSession(QObject):
             self._log(f"Unit {unit}: SP {value:.3f} SLPM rejected; command "
                       f"ceiling is {maximum:.3f} SLPM.")
             return False
-        if (unit in self._zero_locked_units
-                or unit in self._watchdog_locked_units) and value > 0.0:
+        if unit in self._zero_locked_units and value > 0.0:
             return False
         self.setpoint_queue.put((unit, value))
         self._note_setpoint(unit, value)
@@ -1997,15 +1987,6 @@ class FlowSession(QObject):
         """A copied read-only description of the current rig configuration."""
         return build_snapshot(self)
 
-    def read_history(self, *, window_s=None, units=None, metric_keys=None):
-        """Copied graph history for a caller that must not touch its deques."""
-        return windowed_history(
-            self.history, window_s=window_s, units=units, metric_keys=metric_keys)
-
-    def read_derived_state(self, *, duration_s, tolerance):
-        """Current phi values and role-by-role flow tracking over a window."""
-        return derive_state(self, duration_s=duration_s, tolerance=tolerance)
-
     def clear_history(self):
         """Throw away the plotted history and restart its time axis.
 
@@ -2045,7 +2026,7 @@ class FlowSession(QObject):
     def zero_all(self):
         return self.request_zero(include_air=True)
 
-    def make_zero_request(self, *, include_air, scope=None):
+    def make_zero_request(self, *, include_air):
         """Snapshot the currently selected units for a priority zero."""
         unit_gases = [
             (unit, gas) for unit, (gas, zone) in self.selection.items()
@@ -2054,45 +2035,8 @@ class FlowSession(QObject):
         ]
         units = select_zero_units(unit_gases, include_air=include_air)
         return ZeroRequest(
-            scope=scope or ("all" if include_air else "fuel"),
+            scope="all" if include_air else "fuel",
             units=tuple(units))
-
-    def enqueue_watchdog_zero(self, request, reason):
-        """Enqueue a verified zero from a non-Qt deadline watchdog.
-
-        Only the serial monitor loop touches hardware. ``Queue`` and the ramp
-        runner are thread-safe, so this method can pre-empt writes even while
-        Qt's event loop is blocked. GUI narration is posted for later.
-        """
-        if not isinstance(request, ZeroRequest) or not request.units:
-            return False
-        units = tuple(request.units)
-        self._zero_action_active = True
-        self._active_zero_request = request
-        self._zero_locked_units.update(units)
-        self._watchdog_locked_units.update(units)
-        self._ramps.cancel_all()
-        for unit in units:
-            self._last_sp[unit] = 0.0
-        self._zero_request_queue.put(request)
-        self._wake_monitor()
-        self._post(self._announce_watchdog_zero, request, str(reason))
-        return True
-
-    def _announce_watchdog_zero(self, request, reason):
-        self._set_ignition_state("IDLE")
-        self._set_estop_armed(False)
-        for unit in request.units:
-            self._note_setpoint(unit, 0.0)
-        self.banner.emit("PLAN TIMEOUT — VERIFIED ZERO IN PROGRESS", 'danger')
-        self._log(
-            f"Experiment-plan watchdog fired: {reason} Priority zero queued "
-            f"for Unit(s) {', '.join(request.units)}.")
-        self.zero_started.emit(request)
-
-    def release_watchdog_zero_lock(self, units):
-        """Release the temporary recovery lock after Qt has stopped the plan."""
-        self._watchdog_locked_units.difference_update(units)
 
     def request_zero(self, *, include_air):
         """Command an immediate verified zero without dropping the connection.
@@ -2297,9 +2241,9 @@ class FlowSession(QObject):
         self._emergency_stop_active = False
         self._zero_locked_units.difference_update(request.units)
         self._set_estop_armed(self.controllers_connected)
-        if request.scope == "all" or request.scope.endswith("_all"):
+        if request.scope == "all":
             scope_label = "ALL FLOWS"
-        elif request.scope == "fuel" or request.scope.endswith("_fuel"):
+        elif request.scope == "fuel":
             scope_label = "FUEL FLOWS"
         else:
             scope_label = "LIMIT ENFORCEMENT"
@@ -3169,7 +3113,6 @@ class FlowSession(QObject):
         """Stop everything in the order that leaves the rig safest."""
         if not self.history_export.shutdown():
             return False
-        self.experiment_plans.shutdown()
         self._ramps.cancel_all()
         self.stop_replay(reason="cancelled at shutdown")
         self._replay_timer.stop()

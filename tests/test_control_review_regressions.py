@@ -1,4 +1,4 @@
-"""Regressions for verified plan aborts and declared ramp durations."""
+"""Regressions for deferred verified zeros and declared ramp durations."""
 
 import asyncio
 import os
@@ -11,9 +11,6 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from PySide6.QtWidgets import QApplication
 
-from flow_controller.core.experiment_plan import (
-    AbortProcedure, ExperimentPlan, PlanStage,
-)
 from flow_controller.core.session import (
     DEFERRED_ZERO_TIMEOUT_S, FlowSession, MAX_RAMP_STEPS,
 )
@@ -51,12 +48,6 @@ class ControlReviewRegressionTests(unittest.TestCase):
         self.addCleanup(coroutine.close)
         return Future()
 
-    def start_plan(self):
-        plan = ExperimentPlan('abort test', AbortProcedure('zero_all'), (
-            PlanStage('wait', {'nh3_rich': 1.0}, min_dwell_s=5, timeout_s=30),))
-        self.assertTrue(self.session.experiment_plans.set_plan(plan))
-        self.assertTrue(self.session.experiment_plans.start())
-
     def complete_zero(self):
         events = []
 
@@ -89,11 +80,10 @@ class ControlReviewRegressionTests(unittest.TestCase):
         self.assertEqual(self.session._last_sp['A'], 0.0)
         self.assertEqual(self.failures, [])
 
-    def test_monitor_stop_defers_plan_zero_until_serial_handles_close(self):
-        self.start_plan()
+    def test_zero_after_monitor_stop_waits_until_serial_handles_close(self):
         self.session.setpoint_queue.put(('B', 2.0))
         self.session.stop_monitoring()
-        self.assertEqual(self.session.experiment_plans.state, 'aborted')
+        self.session.zero_all()
         self.assertTrue(self.session._zero_action_active)
         self.assertIn('A', self.session._zero_locked_units)
         self.assertFalse(self.session.queue_setpoint('A', 2.0))
@@ -106,10 +96,10 @@ class ControlReviewRegressionTests(unittest.TestCase):
         self.assertEqual(self.session.setpoint_queue.get_nowait(), ('B', 2.0))
         self.assertTrue(self.session.setpoint_queue.empty())
 
-    def test_reconnect_waits_for_plan_abort_zero(self):
-        self.start_plan()
+    def test_reconnect_waits_for_deferred_zero(self):
         self.assertTrue(self.session.restart_connection())
-        self.assertEqual(self.session.experiment_plans.state, 'aborted')
+        self.assertTrue(self.session._request_zero_units(
+            ['A'], scope='zone', scope_label='test'))
         self.assertTrue(self.session._restart_pending)
         self.assertEqual(self.jobs, [])
         future = self.session._monitor_future
@@ -121,8 +111,9 @@ class ControlReviewRegressionTests(unittest.TestCase):
             restart.assert_called_once_with()
         self.assertTrue(self.session.setpoint_queue.empty())
 
-    def test_disconnect_still_executes_already_requested_plan_abort(self):
-        self.start_plan()
+    def test_disconnect_still_executes_already_requested_zero(self):
+        self.session.stop_monitoring()
+        self.session.zero_all()
         self.session.disconnect_all()
         self.assertFalse(self.session.controllers_connected)
         future = self.session._monitor_future
@@ -132,8 +123,8 @@ class ControlReviewRegressionTests(unittest.TestCase):
         self.assertFalse(self.session.estop_armed)
 
     def test_serial_close_error_does_not_discard_deferred_zero(self):
-        self.start_plan()
         self.session.stop_monitoring()
+        self.session.zero_all()
         future = self.session._monitor_future
         future.set_exception(OSError('connection lost'))
         self.session._on_monitor_done(future)
@@ -147,8 +138,8 @@ class ControlReviewRegressionTests(unittest.TestCase):
         return finished
 
     def test_deferred_zero_timer_runs_while_waiting_for_monitor(self):
-        self.start_plan()
         self.session.stop_monitoring()
+        self.session.zero_all()
         self.assertIsNotNone(self.session._deferred_zero_request)
         self.assertTrue(self.session._deferred_zero_timer.isActive())
         self.assertEqual(self.session._deferred_zero_timer.interval(),
@@ -156,8 +147,8 @@ class ControlReviewRegressionTests(unittest.TestCase):
 
     def test_deferred_zero_times_out_when_monitor_never_closes(self):
         finished = self.record_zero_finished()
-        self.start_plan()
         self.session.stop_monitoring()
+        self.session.zero_all()
         units = self.session._deferred_zero_request.units
         self.session._deferred_zero_timed_out()
         self.assertEqual(len(finished), 1)
@@ -180,8 +171,8 @@ class ControlReviewRegressionTests(unittest.TestCase):
 
     def test_monitor_closing_after_timeout_sends_no_late_zero(self):
         finished = self.record_zero_finished()
-        self.start_plan()
         self.session.stop_monitoring()
+        self.session.zero_all()
         self.session._deferred_zero_timed_out()
         future = self.session._monitor_future
         future.set_result(None)
@@ -193,8 +184,8 @@ class ControlReviewRegressionTests(unittest.TestCase):
         self.assertEqual(self.session._last_sp['A'], 0.0)
 
     def test_restart_after_deferred_zero_timeout_still_reopens_port(self):
-        self.start_plan()
         self.session.stop_monitoring()
+        self.session.zero_all()
         self.session._deferred_zero_timed_out()
         self.assertTrue(self.session.restart_connection())
         self.assertTrue(self.session._restart_pending)
@@ -207,8 +198,8 @@ class ControlReviewRegressionTests(unittest.TestCase):
 
     def test_timely_monitor_close_cancels_deferred_zero_timeout(self):
         finished = self.record_zero_finished()
-        self.start_plan()
         self.session.stop_monitoring()
+        self.session.zero_all()
         future = self.session._monitor_future
         future.set_result(None)
         self.session._on_monitor_done(future)

@@ -211,9 +211,9 @@ class HistoryExportUiTests(unittest.TestCase):
         self.exporter.can_shutdown = False
         event = QCloseEvent()
         try:
-            with patch.object(self.session.experiment_plans, 'shutdown') as plans:
+            with patch.object(self.session._worker, 'shutdown') as shutdown:
                 window.closeEvent(event)
-                plans.assert_not_called()
+                shutdown.assert_not_called()
             self.assertFalse(event.isAccepted())
         finally:
             self.exporter.can_shutdown = True

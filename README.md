@@ -138,13 +138,13 @@ For a package installation, use `python -m pip install -e ".[pressure]"`.
 5. Select those controllers and click **Connect Selected**. Connecting starts the live readings;
    confirm that they are plausible. It also sets every one of those controllers to zero flow,
    including when you connect again after a **Disconnect**
-   ([`session.py:1062`](flow_controller/core/session.py#L1062)). **Disconnect** stops the readings.
+   ([`session.py:1055`](flow_controller/core/session.py#L1055)). **Disconnect** stops the readings.
 6. Open **Operation** to enter set points, start logging or run a saved sequence.
 
 | Rule | Value | Code |
 | --- | --- | --- |
-| Default baud rate | 57,600 | [`session.py:94`](flow_controller/core/session.py#L94) |
-| Addresses probed by a scan | `A` to `Z` | [`session.py:48`](flow_controller/core/session.py#L48) |
+| Default baud rate | 57,600 | [`session.py:93`](flow_controller/core/session.py#L93) |
+| Addresses probed by a scan | `A` to `Z` | [`session.py:47`](flow_controller/core/session.py#L47) |
 | Gas list offered for a controller | the table that device reports | [`discovery.py:123`](flow_controller/services/discovery.py#L123) |
 
 The application does not reconfigure the instruments, so every device on the bus must already use
@@ -156,7 +156,7 @@ before treating a failed scan as a wiring fault.
 ### 2.1 Operating modes
 
 The application starts in **Standard** mode on every launch
-([`session.py:323`](flow_controller/core/session.py#L323)). Connecting a full RQL assignment does
+([`session.py:317`](flow_controller/core/session.py#L317)). Connecting a full RQL assignment does
 not switch modes.
 
 | Mode | Use it for | Calculations |
@@ -184,7 +184,7 @@ The staged target-flow calculator is enabled for two assignments, each with exac
 
 The calculator takes thermal input, H2 fraction by volume, Stage 1 fuel split, Stage 1 phi and
 global phi, and evaluates the flow targets of [Section 3.5](#35-flow-targets). It stores the
-targets and sends nothing ([`session.py:2379`](flow_controller/core/session.py#L2379)). Review them
+targets and sends nothing ([`session.py:2323`](flow_controller/core/session.py#L2323)). Review them
 before using **Set all flows**.
 
 ### 2.2 Interface
@@ -201,13 +201,13 @@ before using **Set all flows**.
 **Window.** There is no title bar. The first row holds the tabs, the logging state, the appearance
 button and the minimise, maximise and close buttons. Drag an empty part of that row, or
 the name at the top of the sidebar, to move the window, and drag an edge or a corner to resize it
-([`qt_main_window.py:450`](flow_controller/ui/qt_main_window.py#L450), [`qt_win_frame.py:341`](flow_controller/ui/qt_win_frame.py#L341)). Off Windows
+([`qt_main_window.py:449`](flow_controller/ui/qt_main_window.py#L449), [`qt_win_frame.py:341`](flow_controller/ui/qt_win_frame.py#L341)). Off Windows
 the system's own title bar is kept ([`qt_win_frame.py:138`](flow_controller/ui/qt_win_frame.py#L138)).
 
 | In the first row | Shows | Click to | Code |
 | --- | --- | --- | --- |
-| Logging state | **Not logging**, in amber while monitoring runs with no log open. **REC** and the file name while a log is being written. | start or stop the log | [`qt_main_window.py:1039`](flow_controller/ui/qt_main_window.py#L1039) |
-| Gear | | open the appearance menu: **Dark**, **Light**, **Opaque window** and **Tint** | [`qt_main_window.py:1206`](flow_controller/ui/qt_main_window.py#L1206) |
+| Logging state | **Not logging**, in amber while monitoring runs with no log open. **REC** and the file name while a log is being written. | start or stop the log | [`qt_main_window.py:1038`](flow_controller/ui/qt_main_window.py#L1038) |
+| Gear | | open the appearance menu: **Dark**, **Light**, **Transparent tint** and **Tint** | [`qt_main_window.py:1205`](flow_controller/ui/qt_main_window.py#L1205) |
 
 **Sidebar.** Drag its right edge to set its width, from 216 to 460 pixels at the default scale
 ([`qt_sidebar.py:40`](flow_controller/ui/qt_sidebar.py#L40)).
@@ -218,7 +218,7 @@ the system's own title bar is kept ([`qt_win_frame.py:138`](flow_controller/ui/q
 | **Camera** | **Open** shows a small camera view with a **Live view** button. **Camera tab** opens the full controls. | [`qt_sidebar.py:650`](flow_controller/ui/qt_sidebar.py#L650) |
 | **Sequences** | every saved sequence, newest first, with its duration and keyframe count. Point at a row for its rename and delete buttons, or right-click it ([Section 2.4](#24-sequences)). | [`qt_sidebar.py:106`](flow_controller/ui/qt_sidebar.py#L106) |
 | **Links** | state of the Alicat bus, the MEXA analyser, the LabVIEW UDP listener and the camera. Click a row to open the tab that manages it. | [`qt_sidebar.py:734`](flow_controller/ui/qt_sidebar.py#L734) |
-| **Send and stop** | **Set all flows**, with the number of set-point fields not yet sent, above **Zero fuel** and **Zero all**. Each has its function key at its right-hand edge, and **Set all flows** has **Ramp off** or **Ramp on** before its key ([Section 2.3](#23-controls-and-safety)). | [`qt_main_window.py:552`](flow_controller/ui/qt_main_window.py#L552), [`qt_main_window.py:1072`](flow_controller/ui/qt_main_window.py#L1072) |
+| **Send and stop** | **Set all flows**, with the number of set-point fields not yet sent, above **Zero fuel** and **Zero all**. Each has its function key at its right-hand edge, and **Set all flows** has **Ramp off** or **Ramp on** before its key ([Section 2.3](#23-controls-and-safety)). | [`qt_main_window.py:551`](flow_controller/ui/qt_main_window.py#L551), [`qt_main_window.py:1071`](flow_controller/ui/qt_main_window.py#L1071) |
 
 **Controller rows.** A row is shaded from its left edge by the flow as a share of the span of the
 bar on the controller's card, with a mark on the lower edge at the set point the controller reports
@@ -230,21 +230,21 @@ MAX FLOW and the ramp apply ([Section 2.3](#23-controls-and-safety)). An amber e
 has not been sent, and **Set all flows** counts it. A red edge means it is not a number
 ([`qt_sidebar.py:252`](flow_controller/ui/qt_sidebar.py#L252)).
 
-**Look.** The window is frosted glass, in dark or light mode. The gear button in the first row
-opens the settings menu. **Dark** and **Light** choose the mode. **Opaque window** paints the
-window in its own background colour, with nothing showing through. **Tint** is a slider, shown
-while **Opaque window** is not ticked, for how much the frosted window hides of what is behind
-it. The choices are kept in `ui_theme.json`
-([`qt_config.py:323`](flow_controller/ui/qt_config.py#L323)). There are no other appearance
-settings. A mode, or **Opaque window**, chosen while controllers are connected, or while
+**Look.** The window is opaque, in dark or light mode. The gear button in the first row
+opens the settings menu. **Dark** and **Light** choose the mode. **Transparent tint** turns the
+window into frosted glass, with a tinted blur of what is behind it showing through. **Tint** is a
+slider, shown while **Transparent tint** is ticked, for how much the frosted window hides of what
+is behind it. The choices are kept in `ui_theme.json`
+([`qt_config.py:314`](flow_controller/ui/qt_config.py#L314)). There are no other appearance
+settings. A mode, or **Transparent tint**, chosen while controllers are connected, or while
 monitoring, logging or a sequence is running, is saved at once and applied when that stops
-([`qt_main_window.py:1319`](flow_controller/ui/qt_main_window.py#L1319)). **Tint** is
+([`qt_main_window.py:1320`](flow_controller/ui/qt_main_window.py#L1320)). **Tint** is
 applied as the slider is dragged, at any time
-([`qt_main_window.py:1292`](flow_controller/ui/qt_main_window.py#L1292)). The last entry,
+([`qt_main_window.py:1293`](flow_controller/ui/qt_main_window.py#L1293)). The last entry,
 **Keyboard shortcuts…**, changes the keys of the three batch commands
 ([Section 2.3](#23-controls-and-safety)).
 
-Windows blurs what is behind the window, by one of two methods
+With **Transparent tint** on, Windows blurs what is behind the window, by one of two methods
 ([`qt_win_frame.py:207`](flow_controller/ui/qt_win_frame.py#L207)). Windows fixes the width of
 each blur. The application asks for the widest one the build has.
 
@@ -254,8 +254,8 @@ each blur. The application asks for the widest one the build has.
 | 10 from build 17134, and 11 before build 22621 | the acrylic composition blur, with the window laying its own tint over it. On Windows 10 the plain composition blur replaces it while the window is dragged or resized, because a window with the acrylic blur trails behind the mouse there. | [`qt_win_frame.py:231`](flow_controller/ui/qt_win_frame.py#L231) |
 | 10 before build 17134 | the plain composition blur, which is narrower | |
 
-Both need **Transparency effects** switched on in Windows. Without it the window is opaque in the
-same colours, **Opaque window** is ticked and cannot be changed, and there is no slider.
+Both need **Transparency effects** switched on in Windows. Without it the window stays
+opaque, **Transparent tint** cannot be ticked, and there is no slider.
 
 Because the width of the blur is fixed, there is no setting for it. **Tint** $s$, from 0 to 100,
 sets the tint the window lays over the blur: dark in dark mode, pale in light mode, with alpha $a$
@@ -277,8 +277,8 @@ is tracking its set point, in both modes.
 
 | Mode | Accent fill | Selected row | Lines and ticked boxes | Code |
 | --- | --- | --- | --- | --- |
-| Dark | `#bbd5da` | `#27434a` | `#bbd5da` | [`qt_config.py:104`](flow_controller/ui/qt_config.py#L104) |
-| Light | `#bbd5da` | `#dff1f1` | `#4f8591` | [`qt_config.py:193`](flow_controller/ui/qt_config.py#L193) |
+| Dark | `#bbd5da` | `#27434a` | `#bbd5da` | [`qt_config.py:103`](flow_controller/ui/qt_config.py#L103) |
+| Light | `#bbd5da` | `#dff1f1` | `#4f8591` | [`qt_config.py:192`](flow_controller/ui/qt_config.py#L192) |
 
 The selected row in dark mode and the line tone in light mode are deeper shades of the same hue: a
 row has bright text on it in dark mode, and the pale fill does not show as a one-pixel line on a
@@ -290,14 +290,14 @@ The three batch buttons at the foot of the sidebar each have a colour of their o
 | --- | --- | --- | --- |
 | **Set all flows** | the accent blue | an outline while no field is waiting, the filled accent button once one is | [`qt_theme.py:482`](flow_controller/ui/qt_theme.py#L482) |
 | **Zero fuel** | orange, `#ff8a1f` in dark mode and `#c2570c` in light mode | an outline | [`qt_theme.py:524`](flow_controller/ui/qt_theme.py#L524) |
-| **Zero all** | pure red, `#ff0000`, used for nothing else | a filled block | [`qt_config.py:113`](flow_controller/ui/qt_config.py#L113) |
+| **Zero all** | pure red, `#ff0000`, used for nothing else | a filled block | [`qt_config.py:112`](flow_controller/ui/qt_config.py#L112) |
 
 Each gas has one colour, used for its name, the bar on its card, the shading of its sidebar row
 and its traces in the sequence editor.
 
 | Gas | Dark | Light | Code |
 | --- | --- | --- | --- |
-| NH3 | `#c8553d` | `#c8553d` | [`qt_config.py:135`](flow_controller/ui/qt_config.py#L135), [`qt_config.py:222`](flow_controller/ui/qt_config.py#L222) |
+| NH3 | `#c8553d` | `#c8553d` | [`qt_config.py:134`](flow_controller/ui/qt_config.py#L134), [`qt_config.py:221`](flow_controller/ui/qt_config.py#L221) |
 | H2 | `#ffd5c2` | `#bd7f63` | |
 | Air | `#588b8b` | `#447575` | |
 | CH4 | `#f28f3b` | `#c9670f` | |
@@ -314,7 +314,7 @@ the set point is sent and the button takes its new state before anything has fin
 | --- | --- | --- | --- |
 | Tab highlight in the first row | slides to the tab just chosen. Its front edge travels ahead of its back edge, so it stretches on the way and closes up as it lands. | 200 ms | [`qt_motion.py:191`](flow_controller/ui/qt_motion.py#L191) |
 | Menus, and the dialogs and message boxes the application builds itself | fade in | 150 ms | [`qt_motion.py:172`](flow_controller/ui/qt_motion.py#L172) |
-| **Set all flows** | cross-fades between its outline and its filled look | 150 ms | [`qt_motion.py:282`](flow_controller/ui/qt_motion.py#L282), [`qt_main_window.py:1094`](flow_controller/ui/qt_main_window.py#L1094) |
+| **Set all flows** | cross-fades between its outline and its filled look | 150 ms | [`qt_motion.py:282`](flow_controller/ui/qt_motion.py#L282), [`qt_main_window.py:1093`](flow_controller/ui/qt_main_window.py#L1093) |
 | Set-point field just sent, on its card and in the sidebar | an accent edge, held for 250 ms and then faded out over 650 ms | 900 ms | [`qt_motion.py:412`](flow_controller/ui/qt_motion.py#L412), [`qt_widgets.py:944`](flow_controller/ui/qt_widgets.py#L944) |
 | Mark beside **Scan A-Z** and beside the connection state | a ring turns while the scan or the connection is under way, its arc growing and shrinking, then a tick is drawn and lands a little past its size before settling. The scan's tick stays until the next scan; the connection's is shown for 1.6 s. A scan or connection that fails ends with no tick. | 900 ms a turn, 200 ms for the tick | [`qt_motion.py:432`](flow_controller/ui/qt_motion.py#L432), [`qt_connection_tab.py:758`](flow_controller/ui/qt_connection_tab.py#L758) |
 | Toast arriving or leaving | fades in while rising 6 px into its place; fades out, sinking, in less time than it came | 150 ms in, 110 ms out | [`qt_toast.py:205`](flow_controller/ui/qt_toast.py#L205) |
@@ -331,7 +331,7 @@ jumps, windows open whole, the ring stands still and the tick is drawn complete.
 
 **Layout.** Layout controls for the active tab are in the row under the first. Run status is along
 the bottom, with the optimiser's progress while a test is running
-([`qt_main_window.py:1096`](flow_controller/ui/qt_main_window.py#L1096)). **Controller only view** folds the
+([`qt_main_window.py:1095`](flow_controller/ui/qt_main_window.py#L1095)). **Controller only view** folds the
 **Operation** tab's setup controls so only the controllers show, and **Sequence** and **Plot controls**
 fold or reopen their panels. None of them stops acquisition or a running sequence. Drag a divider to resize, or double-click it to reset the split.
 With a divider focused, the arrow keys resize by 10 pixels, or 50 with Shift
@@ -411,14 +411,14 @@ field would give it, and the difference in SLPM
 ([`qt_operation_tab.py:1193`](flow_controller/ui/qt_operation_tab.py#L1193)). A flow that would
 not change is not listed. The list also shows while the pointer rests on the button. Fields that
 are not numbers are counted in one line under the heading, and are not sent. If a field changes during the hold, nothing is sent and the list shows the fields as
-they now are ([`qt_main_window.py:787`](flow_controller/ui/qt_main_window.py#L787)).
+they now are ([`qt_main_window.py:786`](flow_controller/ui/qt_main_window.py#L786)).
 
 **Ramp off / Ramp on.** These words stand on the button, before its key, and are clicked to
 change. A click on them does not start the hold. With **Ramp off**, each line is sent as its own
 card would send it: at the controller's own ramp rate, or straight out. With **Ramp on**, the
 button gives up the right of its row to a figure and its unit, and **Set all flows** moves every
 line by that figure instead
-([`qt_main_window.py:601`](flow_controller/ui/qt_main_window.py#L601)).
+([`qt_main_window.py:600`](flow_controller/ui/qt_main_window.py#L600)).
 
 | Unit | Every line | So |
 | --- | --- | --- |
@@ -430,16 +430,16 @@ its own figure: 0.5 to 3600 s, or 0.001 to 100 SLPM/s. A line starts from the fl
 
 **Ramp on replaces each controller's own ramp setting for that send**: its ramp rate, its
 ramping being **OFF**, and the 10 s minimum that a pilot or air line otherwise takes
-([`session.py:1651`](flow_controller/core/session.py#L1651)). The list above the button says how
+([`session.py:1641`](flow_controller/core/session.py#L1641)). The list above the button says how
 the lines would be ramped, and names any pilot or air line that would move in less than 10 s. A
 set point sent from one card still uses that controller's own setting. **Zero fuel** and **Zero
 all** are not ramped: they act at once, and stop a ramp that is under way. The choice and both
 figures are kept under `batch_ramp` in `ui_theme.json`
-([`qt_config.py:382`](flow_controller/ui/qt_config.py#L382)).
+([`qt_config.py:373`](flow_controller/ui/qt_config.py#L373)).
 
 **Keys.** A stop's key is a click on its button. The key of **Set all flows** is a hold of its
 button: keep the key down for the full second. One tap shows the list for 2.5 s and sends nothing
-([`qt_main_window.py:854`](flow_controller/ui/qt_main_window.py#L854)). The keys work on every
+([`qt_main_window.py:853`](flow_controller/ui/qt_main_window.py#L853)). The keys work on every
 tab. They do nothing while the buttons are greyed out, and nothing while a dialog is open: close
 the dialog first.
 
@@ -448,7 +448,7 @@ a field and press the new key. A key must be a function key or a combination wit
 and no two commands may share one ([`qt_shortcuts.py:65`](flow_controller/ui/qt_shortcuts.py#L65)).
 A cleared field leaves that command with no key. The change applies at once, during a run as
 well, and is kept under `keys` in `ui_theme.json`
-([`qt_main_window.py:910`](flow_controller/ui/qt_main_window.py#L910)).
+([`qt_main_window.py:909`](flow_controller/ui/qt_main_window.py#L909)).
 
 **Unsent set points.** A field is marked **NOT SENT** on its card, and counted on **Set all
 flows**, when it has changed since it was last sent and its number $x$ differs from the set point
@@ -476,10 +476,10 @@ return abs(typed - self._held) > 5e-4
 
 | Rule | Code |
 | --- | --- |
-| Queued set points for the zeroed units are discarded | [`session.py:2216`](flow_controller/core/session.py#L2216) |
-| The units are locked while the zero is in progress | [`session.py:2072`](flow_controller/core/session.py#L2072) |
-| A nonzero set point for a locked unit is refused when queued | [`session.py:1614`](flow_controller/core/session.py#L1614) |
-| It is refused again immediately before the hardware write | [`session.py:1505`](flow_controller/core/session.py#L1505) |
+| Queued set points for the zeroed units are discarded | [`session.py:2160`](flow_controller/core/session.py#L2160) |
+| The units are locked while the zero is in progress | [`session.py:2071`](flow_controller/core/session.py#L2071) |
+| A nonzero set point for a locked unit is refused when queued | [`session.py:1605`](flow_controller/core/session.py#L1605) |
+| It is refused again immediately before the hardware write | [`session.py:1497`](flow_controller/core/session.py#L1497) |
 
 A zero also cancels active ramps and sequence replay. It keeps the serial connection and monitoring
 running so the result can be verified. Stopping monitoring or closing the application is not a
@@ -489,17 +489,17 @@ substitute for zeroing the rig.
 sequence replay pass through the same queue and interlocks. Zeroing with monitoring stopped uses
 temporary connections on that worker. After 10 consecutive read timeouts from one unit, the
 application treats the port as unresponsive and restarts monitoring
-([`session.py:56`](flow_controller/core/session.py#L56),
-[`session.py:1400`](flow_controller/core/session.py#L1400)). **Reconnect** closes and reopens the
+([`session.py:55`](flow_controller/core/session.py#L55),
+[`session.py:1393`](flow_controller/core/session.py#L1393)). **Reconnect** closes and reopens the
 connections, keeps assignments and history, and writes each controller's last set point back to
 it. So do the automatic restart and **Start Monitoring**. The last set point includes one that was
 sent but whose reply timed out, so a lost reply does not undo a zero
-([`session.py:1473`](flow_controller/core/session.py#L1473)). Disconnecting and connecting again does not
+([`session.py:1466`](flow_controller/core/session.py#L1466)). Disconnecting and connecting again does not
 write old set points back. It starts from zero.
 
 **Readings that stop.** When a controller misses two passes in a row, its flow changes to `--` on
 the **Operation** cards, in the sidebar and on the **Connection** page
-([`session.py:60`](flow_controller/core/session.py#L60)). The combustion estimate and the stage total that count
+([`session.py:59`](flow_controller/core/session.py#L59)). The combustion estimate and the stage total that count
 that line also show `--`. When monitoring stops, every reading does the same. The gas may still be
 flowing.
 
@@ -508,9 +508,9 @@ flowing.
 | Setting | Effect | Code |
 | --- | --- | --- |
 | **FULL SCALE** | SLPM span of the card's bar. A display setting, not a hardware limit. `auto` or `0` gives an automatic span. | |
-| **MAX FLOW** | Largest set point this application may command. Checked when a set point is queued and again before every hardware write. Lowering it below the last commanded value zeroes that controller. `none` removes it. | [`session.py:608`](flow_controller/core/session.py#L608), [`session.py:1604`](flow_controller/core/session.py#L1604), [`session.py:1499`](flow_controller/core/session.py#L1499), [`session.py:586`](flow_controller/core/session.py#L586) |
-| **RAMP** | Rate limit $r$ in SLPM s<sup>−1</sup> for typed, batch, calculated and replayed set points. | [`session.py:690`](flow_controller/core/session.py#L690) |
-| **OFF** | Disables ramping for that controller, including the 10 s minimum below. Every controller starts in this state. | [`session.py:636`](flow_controller/core/session.py#L636), [`session.py:685`](flow_controller/core/session.py#L685) |
+| **MAX FLOW** | Largest set point this application may command. Checked when a set point is queued and again before every hardware write. Lowering it below the last commanded value zeroes that controller. `none` removes it. | [`session.py:601`](flow_controller/core/session.py#L601), [`session.py:1595`](flow_controller/core/session.py#L1595), [`session.py:1491`](flow_controller/core/session.py#L1491), [`session.py:579`](flow_controller/core/session.py#L579) |
+| **RAMP** | Rate limit $r$ in SLPM s<sup>−1</sup> for typed, batch, calculated and replayed set points. | [`session.py:683`](flow_controller/core/session.py#L683) |
+| **OFF** | Disables ramping for that controller, including the 10 s minimum below. Every controller starts in this state. | [`session.py:629`](flow_controller/core/session.py#L629), [`session.py:678`](flow_controller/core/session.py#L678) |
 
 With ramping on, a move of $\Delta q$ from $q_0$ takes $T$ seconds and is written as $n$ equal
 steps. Pilot and air lines ([`roles.py:46`](flow_controller/domain/roles.py#L46)) take at least
@@ -525,9 +525,9 @@ T &= \frac{|\Delta q|}{r} && (0\ \text{with no rate declared})
 \end{aligned}
 ```
 
-Code: duration [`session.py:690`](flow_controller/core/session.py#L690), minimum [`session.py:692`](flow_controller/core/session.py#L692), steps [`session.py:2359`](flow_controller/core/session.py#L2359), value at each step [`ramps.py:33`](flow_controller/core/ramps.py#L33).
+Code: duration [`session.py:683`](flow_controller/core/session.py#L683), minimum [`session.py:685`](flow_controller/core/session.py#L685), steps [`session.py:2303`](flow_controller/core/session.py#L2303), value at each step [`ramps.py:33`](flow_controller/core/ramps.py#L33).
 
-<!-- code: flow_controller/core/session.py:687-693,2358-2361; flow_controller/core/ramps.py:33 -->
+<!-- code: flow_controller/core/session.py:680-686,2302-2305; flow_controller/core/ramps.py:33 -->
 ```python
 # session.py
 seconds = 0.0
@@ -549,16 +549,16 @@ return self.start + (self.target - self.start) * fraction
 
 | Name in code | Value | Meaning |
 | --- | --- | --- |
-| `MANUAL_RAMP_S` | 10 s | shortest move on a pilot or air line with ramping on ([`session.py:101`](flow_controller/core/session.py#L101)) |
-| `RAMP_STEP_S` | 0.5 s | nominal time between steps ([`session.py:106`](flow_controller/core/session.py#L106)) |
-| `MAX_RAMP_STEPS` | 600 | most steps in one move ([`session.py:110`](flow_controller/core/session.py#L110)) |
+| `MANUAL_RAMP_S` | 10 s | shortest move on a pilot or air line with ramping on ([`session.py:100`](flow_controller/core/session.py#L100)) |
+| `RAMP_STEP_S` | 0.5 s | nominal time between steps ([`session.py:105`](flow_controller/core/session.py#L105)) |
+| `MAX_RAMP_STEPS` | 600 | most steps in one move ([`session.py:109`](flow_controller/core/session.py#L109)) |
 
 With $T=0$ the set point is written as one step. To use a ramp, enter a rate and clear the red
 **OFF** latch. The rate stays editable while OFF and takes effect once the latch is cleared.
 
 The newest command decides a line's flow. A set point sent to a line that is still ramping, or a
 sequence that starts on it, stops the ramp on that line
-([`session.py:2329`](flow_controller/core/session.py#L2329)). Other lines keep ramping.
+([`session.py:2273`](flow_controller/core/session.py#L2273)). Other lines keep ramping.
 
 ### 2.4 Sequences
 
@@ -571,7 +571,7 @@ does not store the measured response of the rig.
 2. Open the **Sequence** panel and click **Record**.
 3. Send set points. Each command becomes a keyframe.
 4. Stop recording. The file is saved as `.fcseq.json` under `Documents\Flow Controller\sequences`
-   ([`session.py:125`](flow_controller/core/session.py#L125)).
+   ([`session.py:124`](flow_controller/core/session.py#L124)).
 
 **Edit.**
 
@@ -655,7 +655,7 @@ $S$ is the largest set point on the track.
 - A repeat returns every line to its opening value using that controller's ramp settings. The
   clock of the next pass stays at zero until every line has arrived
   ([`sequence.py:865`](flow_controller/core/sequence.py#L865),
-  [`session.py:2959`](flow_controller/core/session.py#L2959)).
+  [`session.py:2903`](flow_controller/core/session.py#L2903)).
 - Zero commands, stopping monitoring and closing the application cancel a replay.
 
 ### 2.5 Logging and graphs
@@ -673,7 +673,7 @@ assignments cannot change while the file is open.
 
 A failed reading is left blank, never replaced with a stale value. Writes are line-buffered, and a
 logging error is reported without stopping control. The default folder is
-`Documents\Flow Controller` ([`session.py:130`](flow_controller/core/session.py#L130)).
+`Documents\Flow Controller` ([`session.py:129`](flow_controller/core/session.py#L129)).
 
 One analyser value can span several flow rows. `mexa_new_sample=False` marks a repeat, not an
 independent measurement. A stale, invalid or future-dated measurement leaves `mexa_no_ppm` and
@@ -725,11 +725,11 @@ The application listens for two UDP datagrams, read without regard to case
 
 | Datagram | Action | Code |
 | --- | --- | --- |
-| `log` | start a new timestamped acquisition log; refused while a log is open | [`session.py:3125`](flow_controller/core/session.py#L3125) |
-| `stop` | close the active log; with an armed optimiser test, first complete the delayed NO collection ([Section 4.10](#410-no-response-time-and-window-timing)) | [`session.py:3127`](flow_controller/core/session.py#L3127) |
+| `log` | start a new timestamped acquisition log; refused while a log is open | [`session.py:3069`](flow_controller/core/session.py#L3069) |
+| `stop` | close the active log; with an armed optimiser test, first complete the delayed NO collection ([Section 4.10](#410-no-response-time-and-window-timing)) | [`session.py:3071`](flow_controller/core/session.py#L3071) |
 
 The listener starts on `127.0.0.1:5056` when the application opens
-([`qt_main_window.py:239`](flow_controller/ui/qt_main_window.py#L239)). Its controls are under
+([`qt_main_window.py:238`](flow_controller/ui/qt_main_window.py#L238)). Its controls are under
 **Operation > Logging & Acquisition**: **LabVIEW UDP host**, **LabVIEW UDP port**
 and one button that changes between **Stop Listener** and **Start Listener**. A listener you have
 stopped stays stopped. Rows are written only while monitoring is running.
@@ -877,8 +877,8 @@ With no fuel or no air the result is 0, which the card shows as `--`. A missing,
 negative reading counts as zero flow ([`combustion.py:88`](flow_controller/domain/combustion.py#L88)).
 
 In Staged mode the pilot fuel is added to Stage 1
-([`session.py:1743`](flow_controller/core/session.py#L1743)), and the global ratio uses the fuel and air
-of both stages ([`session.py:1725`](flow_controller/core/session.py#L1725)). In Standard mode all
+([`session.py:1733`](flow_controller/core/session.py#L1733)), and the global ratio uses the fuel and air
+of both stages ([`session.py:1715`](flow_controller/core/session.py#L1715)). In Standard mode all
 assigned controllers are totalled by gas.
 
 ### 3.3 Thermal input
@@ -952,9 +952,9 @@ return _clean(total_slpm) / 60000.0 / area             # (m^3/s) / m^2
 
 The inlet can also be declared as an area in mm<sup>2</sup>, for a square or other shape. Stage 2
 multiplies the area of one inlet by the declared number of identical inlets
-([`session.py:1855`](flow_controller/core/session.py#L1855)). Both cases reach the equation above as
+([`session.py:1845`](flow_controller/core/session.py#L1845)). Both cases reach the equation above as
 the diameter of a circle with the same total area
-([`session.py:1856`](flow_controller/core/session.py#L1856)).
+([`session.py:1846`](flow_controller/core/session.py#L1846)).
 
 ### 3.5 Flow targets
 
@@ -2894,12 +2894,12 @@ injection:
 
 | Data | Default location | Override | Code |
 | --- | --- | --- | --- |
-| Acquisition logs | `Documents\Flow Controller` | choose a path in the UI | [`session.py:130`](flow_controller/core/session.py#L130) |
-| Saved sequences | `Documents\Flow Controller\sequences` | choose a path when saving | [`session.py:125`](flow_controller/core/session.py#L125) |
+| Acquisition logs | `Documents\Flow Controller` | choose a path in the UI | [`session.py:129`](flow_controller/core/session.py#L129) |
+| Saved sequences | `Documents\Flow Controller\sequences` | choose a path when saving | [`session.py:124`](flow_controller/core/session.py#L124) |
 | Optimiser campaigns | a folder named after the campaign, holding the `.fcbo.json` file and one folder per test | none | [Section 5.8](#58-records-and-csv-export) |
 | Full scale, MAX FLOW and ramp settings per unit | `unit_prefs.json` beside the project | `FLOW_CONTROLLER_UNIT_PREFS` | [`unit_prefs.py:34`](flow_controller/core/unit_prefs.py#L34) |
 | Combustion inlet and refresh settings | `combustion_prefs.json` beside the project | `FLOW_CONTROLLER_COMBUSTION_PREFS` | [`combustion_prefs.py:31`](flow_controller/core/combustion_prefs.py#L31) |
-| UI theme | `ui_theme.json` beside the project | `FLOW_CONTROLLER_UI_CONFIG` | [`qt_config.py:243`](flow_controller/ui/qt_config.py#L243) |
+| UI theme | `ui_theme.json` beside the project | `FLOW_CONTROLLER_UI_CONFIG` | [`qt_config.py:242`](flow_controller/ui/qt_config.py#L242) |
 
 The JSON preference files are optional. A missing or malformed file falls back to safe defaults
 and does not stop the application from starting. The interface writes only `mode` to
@@ -2989,7 +2989,7 @@ and analyser.
 | The environment was created in an unexpected location | Some Microsoft Store Python installations redirect file writes. Install 64-bit Python from python.org, put `python.exe` on `PATH` and run `install.bat` again. |
 | A telemetry field is blank | Alicat firmware varies. The application tries combined telemetry first and falls back to individual register reads. An unsupported field stays blank, and the system log records the detected capability and any communication failure. |
 | A flow shows `--` | The controller has missed two passes in a row, or monitoring is stopped. Check its power, cable and address, and read the system log. The gas may still be flowing. |
-| The window is opaque, not frosted | Untick **Opaque window** in the appearance menu. If it is ticked and greyed out, switch **Transparency effects** on under Windows Settings > Personalisation > Colours. Battery saver switches it off ([Section 2.2](#22-interface)). |
+| **Transparent tint** is greyed out in the appearance menu | Switch **Transparency effects** on under Windows Settings > Personalisation > Colours. Battery saver switches it off ([Section 2.2](#22-interface)). |
 | The frosted window turns a flat colour when another window is in front | Windows 11 draws its acrylic backdrop that way for a window that is not active. It returns when the window is clicked. |
 | Set-point fields are off the right edge of the **Operation** tab | The window is too narrow for the sidebar, the controls column and a controller row side by side. Turn on **Controller only view**, drag the sidebar narrower or widen the window. |
 | The analyser stream times out | Network status is separate from analyser readiness. Check the listener, firewall and network, not the measurement limits ([MEXA setup](docs/MEXA_SETUP.md)). |
