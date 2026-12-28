@@ -375,7 +375,7 @@ class WormholeLifecycleTests(unittest.TestCase):
                     self.assertEqual(logged["no_ppm"], -2)
                     self.assertEqual(logged["oil_temperature_c"], 85)
                     process = controller.temporary_host.process
-                    tab.stop_host.click()
+                    tab.start_host.click()
                     self.assertIsNone(controller.latest)
                     self.assertTrue(wait_for(lambda: controller.temporary_host is None))
                     self.assertIsNotNone(process.poll())

@@ -127,7 +127,6 @@ class MotionSplitter(QSplitter):
         super().__init__(orientation, parent)
         self.setChildrenCollapsible(True)
         self.setHandleWidth(7)
-        self._contents: list[QWidget] = []
         self._panels: dict[int, dict[str, object]] = {}
         self._default_sizes: list[int] = []
         self._expanded_extents: dict[int, int] = {}
@@ -151,12 +150,7 @@ class MotionSplitter(QSplitter):
         if self.count() >= 2:
             raise ValueError("MotionSplitter supports exactly two panes")
         wrapper = _ClipPane(widget, self.orientation())
-        self._contents.append(widget)
         super().addWidget(wrapper)
-
-    def content_widget(self, index: int) -> QWidget:
-        """Return the original widget supplied for a pane."""
-        return self._contents[index]
 
     def configure_panel(self, index: int, title: str,
                         collapsible: bool = True) -> None:

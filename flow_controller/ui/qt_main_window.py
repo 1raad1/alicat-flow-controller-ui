@@ -215,8 +215,7 @@ class MainWindow(QMainWindow):
         #: Whether the hold in progress was started by the key.
         self._key_hold = False
         # The campaign and fitting worker outlive widgets replaced by a theme
-        # rebuild. No embedded agent, live-control authority or IPC server is
-        # started by the desktop application.
+        # rebuild.
         self.optimiser = OptimiserController(
             self.session, self, preferences=QSettings('FlowController', 'Optimiser'))
         self.camera = DirectCamera(self)
@@ -321,7 +320,6 @@ class MainWindow(QMainWindow):
     def _build_title_bar(self):
         """The first row: tabs, the run controls, room for the window buttons."""
         bar = GlassBar(None)
-        self.title_bar = bar
         bar.setObjectName('TitleBar')
         bar.setFixedHeight(theme.scale(ROW_HEIGHT))
         row = QHBoxLayout(bar)
@@ -348,7 +346,7 @@ class MainWindow(QMainWindow):
         self._log_button.clicked.connect(self._toggle_logging)
         row.addWidget(self._log_button)
 
-        # Settings: light or dark, frosted or opaque, how frosted, and the
+        # Settings: light or dark, opaque or frosted, how frosted, and the
         # keys of the batch commands.
         mode = QPushButton()
         mode.setObjectName('IconButton')
@@ -483,7 +481,6 @@ class MainWindow(QMainWindow):
         self.operation_tab = OperationTab(self.session, optimiser=self.optimiser,
                                           camera=self.camera)
         self.optimiser_tab = OptimiserTab(self.optimiser)
-        self.optimiser_pane = self.optimiser_tab.pane
         self.logging_tab = LoggingTab(self.session)
         self.mexa_tab = MexaTab(self.session.mexa)
         # '&&' because QTabBar reads a single '&' as a mnemonic marker and
@@ -1217,14 +1214,15 @@ class MainWindow(QMainWindow):
                 lambda _checked=False, mode=mode: self.set_mode(mode))
         menu.addSeparator()
         can_frost = qt_win_frame.can_frost()
-        opaque = menu.addAction('Opaque window')
-        opaque.setCheckable(True)
+        frosted = can_frost and not self._wanted_opaque()
+        transparent = menu.addAction('Transparent tint')
+        transparent.setCheckable(True)
         # Where Windows cannot blur behind the window there is no choice.
-        opaque.setChecked(self._wanted_opaque() or not can_frost)
-        opaque.setEnabled(can_frost)
-        opaque.triggered.connect(self.set_opaque)
-        menu.tint_slider = None
-        if can_frost and not self._wanted_opaque():
+        transparent.setChecked(frosted)
+        transparent.setEnabled(can_frost)
+        transparent.triggered.connect(
+            lambda checked=False: self.set_opaque(not checked))
+        if frosted:
             menu.addAction(self._tint_row(menu))
         menu.addSeparator()
         menu.addAction('Keyboard shortcuts…').triggered.connect(
@@ -1251,7 +1249,6 @@ class MainWindow(QMainWindow):
         slider.setValue(self._wanted_tint())
         slider.valueChanged.connect(self.set_tint)
         line.addWidget(slider)
-        menu.tint_slider = slider
         # Dragging changes the window as it goes; the file is written once.
         before = slider.value()
         menu.aboutToHide.connect(
@@ -1271,10 +1268,6 @@ class MainWindow(QMainWindow):
     def set_mode(self, mode):
         """Light or dark, remembered."""
         self._choose(mode='light' if mode == 'light' else 'dark')
-
-    def toggle_mode(self):
-        """Switch between light and dark, and remember the choice."""
-        self.set_mode('dark' if self._wanted_mode() == 'light' else 'light')
 
     def set_opaque(self, opaque):
         """An opaque window, or the frosted one, remembered."""

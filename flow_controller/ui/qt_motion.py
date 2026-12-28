@@ -85,8 +85,6 @@ def _overshoot(amount):
 #: quarter of its time, then a long settle.  For a panel or a card, which
 #: has far to go and must not feel as if it is being waited for.
 EMPHASIS = _bezier(0.16, 1.0, 0.3, 1.0)
-#: Something going away: it gathers speed and is gone.
-LEAVE = QEasingCurve(QEasingCurve.Type.InCubic)
 #: A mark landing: a little past its size and back.
 POP = _overshoot(2.0)
 #: The two edges of the tab highlight.  The one in front gets there first,
@@ -221,9 +219,6 @@ class SlidingTabBar(QTabBar):
         """Where the block is drawn now, as a ``QRectF``; empty with no tab."""
         return QRectF(self._pill) if self._pill is not None else self._target()
 
-    def is_sliding(self):
-        return self._pill is not None
-
     def _target(self):
         index = self.currentIndex()
         if index < 0:
@@ -315,9 +310,6 @@ class FadeButton(QPushButton):
         self._share = 0.0
         self._fade.start()
 
-    def is_fading(self):
-        return self._before is not None
-
     def _picture(self):
         ratio = self.devicePixelRatioF()
         picture = QPixmap(self.size() * ratio)
@@ -389,9 +381,6 @@ class _Flash(QWidget):
         self.show()
         self._fade.stop()
         self._fade.start()
-
-    def level(self):
-        return self._level
 
     def _faded(self, value):
         self._level = float(value)

@@ -204,7 +204,7 @@ class HostLifecycleTests(unittest.TestCase):
                     logged = json.loads(controller.log.path.read_text().splitlines()[0])
                     self.assertEqual(logged["oil_temperature_c"], 85)
                     process = controller.temporary_host.process
-                    tab.stop_host.click()
+                    tab.start_host.click()
                     self.assertIsNone(controller.latest)
                     self.assertIsNone(controller.client)
                     self.assertTrue(interruptions)

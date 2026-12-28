@@ -14,7 +14,6 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
-from itertools import islice
 
 
 @dataclass(frozen=True)
@@ -183,27 +182,6 @@ class GraphHistory:
     def times(self):
         return self._times
 
-    def series(self, unit, metric_key):
-        """The ``(times, values)`` pair for one series, tail-aligned.
-
-        A unit that joined the run late has fewer samples than the time axis
-        has entries; its trace belongs at the recent end, not stretched across
-        the whole window.
-        """
-        history = self._history.get(unit, {}).get(metric_key)
-        if not history or not self._times:
-            return [], []
-        count = min(len(history), len(self._times))
-        if count == 0:
-            return [], []
-        times_len = len(self._times)
-        history_len = len(history)
-        times = (list(self._times) if count == times_len
-                 else list(islice(self._times, times_len - count, None)))
-        values = (list(history) if count == history_len
-                  else list(islice(history, history_len - count, None)))
-        return times, values
-
     def raw(self, unit, metric_key):
         """The stored deque for one series, without copying it.
 
@@ -237,8 +215,3 @@ class GraphHistory:
             times=tuple(self._times),
             columns=tuple(columns),
         )
-
-    def export_rows(self, units=None, metric_keys=None):
-        """Return the legacy mutable ``(header, rows)`` export result."""
-        snapshot = self.export_snapshot(units, metric_keys)
-        return list(snapshot.header), [list(row) for row in snapshot.iter_rows()]

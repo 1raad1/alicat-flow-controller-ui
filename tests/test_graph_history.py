@@ -26,10 +26,11 @@ class GraphHistoryTests(unittest.TestCase):
         history.push(3, started + timedelta(seconds=2), {1: sample(30), 2: sample(40)})
         history.push(4, started + timedelta(seconds=3), {1: sample(50), 2: {}})
 
-        header, rows = history.export_rows(units=[1, 2], metric_keys=["flow"])
+        snapshot = history.export_snapshot(units=[1, 2], metric_keys=["flow"])
 
-        self.assertEqual(header, ["time_s", "U1_flow_SLPM", "U2_flow_SLPM"])
-        self.assertEqual(rows, [[1.0, 20, None], [2.0, 30, 40], [3.0, 50, None]])
+        self.assertEqual(list(snapshot.header),
+                         ["time_s", "U1_flow_SLPM", "U2_flow_SLPM"])
+        self.assertEqual([list(row) for row in snapshot.iter_rows()], [[1.0, 20, None], [2.0, 30, 40], [3.0, 50, None]])
 
     def test_revision_tracks_rotation_shape_clear_and_limit_changes(self):
         history = GraphHistory(limit=2)

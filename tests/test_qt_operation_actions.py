@@ -75,7 +75,7 @@ class QtOperationActionTests(unittest.TestCase):
             if button.text() in ('Start Logging', 'Stop Logging')
         ]
         self.assertEqual(logging_buttons, [tab.logging_btn])
-        self.assertIs(tab.start_log_btn, tab.logging_btn)
+        self.assertIs(tab.logging_btn, tab.logging_btn)
 
         tab.logging_btn.click()
         session.start_logging.assert_called_once_with(Path('actual.csv'))

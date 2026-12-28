@@ -235,20 +235,7 @@ class RecorderTests(unittest.TestCase):
 
     def test_nothing_is_captured_before_recording_starts(self):
         self.assertFalse(self.recorder.note('nh3_rich', 1.0))
-        self.assertIsNone(self.recorder.mark())
         self.assertIsNone(self.recorder.stop())
-
-    def test_a_mark_anchors_every_track_at_its_held_value(self):
-        self.recorder.start(self.metas, {'nh3_rich': 4.0})
-        self.clock.advance(2.0)
-        at = self.recorder.mark()
-        self.assertAlmostEqual(at, 2.0)
-        sequence = self.recorder.stop()
-        self.assertEqual(sequence.markers, [2.0])
-        for line in sequence.tracks:
-            self.assertIn(2.0, [frame.t for frame in line.sorted_frames()])
-        # The anchor records what was held, not a new value.
-        self.assertEqual(sequence.track('nh3_rich').value_at(2.0), 4.0)
 
     def test_stopping_closes_every_track_at_the_final_instant(self):
         self.recorder.start(self.metas)
@@ -259,12 +246,6 @@ class RecorderTests(unittest.TestCase):
         self.assertAlmostEqual(sequence.duration, 5.0)
         for line in sequence.tracks:
             self.assertAlmostEqual(line.duration, 5.0)
-
-    def test_cancelling_discards_the_recording(self):
-        self.recorder.start(self.metas)
-        self.recorder.cancel()
-        self.assertFalse(self.recorder.active)
-        self.assertIsNone(self.recorder.stop())
 
     def test_a_line_put_down_to_zero_is_a_keyframe(self):
         # The batch "zero all flows" arrives here as a note of 0.0.  A recording
@@ -446,12 +427,10 @@ class RepeatTests(unittest.TestCase):
     def test_a_single_pass_has_no_next_cycle(self):
         player = self.player(1)
         self.assertEqual(player.cycle, 1)
-        self.assertEqual(player.cycles_left, 0)
         self.assertFalse(player.next_cycle())
 
     def test_a_counted_repeat_runs_exactly_that_many_passes(self):
         player = self.player(3)
-        self.assertEqual(player.cycles_left, 2)
         self.assertTrue(player.next_cycle())
         self.assertEqual(player.cycle, 2)
         self.assertTrue(player.next_cycle())
@@ -462,7 +441,6 @@ class RepeatTests(unittest.TestCase):
     def test_zero_repeats_never_runs_out(self):
         player = self.player(0)
         self.assertTrue(player.endless)
-        self.assertIsNone(player.cycles_left)
         for expected in range(2, 60):
             self.assertTrue(player.next_cycle())
             self.assertEqual(player.cycle, expected)

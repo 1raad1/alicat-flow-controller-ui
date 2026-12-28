@@ -8,7 +8,7 @@ something to it.  Nothing here waits on wall time.
 import threading
 import unittest
 
-from flow_controller.core.ramps import RampLeg, RampRunner, scaled_targets
+from flow_controller.core.ramps import RampLeg, RampRunner
 
 
 class Parking:
@@ -60,7 +60,7 @@ class RampRunnerTests(unittest.TestCase):
     def test_a_second_ramp_under_the_same_name_is_refused(self):
         self.assertTrue(self.start(10.0))
         self.assertTrue(self.sleep.entered.wait(5.0))
-        self.assertTrue(self.runner.is_active('ch4_pilot'))
+        self.assertIn('ch4_pilot', self.runner.active)
         self.assertFalse(self.start(50.0))
 
     def test_replace_hands_the_line_to_the_new_ramp(self):
@@ -80,7 +80,7 @@ class RampRunnerTests(unittest.TestCase):
         self.finished()
         self.assertEqual(self.sent[len(first) + 3:], [])
         self.assertTrue(any('stopped' in entry for entry in self.logged))
-        self.assertFalse(self.runner.is_active('ch4_pilot'))
+        self.assertNotIn('ch4_pilot', self.runner.active)
 
     def test_a_replaced_ramp_reports_that_it_did_not_complete(self):
         outcomes = []
@@ -100,7 +100,7 @@ class RampRunnerTests(unittest.TestCase):
         self.assertTrue(self.start(10.0))
         self.assertTrue(self.sleep.entered.wait(5.0))
         self.runner.cancel('ch4_pilot')
-        self.assertFalse(self.runner.is_active('ch4_pilot'))
+        self.assertNotIn('ch4_pilot', self.runner.active)
         # And the name can be used again without asking to replace anything.
         self.assertTrue(self.start(50.0))
 
@@ -120,31 +120,7 @@ class RampRunnerTests(unittest.TestCase):
                      on_done=lambda _completed: done.set())
         self.assertTrue(done.wait(5.0))
         self.assertTrue(any('Ramp error' in entry for entry in self.logged))
-        self.assertFalse(runner.is_active('ch4_pilot'))
-
-
-class GuardTests(unittest.TestCase):
-    """The predicate the ignition sequence rides on."""
-
-    def test_a_guard_that_goes_false_stops_the_ramp_where_it_is(self):
-        sent = []
-        allowed = {'value': True}
-        runner = RampRunner(lambda unit, value: sent.append((unit, value)),
-                            sleep=lambda _interval: allowed.update(value=False))
-        done = threading.Event()
-        runner.start('ignition', [RampLeg('A', 0.0, 10.0)], 4, 0.5,
-                     guard=lambda: allowed['value'],
-                     on_done=lambda completed: done.set())
-        self.assertTrue(done.wait(5.0))
-        # One step went out before the guard dropped, and no snap to target.
-        self.assertEqual(sent, [('A', 2.5)])
-
-
-class ScaledTargetTests(unittest.TestCase):
-    def test_fuels_and_everything_else_scale_separately(self):
-        scaled = scaled_targets({'ch4_pilot': 10.0, 'rich_air': 100.0},
-                                {'ch4_pilot'}, 0.5, 0.25)
-        self.assertEqual(scaled, {'ch4_pilot': 5.0, 'rich_air': 25.0})
+        self.assertNotIn('ch4_pilot', runner.active)
 
 
 if __name__ == '__main__':

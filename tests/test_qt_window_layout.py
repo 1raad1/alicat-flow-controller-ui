@@ -9,7 +9,7 @@ from unittest.mock import patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from PySide6.QtGui import QFontDatabase
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QWidget
 from flow_controller.core.session import FlowSession
 from flow_controller.ui.qt_main_window import MainWindow
 
@@ -44,16 +44,17 @@ class WindowLayoutTests(unittest.TestCase):
     def test_navigation_starts_the_first_row_and_switches_pages(self):
         window = self.window
         nav = window._nav_tabs
-        self.assertTrue(window.title_bar.isAncestorOf(nav))
+        title_bar = window.findChild(QWidget, 'TitleBar')
+        self.assertTrue(title_bar.isAncestorOf(nav))
         self.assertTrue(window._tabs.tabBar().isHidden())
         # The tabs lead the row, beside the sidebar; the run controls and the
         # window's own buttons follow them at its right-hand end.
-        left = nav.mapTo(window.title_bar, nav.rect().topLeft()).x()
-        self.assertLess(left, window.title_bar.width() // 8)
+        left = nav.mapTo(title_bar, nav.rect().topLeft()).x()
+        self.assertLess(left, title_bar.width() // 8)
         self.assertEqual(nav.count(), window._tabs.count())
         self.assertLess(
             window.sidebar.mapTo(window, window.sidebar.rect().topRight()).x(),
-            window.title_bar.mapTo(window, window.title_bar.rect().topLeft()).x())
+            title_bar.mapTo(window, title_bar.rect().topLeft()).x())
         nav.setCurrentIndex(1)
         self.assertIs(window._tabs.currentWidget(), window.operation_tab)
         self.assertIs(window._layout_stack.currentWidget(), window.operation_tab.panel_bar)

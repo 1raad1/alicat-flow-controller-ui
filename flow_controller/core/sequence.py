@@ -2,7 +2,7 @@
 
 A sequence is what the rig was *asked* to do, not what it did.  Recording
 watches every setpoint the session commands -- typed, batched, ramped,
-ignition, zeroed -- and stores it as a list of keyframes per controller.
+zeroed -- and stores it as a list of keyframes per controller.
 Replaying walks the same keyframes back out through the ordinary setpoint queue, so a
 replay is subject to every interlock a hand-typed setpoint is subject to: the
 zero lock still wins, the monitor loop is still the only thing that writes to
@@ -586,7 +586,7 @@ class SequenceRecorder:
     """Collects commanded setpoints into keyframes.
 
     ``note`` is called from whichever thread issued the setpoint -- the GUI
-    thread for a manual set, a ramp thread for an ignition step -- so the
+    thread for a manual set, a ramp thread for a ramped one -- so the
     keyframe lists are guarded by a lock.  Nothing else here is shared.
     """
 
@@ -594,7 +594,6 @@ class SequenceRecorder:
         self._clock = clock
         self._lock = threading.Lock()
         self._tracks = {}
-        self._markers = []
         self._started_at = None
         self._mode = "staged"
 
@@ -608,17 +607,11 @@ class SequenceRecorder:
             return 0.0
         return max(0.0, self._clock() - self._started_at)
 
-    @property
-    def markers(self):
-        with self._lock:
-            return list(self._markers)
-
     def start(self, metas, initial=None, *, mode="staged"):
         """Begin at t=0 with a keyframe per track at its current setpoint."""
         initial = initial or {}
         with self._lock:
             self._started_at = self._clock()
-            self._markers = []
             self._mode = mode
             self._tracks = {}
             for meta in metas:
@@ -651,27 +644,6 @@ class SequenceRecorder:
             track.keyframes.append(Keyframe(t=at, value=value, interp=HOLD))
             return True
 
-    def mark(self, when=None):
-        """Drop an anchor on every track at its current held value.
-
-        This is the "key point in between transitions" -- a keyframe the
-        operator placed deliberately, so that editing the curve afterwards has
-        something to grab at the moment they cared about, not only at the
-        moments a setpoint happened to change.
-        """
-        with self._lock:
-            if self._started_at is None:
-                return None
-            at = self.elapsed if when is None else max(0.0, float(when))
-            for track in self._tracks.values():
-                held = track.keyframes[-1].value if track.keyframes else 0.0
-                if track.keyframes and abs(track.keyframes[-1].t - at) < 1e-6:
-                    continue
-                track.keyframes.append(
-                    Keyframe(t=at, value=held, interp=HOLD))
-            self._markers.append(at)
-            return at
-
     def stop(self, name=None):
         """Close the recording and hand back an immutable-enough Sequence."""
         with self._lock:
@@ -691,18 +663,10 @@ class SequenceRecorder:
                 name=name or datetime.now().strftime("run_%Y-%m-%d_%H-%M-%S"),
                 mode=self._mode,
                 created=datetime.now().isoformat(timespec='seconds'),
-                tracks=tracks,
-                markers=list(self._markers))
+                tracks=tracks)
             self._started_at = None
             self._tracks = {}
-            self._markers = []
             return sequence
-
-    def cancel(self):
-        with self._lock:
-            self._started_at = None
-            self._tracks = {}
-            self._markers = []
 
 
 class SequencePlayer:
@@ -810,13 +774,6 @@ class SequencePlayer:
     @property
     def endless(self):
         return self._repeats == 0
-
-    @property
-    def cycles_left(self):
-        """Passes still to come after this one; ``None`` when endless."""
-        if self.endless:
-            return None
-        return max(0, self._repeats - self._cycle)
 
     @property
     def finished(self):

@@ -61,9 +61,6 @@ class _Line(QLabel):
         self.setSizePolicy(QSizePolicy.Policy.Ignored,
                            QSizePolicy.Policy.Preferred)
 
-    def full_text(self):
-        return self._full
-
     def set_full_text(self, text):
         self._full = str(text or '')
         self._elide()
@@ -159,9 +156,6 @@ class Toast(QFrame):
         self._leave.stop()
         if self._hold > 0 and not self.underMouse():
             self._leave.start(self._hold)
-
-    def is_leaving(self):
-        return self._leaving
 
     def _act(self):
         before = self._changes
@@ -321,12 +315,6 @@ class ToastStack(QWidget):
         if fresh:
             toast.arrive()
         return toast
-
-    def dismiss(self, key):
-        """Send the toast under ``key`` away, if there is one."""
-        toast = self._toasts.get(key)
-        if toast is not None:
-            toast.leave()
 
     def _trim(self, keep):
         """Make room: the oldest finished toast goes, or else the oldest."""

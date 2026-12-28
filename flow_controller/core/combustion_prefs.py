@@ -37,7 +37,6 @@ FILENAME = 'combustion_prefs.json'
 SCOPE_ALL = 'all'
 SCOPE_STAGE1 = 'stage1'
 SCOPE_STAGE2 = 'stage2'
-SCOPES = (SCOPE_ALL, SCOPE_STAGE1, SCOPE_STAGE2)
 
 #: Scope -> the field its diameter is stored under.  Separate names rather than
 #: a nested dict so a hand-edited file stays flat and obvious.

@@ -89,7 +89,7 @@ class HistoryExportUiTests(unittest.TestCase):
         # One toast for the export, with the way to stop it.
         busy = window.toasts.toast(EXPORT_TOAST)
         self.assertEqual(busy.kind, qt_toast.BUSY)
-        self.assertEqual(busy.detail.full_text(), '1 sample · history.csv')
+        self.assertEqual(busy.detail._full, '1 sample · history.csv')
         self.assertEqual(busy.button.text(), 'Cancel')
         self.session.history.clear()
         self.assertEqual(list(snapshot.iter_rows())[0][1], 2.0)
@@ -101,7 +101,7 @@ class HistoryExportUiTests(unittest.TestCase):
         self.assertIsNot(window.toasts, stack)
         restored = window.toasts.toast(EXPORT_TOAST)
         self.assertEqual(restored.kind, qt_toast.BUSY)
-        self.assertEqual(restored.detail.full_text(), '1 sample · history.csv')
+        self.assertEqual(restored.detail._full, '1 sample · history.csv')
         self.assertEqual(restored.toolTip(), 'history.csv')
         window.logging_tab._export()
         self.assertEqual(len(self.exporter.jobs), 1)
@@ -113,8 +113,8 @@ class HistoryExportUiTests(unittest.TestCase):
         done = window.toasts.toast(EXPORT_TOAST)
         self.assertEqual(window.toasts.toasts(), [done])
         self.assertEqual(done.kind, qt_toast.OK)
-        self.assertEqual(done.title.full_text(), 'Exported 1 sample')
-        self.assertEqual(done.detail.full_text(), 'history.csv')
+        self.assertEqual(done.title._full, 'Exported 1 sample')
+        self.assertEqual(done.detail._full, 'history.csv')
         self.assertEqual(done.button.text(), 'Open folder')
 
     def test_a_failed_export_is_a_toast_and_a_line_in_the_status_bar(self):
@@ -128,7 +128,7 @@ class HistoryExportUiTests(unittest.TestCase):
         self.exporter.failed.emit('the file is open in Excel')
         failed = window.toasts.toast(EXPORT_TOAST)
         self.assertEqual(failed.kind, qt_toast.ERROR)
-        self.assertEqual(failed.detail.full_text(), 'the file is open in Excel')
+        self.assertEqual(failed.detail._full, 'the file is open in Excel')
         self.assertEqual(window._message,
                          'Export failed: the file is open in Excel')
 
@@ -143,7 +143,7 @@ class HistoryExportUiTests(unittest.TestCase):
         self.assertTrue(self.exporter.cancel_requested)
         # Still there, still busy, and with nothing left to press.
         self.assertIs(window.toasts.toast(EXPORT_TOAST), toast)
-        self.assertEqual(toast.title.full_text(), 'Cancelling export')
+        self.assertEqual(toast.title._full, 'Cancelling export')
         self.assertTrue(toast.button.isHidden())
         self.assertFalse(
             window.logging_tab._cancel_export_button.isEnabled())
@@ -152,7 +152,7 @@ class HistoryExportUiTests(unittest.TestCase):
         window._rebuild()
         restored = window.toasts.toast(EXPORT_TOAST)
         self.assertEqual(restored.kind, qt_toast.BUSY)
-        self.assertEqual(restored.title.full_text(), 'Cancelling export')
+        self.assertEqual(restored.title._full, 'Cancelling export')
         self.assertTrue(restored.button.isHidden())
         self.assertFalse(window.logging_tab._cancel_export_button.isEnabled())
         self.assertEqual(window.logging_tab._cancel_export_button.text(), 'Cancelling…')
@@ -161,7 +161,7 @@ class HistoryExportUiTests(unittest.TestCase):
         self.exporter.active_changed.emit(False)
         self.exporter.cancelled.emit()
         self.assertEqual(restored.kind, qt_toast.INFO)
-        self.assertEqual(restored.title.full_text(), 'Export cancelled')
+        self.assertEqual(restored.title._full, 'Export cancelled')
 
     def test_synchronous_export_start_failure_posts_error_toast(self):
         window = MainWindow(self.session)
@@ -172,7 +172,7 @@ class HistoryExportUiTests(unittest.TestCase):
             window.logging_tab._export()
         failed = window.toasts.toast(EXPORT_TOAST)
         self.assertEqual(failed.kind, qt_toast.ERROR)
-        self.assertEqual(failed.detail.full_text(), 'disk full')
+        self.assertEqual(failed.detail._full, 'disk full')
         self.assertEqual(window._message, 'Export failed: disk full')
 
     def test_clear_during_file_dialog_does_not_start_empty_export(self):
@@ -211,9 +211,9 @@ class HistoryExportUiTests(unittest.TestCase):
         self.exporter.can_shutdown = False
         event = QCloseEvent()
         try:
-            with patch.object(self.session.experiment_plans, 'shutdown') as plans:
+            with patch.object(self.session._worker, 'shutdown') as shutdown:
                 window.closeEvent(event)
-                plans.assert_not_called()
+                shutdown.assert_not_called()
             self.assertFalse(event.isAccepted())
         finally:
             self.exporter.can_shutdown = True

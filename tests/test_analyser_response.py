@@ -76,7 +76,8 @@ class AnalyserResponseTests(unittest.TestCase):
                 self.assertIn("not an analyser-only", " ".join(result.caveats))
                 self.assertEqual(
                     len(result.raw_accepted_samples),
-                    result.last_sequence - result.first_sequence + 1,
+                    result.raw_accepted_samples[-1].sequence
+                    - result.raw_accepted_samples[0].sequence + 1,
                 )
 
     def test_completes_at_a_real_analyser_cadence(self):
@@ -367,9 +368,8 @@ class AnalyserResponseTests(unittest.TestCase):
             detector.check_timeout(47.0)
         self.assertEqual(detector.state, "failed")
         other = AnalyserResponseDetector()
-        other.cancel("operator stop")
+        other.cancel()
         self.assertEqual(other.state, "cancelled")
-        self.assertEqual(other.failure_reason, "operator stop")
 
 
 if __name__ == "__main__":

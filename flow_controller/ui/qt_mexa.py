@@ -242,7 +242,6 @@ class MexaTab(QWidget):
         host_actions = QHBoxLayout()
         host_actions.setSpacing(theme.PAD_SM)
         self.start_host = QPushButton("Start temporary relay")
-        self.stop_host = self.start_host
         host_actions.addWidget(self.start_host)
         host_actions.addStretch(1)
         self.host_panel.add_layout(host_actions)

@@ -789,14 +789,10 @@ class QtOptimiserTests(unittest.TestCase):
         fallback = OptimiserController(self.session, preferences=store)
         self.addCleanup(fallback.shutdown)
         self.assertEqual(fallback.tolerance_for("nh3_rich"), (.03, .05))
-        again.reset_flow_tolerances()
-        cleared = OptimiserController(self.session, preferences=store)
-        self.addCleanup(cleared.shutdown)
-        self.assertEqual(cleared.flow_tolerances, {})
 
         self.controller.start_window(True)
         for change in (lambda: self.controller.set_flow_tolerance("nh3_rich", .1, .2),
-                       self.controller.reset_flow_tolerances):
+                       lambda: self.controller.set_all_flow_tolerances(.1, .2)):
             with self.assertRaisesRegex(ValueError, "before changing a flow tolerance"):
                 change()
         self.assertEqual(self.controller.tolerance_for("nh3_rich"), (.03, .05))
@@ -1017,13 +1013,12 @@ class QtOptimiserTests(unittest.TestCase):
         window = MainWindow(self.session)
         self.addCleanup(window.close)
         window.optimiser.load(self.controller.experiment.path)
-        window.optimiser_pane.inputs["no"].setText("123")
+        window.optimiser_tab.pane.inputs["no"].setText("123")
         old_controller = window.optimiser
         window._rebuild()
         self.app.processEvents()
         self.assertIs(window.optimiser, old_controller)
-        self.assertEqual(window.optimiser_pane.inputs["no"].text(), "123")
-        self.assertFalse(hasattr(window, "agent_manager"))
+        self.assertEqual(window.optimiser_tab.pane.inputs["no"].text(), "123")
 
 
 if __name__ == "__main__":

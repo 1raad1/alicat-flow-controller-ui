@@ -46,17 +46,3 @@ class DiscoveryResult:
     error: str | None = None
     port: str | None = None
     baudrate: int | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class TelemetrySample:
-    """One timestamped device sample, independent of any GUI widget."""
-
-    unit: str
-    timestamp: float
-    flow: float | None
-    setpoint: float | None
-    pressure: float | None
-    temperature: float | None
-    internal_error: float | None = None
-    valve_drive: float | None = None

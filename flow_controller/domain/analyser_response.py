@@ -170,8 +170,6 @@ class AnalyserResponseResult:
     rise_10_90_s: float | None
     sample_resolution_s: float
     source_id: str
-    first_sequence: int
-    last_sequence: int
     raw_accepted_samples: tuple[ResponseSample, ...]
     quality: str
     caveats: tuple[str, ...]
@@ -260,16 +258,11 @@ class AnalyserResponseDetector:
         self._plateau_found_at = 0.0
         self._result: AnalyserResponseResult | None = None
         self._state = "baseline"
-        self._failure_reason: str | None = None
         self._waiting_for = "the first NO readings"
 
     @property
     def state(self) -> str:
         return self._state
-
-    @property
-    def failure_reason(self) -> str | None:
-        return self._failure_reason
 
     @property
     def baseline_ready(self) -> bool:
@@ -308,11 +301,10 @@ class AnalyserResponseDetector:
                                   c.relative_mean_floor_ppm),
         )
 
-    def cancel(self, reason: str = "Cancelled by caller.") -> None:
+    def cancel(self) -> None:
         if self._state in {"completed", "failed", "cancelled"}:
             raise RuntimeError(f"Cannot cancel a {self._state} detector.")
         self._state = "cancelled"
-        self._failure_reason = str(reason)
 
     def check_timeout(self, now_s: float) -> None:
         """Fail with ``TimeoutError`` when response acquisition exceeds timeout."""
@@ -320,8 +312,7 @@ class AnalyserResponseDetector:
         if self._state == "response" and self._command_at is not None:
             if now - self._command_at > self.criteria.timeout_s:
                 self._state = "failed"
-                self._failure_reason = "Response measurement timed out."
-                raise TimeoutError(self._failure_reason)
+                raise TimeoutError("Response measurement timed out.")
 
     def begin_step(self, command_time_s: float) -> None:
         """Freeze the ready baseline at the time the step command is issued."""
@@ -400,7 +391,6 @@ class AnalyserResponseDetector:
 
     def _fail(self, error):
         self._state = "failed"
-        self._failure_reason = str(error)
         raise error
 
     def _update_baseline(self, sample: ResponseSample) -> None:
@@ -615,8 +605,6 @@ class AnalyserResponseDetector:
             rise_10_90_s=rise,
             sample_resolution_s=resolution,
             source_id=self._samples[0].source_id,
-            first_sequence=self._samples[0].sequence,
-            last_sequence=self._samples[-1].sequence,
             raw_accepted_samples=tuple(self._samples),
             quality="Accepted: sustained departure and settled final level met all criteria.",
             caveats=caveats,

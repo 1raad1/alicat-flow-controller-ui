@@ -297,18 +297,6 @@ class OptimiserController(QObject):
                   f"±{tolerance[1]:g} SLPM, whichever is larger.")
         self.changed.emit()
 
-    def reset_flow_tolerances(self):
-        """Put every flow meter back on the default tolerance."""
-        response = getattr(self, "response", None)
-        if self.capture or self.settle_wait or (response and response.active):
-            raise ValueError("Finish or discard the measurement before changing a flow tolerance.")
-        self.flow_tolerances = {}
-        if self._preferences is not None:
-            self._preferences.remove("flow_tolerance")
-        self._say(f"Every flow tolerance reset to ±{FLOW_REL_TOL * 100:g}% of its target or "
-                  f"±{FLOW_ABS_TOL:g} SLPM, whichever is larger.")
-        self.changed.emit()
-
     def flow_band(self, role, target):
         """How far the meter in ``role`` may sit from ``target`` now, in SLPM."""
         return flow_band(target, self.tolerance_for(role))
@@ -1020,9 +1008,6 @@ class OptimiserController(QObject):
 
     def _labview_packet(self, packet, sender):
         self.session._udp.reply(sender, self.handle_labview_packet(packet))
-
-    def import_pressure(self, path):
-        self._start_pressure_import(str(path))
 
     def choose_tdms_file(self, path):
         """Check a named file as the pending test's recording, when the search did not find it."""

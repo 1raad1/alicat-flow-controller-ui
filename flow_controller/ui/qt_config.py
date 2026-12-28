@@ -31,12 +31,11 @@ DEFAULTS = {
     # values below are the dark look; ``light`` further down lists what the
     # light look changes.
     'mode': 'dark',
-    # True paints the window in ``bg`` with nothing showing through it, on a
-    # machine that could have frosted it.
-    'opaque': False,
+    # True paints the window in ``bg`` with nothing showing through it.
+    # False is the menu's *Transparent tint*: frosted, where Windows can.
+    'opaque': True,
     # The Tint slider, 0 to 100 (``qt_theme.frost_tint``).  ``None`` is the
-    # look the ``glass`` section describes.  A file saved under the slider's
-    # first name, ``blur``, is still read (``_renamed``).
+    # look the ``glass`` section describes.
     'tint': None,
     # The key of each batch command, as Qt writes a key ('F5', 'Ctrl+F9').
     # '' leaves a command with no key.  Set in the window, under the gear.
@@ -139,10 +138,10 @@ DEFAULTS = {
         },
     },
     'glass': {
-        # The window is frosted wherever Windows can blur what is behind it,
-        # and every surface is a sheet over that blur.  Where it cannot (see
-        # ``qt_win_frame.frost_method``) the window is painted in ``bg`` and
-        # the sheets are a lift of ``sheet`` over it.
+        # An opaque window is painted in ``bg`` and the sheets are a lift of
+        # ``sheet`` over it.  A frosted one shows a blur of what is behind it
+        # and every surface is a sheet over that blur.  Where Windows cannot
+        # blur (``qt_win_frame.frost_method``) the window is always opaque.
 
         # Sheet tints when frosted.  The colour is the sheet, the alpha is
         # how much of the blur comes through it.  Alphas are 0-255.
@@ -286,14 +285,6 @@ def merge(base, override):
     return result
 
 
-def _renamed(raw):
-    """``raw`` with the Tint slider's first key, ``blur``, under ``tint``."""
-    if isinstance(raw, dict) and 'blur' in raw:
-        old = raw.pop('blur')
-        raw.setdefault('tint', old)
-    return raw
-
-
 def load(config_path=None):
     """Read the config, falling back to defaults for anything missing.
 
@@ -309,7 +300,7 @@ def load(config_path=None):
             raw = json.load(handle)
     except (OSError, ValueError) as exc:
         return defaults(), f'{target.name}: {exc}'
-    return merge(DEFAULTS, _renamed(raw)), None
+    return merge(DEFAULTS, raw), None
 
 
 def resolved(config):
@@ -327,11 +318,6 @@ def resolved(config):
     return result
 
 
-def save_mode(mode, config_path=None):
-    """Record light or dark in the file, leaving the rest of it alone."""
-    return save_appearance(mode=mode, config_path=config_path)
-
-
 def save_appearance(mode=None, opaque=None, tint=None, config_path=None):
     """Record the choices the window offers, leaving the rest of the file.
 
@@ -341,7 +327,7 @@ def save_appearance(mode=None, opaque=None, tint=None, config_path=None):
     """
     target = Path(config_path) if config_path else path()
     loaded = load_json_pref(target, path)
-    raw = _renamed(loaded) if isinstance(loaded, dict) else {}
+    raw = loaded if isinstance(loaded, dict) else {}
     if mode is not None:
         raw['mode'] = mode if mode in MODES else MODES[0]
     if opaque is not None:

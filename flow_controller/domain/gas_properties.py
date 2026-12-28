@@ -34,9 +34,3 @@ DENSITY_KG_PER_M3 = {
     "CH4": 0.65688,
     "Air": 1.18402,
 }
-
-# Derived at one consistent standard-volume basis.
-LHV_MJ_PER_M3 = {
-    fuel: lhv * DENSITY_KG_PER_M3[fuel]
-    for fuel, lhv in LHV_MJ_PER_KG.items()
-}

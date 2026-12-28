@@ -9,9 +9,9 @@ One controller answers to one ramp at a time.  :meth:`RampRunner.release` takes
 a controller out of whatever ramp is moving it, and starting a ramp does the
 same for each of its own, so the last thing asked of a line is what it gets.
 
-Every ramp checks a guard before each step and again before the final snap,
-so cancelling one is immediate at step granularity rather than having to wait
-out the remaining interval.
+Every ramp checks that it is still wanted before each step and again before the
+final snap, so cancelling one is immediate at step granularity rather than
+having to wait out the remaining interval.
 """
 
 from __future__ import annotations
@@ -56,10 +56,6 @@ class RampRunner:
         self._units: dict[str, set[str]] = {}
 
     # -- state ------------------------------------------------------------ #
-
-    def is_active(self, name):
-        with self._lock:
-            return name in self._running
 
     @property
     def active(self):
@@ -119,13 +115,9 @@ class RampRunner:
 
     # -- running ---------------------------------------------------------- #
 
-    def start(self, name, legs, steps, interval, *, guard=None,
-              on_progress=None, on_done=None, label=None, replace=False):
+    def start(self, name, legs, steps, interval, *, on_progress=None,
+              on_done=None, label=None, replace=False):
         """Begin a ramp.  Returns False if one is already running under ``name``.
-
-        ``guard`` is an additional predicate consulted before every step, used
-        by the ignition sequence so that leaving the PRE_IGNITION state stops
-        the ramp without anyone having to call :meth:`cancel`.
 
         ``replace`` supersedes a ramp already running under ``name`` instead of
         refusing: the running one is cancelled and this one takes over in the
@@ -159,48 +151,45 @@ class RampRunner:
             old_event.set()
         thread = threading.Thread(
             target=self._run,
-            args=(name, token, legs, steps, interval, guard, on_progress,
-                  on_done, label or name, cancel_event),
+            args=(name, token, legs, steps, interval, on_progress, on_done,
+                  label or name, cancel_event),
             daemon=True, name=f"ramp-{name}")
         thread.start()
         return True
 
-    def _still_wanted(self, name, token, guard):
+    def _still_wanted(self, name, token):
         with self._lock:
-            if self._generation.get(name, 0) != token:
-                return False
-        return guard is None or bool(guard())
+            return self._generation.get(name, 0) == token
 
-    def _send(self, name, token, guard, unit, value):
+    def _send(self, name, token, unit, value):
         """Emit one value, unless the ramp has lost this controller."""
         with self._lock:
-            if (self._still_wanted(name, token, guard)
+            if (self._still_wanted(name, token)
                     and unit in self._units.get(name, ())):
                 self._emit(unit, value)
 
-    def _run(self, name, token, legs, steps, interval, guard, on_progress,
-             on_done, label, cancel_event):
+    def _run(self, name, token, legs, steps, interval, on_progress, on_done,
+             label, cancel_event):
         completed = False
         try:
             for step in range(1, steps + 1):
-                if not self._still_wanted(name, token, guard):
+                if not self._still_wanted(name, token):
                     break
                 fraction = step / steps
                 for leg in legs:
-                    self._send(name, token, guard, leg.unit,
-                               leg.at(fraction))
+                    self._send(name, token, leg.unit, leg.at(fraction))
                 if on_progress is not None:
                     on_progress(int(fraction * 100))
                 if self._custom_sleep:
                     self._sleep(interval)
                 elif cancel_event.wait(interval):
                     break
-            if self._still_wanted(name, token, guard):
+            if self._still_wanted(name, token):
                 # Snap to the exact targets.  Accumulated floating-point error
                 # over the interpolation is small, but a flow left 0.4% shy of
                 # its commanded value is a phi that does not match the log.
                 for leg in legs:
-                    self._send(name, token, guard, leg.unit, leg.target)
+                    self._send(name, token, leg.unit, leg.target)
                 if on_progress is not None:
                     on_progress(100)
                 completed = True
@@ -215,7 +204,7 @@ class RampRunner:
             with self._lock:
                 # Only if this thread is still the one running under the name.
                 # A superseded ramp that clears the entry would leave the ramp
-                # that replaced it invisible to :meth:`is_active`.
+                # that replaced it invisible to :attr:`active`.
                 if self._running.get(name) == token:
                     del self._running[name]
                     self._units.pop(name, None)
@@ -226,11 +215,3 @@ class RampRunner:
                     on_done(completed)
                 except Exception:
                     pass
-
-
-def scaled_targets(targets, fuel_keys, fuel_scale, air_scale):
-    """Pre-ignition targets: fuels at ``fuel_scale``, everything else at ``air_scale``."""
-    return {
-        key: value * (fuel_scale if key in fuel_keys else air_scale)
-        for key, value in targets.items()
-    }

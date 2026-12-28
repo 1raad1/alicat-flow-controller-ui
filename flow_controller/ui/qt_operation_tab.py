@@ -85,13 +85,6 @@ def _fmt(value, decimals=2, dash='--'):
     return f'{value:.{decimals}f}'
 
 
-def _area_from_diameter(diameter_mm):
-    """Cross-sectional area in mm² for a stored inlet diameter."""
-    if diameter_mm is None:
-        return None
-    return math.pi * float(diameter_mm) ** 2 / 4.0
-
-
 SEQUENCE_SUFFIX = '.fcseq.json'
 _WINDOWS_RESERVED_NAMES = {
     'CON', 'PRN', 'AUX', 'NUL',
@@ -697,7 +690,6 @@ class OperationTab(QWidget):
         #: on every pass it then declines to draw.
         self._combustion_tick = 0
         self._combustion_paused = False
-        self._pending_generation = None
         # Kept on the session so an appearance re-theme, which rebuilds this
         # tab, does not unexpectedly put the operator back into list view.
         self._cards_view = getattr(session, 'controller_cards_view', 'list')
@@ -950,9 +942,6 @@ class OperationTab(QWidget):
         self.logging_btn = QPushButton('Start Logging')
         self.logging_btn.setProperty('variant', 'accent')
         self.logging_btn.clicked.connect(self._toggle_logging)
-        # Compatibility for callers which used the old start-button name.
-        # This is the same widget, not a second visible action.
-        self.start_log_btn = self.logging_btn
         self.log_state = label('OFF', color=theme.TEXT_DIM, size=9,
                                monospace=True)
         card.add(row(self.logging_btn, self.log_state, None))
@@ -1520,10 +1509,10 @@ class OperationTab(QWidget):
     #
     # Two cards, built once and shown one at a time.  They answer the same
     # question from the two shapes the rig comes in: the staged card reads the
-    # RQL roles, so its numbers agree stage by stage with the ignition
-    # sequence and the CSV; the standard card reads the assigned *gas* of
-    # every controller, because a burner that is not staged has no roles and
-    # three NH₃ lines into one inlet are simply three NH₃ lines.
+    # RQL roles, so its numbers agree stage by stage with the CSV; the
+    # standard card reads the assigned *gas* of every controller, because a
+    # burner that is not staged has no roles and three NH₃ lines into one
+    # inlet are simply three NH₃ lines.
     #
     # Everything on both is derived from flows the meters are already
     # reporting.  Nothing here is written to hardware, and nothing here

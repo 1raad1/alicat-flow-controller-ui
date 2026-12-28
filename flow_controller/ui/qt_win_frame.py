@@ -338,17 +338,6 @@ def overhang(widget):
     return math.ceil(pixels / (widget.devicePixelRatioF() or 1.0))
 
 
-def hit_test(widget, x, y):
-    """What Windows is told is at client pixel ``(x, y)``.  For tests."""
-    if not is_native(widget):
-        return None
-    hwnd = wintypes.HWND(int(widget.winId()))
-    point = wintypes.POINT(int(x), int(y))
-    _user32.ClientToScreen(hwnd, ctypes.byref(point))
-    return _user32.SendMessageW(hwnd, WM_NCHITTEST, 0,
-                                ((point.y & 0xFFFF) << 16) | (point.x & 0xFFFF))
-
-
 def enable(widget):
     """Give ``widget``'s frameless window the styles Windows snaps by.
 

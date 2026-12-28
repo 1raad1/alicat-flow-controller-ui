@@ -85,10 +85,6 @@ class _ElidedLabel(QLabel):
         self.setSizePolicy(QSizePolicy.Policy.Ignored,
                            QSizePolicy.Policy.Preferred)
 
-    def full_text(self):
-        """What the label says in full, however much of it fits."""
-        return self._full
-
     def set_full_text(self, text):
         if text != self._full:
             self._full = text

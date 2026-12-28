@@ -620,15 +620,15 @@ class QtCameraTests(unittest.TestCase):
             first = window.toasts.toast('photo')
             self.assertIsNotNone(first)
             self.assertEqual(first.kind, qt_toast.OK)
-            self.assertEqual(first.title.full_text(), 'Photo saved')
-            self.assertEqual(first.detail.full_text(), 'IMG_0001.CR2')
+            self.assertEqual(first.title._full, 'Photo saved')
+            self.assertEqual(first.detail._full, 'IMG_0001.CR2')
             self.assertEqual(first.button.text(), 'Open')
 
             camera.captured.emit('C:/Captures/IMG_0002.CR2')
             second = window.toasts.toast('photo')
             self.assertIs(second, first)
             self.assertEqual(window.toasts.toasts(), [first])
-            self.assertEqual(second.detail.full_text(), 'IMG_0002.CR2')
+            self.assertEqual(second.detail._full, 'IMG_0002.CR2')
 
 
 if __name__ == '__main__':

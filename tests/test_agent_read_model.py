@@ -1,14 +1,8 @@
-from datetime import datetime, timedelta
+from datetime import datetime
 from types import SimpleNamespace
 import unittest
 
-from flow_controller.core.agent_read_model import (
-    build_snapshot,
-    derive_state,
-    flow_stability,
-    windowed_history,
-)
-from flow_controller.core.graph_history import GraphHistory
+from flow_controller.core.agent_read_model import build_snapshot
 from flow_controller.core.session import FlowSession
 from flow_controller.domain.rql import AutoCalcRequest, FULL_RQL
 
@@ -102,81 +96,18 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(combustion['live_phi']['stage2'], 0.41)
 
 
-class HistoryAndDerivedStateTests(unittest.TestCase):
-    def make_history(self, flows, setpoints):
-        history = GraphHistory()
-        history.set_units(['A'])
-        start = datetime(2026, 8, 26, 12, 0)
-        for generation, (flow, sp) in enumerate(zip(flows, setpoints), start=1):
-            history.push(generation, start + timedelta(seconds=generation - 1),
-                         {'A': sample(flow, sp)})
-        return history
-
-    def test_windowed_history_uses_graph_history_times_and_copies_values(self):
-        history = self.make_history([0, 1, 2, 3], [0, 1, 2, 3])
-        result = windowed_history(history, window_s=1.0, metric_keys=['flow'])
-        series = result['series']['A']['flow']
-        self.assertEqual(series, {'times_s': [2.0, 3.0], 'values': [2.0, 3.0]})
-        series['values'][0] = 99.0
-        self.assertEqual(history.series('A', 'flow')[1][-2], 2)
-
-    def test_stability_requires_full_history_window_and_tolerance(self):
-        history = self.make_history([0.98, 1.01, 1.0], [1.0, 1.0, 1.0])
-        stable = flow_stability(history, 'A', duration_s=2.0, tolerance=0.03)
-        self.assertTrue(stable['stable'])
-        self.assertEqual(stable['reason'], 'stable')
-        self.assertEqual(stable['samples'], 3)
-
-        too_short = flow_stability(history, 'A', duration_s=3.0, tolerance=0.03)
-        self.assertFalse(too_short['stable'])
-        self.assertEqual(too_short['reason'], 'insufficient history')
-
-        history = self.make_history([0.98, 0.80, 1.0], [1.0, 1.0, 1.0])
-        unstable = flow_stability(history, 'A', duration_s=2.0, tolerance=0.03)
-        self.assertFalse(unstable['stable'])
-        self.assertEqual(unstable['reason'], 'outside tolerance')
-
-    def test_missing_telemetry_cannot_pass_a_stability_gate(self):
-        history = self.make_history([1.0, None, 1.0], [1.0, 1.0, 1.0])
-        result = flow_stability(history, 'A', duration_s=2.0, tolerance=0.01)
-        self.assertFalse(result['stable'])
-        self.assertEqual(result['reason'], 'missing telemetry')
-
-    def test_derived_state_uses_the_session_phi_method_and_assigned_roles(self):
-        history = self.make_history([1.0, 1.0, 1.0], [1.0, 1.0, 1.0])
-        session = SimpleNamespace(
-            history=history,
-            assignments={'nh3_rich': 'A', 'h2_rich': None},
-            phi_values=lambda: (1.1, 0.9, 1.0),
-        )
-        state = derive_state(session, duration_s=2.0, tolerance=0.01)
-        self.assertEqual(state['phi']['global'], 1.0)
-        self.assertTrue(state['roles']['nh3_rich']['stable'])
-        self.assertEqual(state['roles']['h2_rich']['reason'], 'unassigned')
-
-
 class FlowSessionReadApiTests(unittest.TestCase):
-    def test_session_exposes_only_copied_read_helpers(self):
+    def test_session_exposes_a_copied_snapshot(self):
         session = FlowSession(worker=SimpleNamespace(shutdown=lambda: None))
         self.addCleanup(session.shutdown)
         session.assignments['nh3_rich'] = 'A'
         session.selection = {'A': ('NH3', 'Zone 1')}
         session.unit_prefs = {'A': {'ramp': 0.5}}
         session._live_samples = {'A': sample(1.0, 1.0)}
-        start = datetime(2026, 8, 26, 12, 0)
-        session.history.set_units(['A'])
-        for generation in range(1, 4):
-            session.history.push(
-                generation, start + timedelta(seconds=generation - 1),
-                {'A': sample(1.0, 1.0)})
 
         snapshot = session.read_snapshot()
-        history = session.read_history(window_s=1.0, metric_keys=['flow'])
-        derived = session.read_derived_state(duration_s=2.0, tolerance=0.01)
 
         self.assertEqual(snapshot['units']['A']['ramp_policy']['effective_rate'], 0.5)
-        self.assertEqual(history['series']['A']['flow']['values'], [1.0, 1.0])
-        self.assertTrue(derived['roles']['nh3_rich']['stable'])
 
 
 if __name__ == '__main__':

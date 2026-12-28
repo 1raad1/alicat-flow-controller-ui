@@ -435,7 +435,7 @@ class QtPressureMappingTests(unittest.TestCase):
             timer.stop()
         self.assertIsNone(dialog.worker)
         self.assertNotEqual(inspection_threads, [main_thread])
-        self.assertEqual(dialog.channel_picker.count(), 2)
+        self.assertEqual(dialog.channel_pickers[dialog.TRANSDUCER_IDS[0]].count(), 2)
         self.assertEqual(dialog.entries["group"].text(), "converted")
         self.assertEqual(dialog.entries["channel"].text(), "PD_CC_3_1")
         self.assertIn("Volts", dialog.metadata.text())
@@ -472,13 +472,14 @@ class QtPressureMappingTests(unittest.TestCase):
     def test_pressure_unit_shortcuts_are_explicit_and_keep_calibration_required(self):
         dialog = TdmsSourceDialog(dual=False)
         self.addCleanup(dialog.close)
-        self.assertEqual(dialog.pressure_units.currentData(), "custom")
+        pressure_units = dialog.pressure_units_by_id[dialog.TRANSDUCER_IDS[0]]
+        self.assertEqual(pressure_units.currentData(), "custom")
         self.assertEqual(dialog.entries["scale_pa_per_unit"].text(), "")
         dialog.entries["folder"].setText(self.directory.name)
         dialog.entries["group"].setText("converted")
         dialog.entries["channel"].setText("PD_CC_3_1")
         for units, scale in (("pa", "1"), ("kpa", "1000")):
-            dialog.pressure_units.setCurrentIndex(dialog.pressure_units.findData(units))
+            pressure_units.setCurrentIndex(pressure_units.findData(units))
             self.assertEqual(dialog.entries["scale_pa_per_unit"].text(), scale)
             self.assertTrue(dialog.entries["scale_pa_per_unit"].isReadOnly())
         dialog.accept()
@@ -487,7 +488,7 @@ class QtPressureMappingTests(unittest.TestCase):
         dialog.entries["calibration_id"].setText("Operator-confirmed stored kPa")
         dialog.accept()
         self.assertEqual(dialog.source["scale_pa_per_unit"], 1000)
-        dialog.pressure_units.setCurrentIndex(dialog.pressure_units.findData("custom"))
+        pressure_units.setCurrentIndex(pressure_units.findData("custom"))
         self.assertFalse(dialog.entries["scale_pa_per_unit"].isReadOnly())
 
     def test_dual_tdms_source_accepts_independent_calibrations_and_shared_analysis(self):

@@ -282,12 +282,10 @@ class TdmsSourceDialog(QDialog):
             shared_form.addRow(label, entry)
         body.addLayout(shared_form)
 
-        # Compatibility aliases for the established one-channel tests and callers.
+        # The first transducer's fields and status line under the shared names.
         primary = self.TRANSDUCER_IDS[0]
         self.entries.update(self.sensor_entries[primary])
-        self.channel_picker = self.channel_pickers[primary]
         self.metadata = self.metadata_by_id[primary]
-        self.pressure_units = self.pressure_units_by_id[primary]
         body.addWidget(note(
             "Pressure = stored value × scale + offset. A group called 'converted' does not "
             "establish its units. Enter scale 1 only when you know its values already represent Pa."))
@@ -1315,7 +1313,6 @@ class OptimiserPane(QWidget):
         self._trial_id = None
         self.map_worker = None
         self._map_result = None
-        self._map_signature = None
         self.model_worker = None
         self._model_drawn = None    # what the slice on screen was fitted from
         self._model_asked = None    # what the running or last fit was asked for

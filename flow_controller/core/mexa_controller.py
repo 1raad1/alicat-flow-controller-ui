@@ -131,19 +131,6 @@ class MexaController(QObject):
                             transport="relay", relay_url=self.host_status.local_url,
                             relay_key=self.host_status.receiver_key)
 
-    def reconnect_temporary_host(self, token, directory=None, *, save_logs=True):
-        """Reconnect the local receiver with an updated key or logging choice without restarting Wormhole."""
-        if self.temporary_host is None or self.host_status.state != "ready":
-            raise ValueError("Start the temporary relay and wait for its tunnel to register")
-        validate_key(token)
-        if token in (self.host_status.publisher_key, self.host_status.older_publisher_key):
-            raise ValueError("That is this PC's publisher key — enter the Shared key shown on the analyser PC instead")
-        if save_logs and not str(directory or "").strip():
-            raise ValueError("Choose a received-data log directory or turn off receiver logging")
-        if self.client is not None:
-            self.disconnect_bridge()
-        self.connect_temporary_host(token, directory, save_logs=save_logs)
-
     @property
     def connection_state(self):
         """High-level connection state for the NO Analyser view and sidebar."""

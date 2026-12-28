@@ -58,7 +58,7 @@ class ToastTests(unittest.TestCase):
         toast = window.toasts.post(OK, 'Photo saved', 'IMG_0001.CR2')
         self.assertTrue(window.toasts.isVisible())
         self.assertTrue(toast.isVisible())
-        self.assertEqual(toast.title.full_text(), 'Photo saved')
+        self.assertEqual(toast.title._full, 'Photo saved')
         self.assertEqual(toast.accessibleName(), 'Photo saved')
         self.assertEqual(toast.mark.state(), toast.mark.DONE)
         self.assertFalse(toast.grab().isNull())
@@ -126,7 +126,7 @@ class ToastTests(unittest.TestCase):
                                    action='Cancel', on_action=cancel)
         toast.button.click()
         self.assertEqual(window.toasts.toasts(), [toast])
-        self.assertEqual(toast.title.full_text(), 'Cancelling export')
+        self.assertEqual(toast.title._full, 'Cancelling export')
         self.assertTrue(toast.button.isHidden())
 
     # -- leaving ----------------------------------------------------------
@@ -163,7 +163,7 @@ class ToastTests(unittest.TestCase):
         self.assertEqual(toast.geometry(), place)
 
         toast.leave()
-        self.assertTrue(toast.is_leaving())
+        self.assertTrue(toast._leaving)
         self.assertEqual(window.toasts.toasts(), [toast])
         # Going takes less time than coming did.
         self.assertEqual(toast._fade.duration(), motion.LEAVE_MS)
@@ -180,10 +180,10 @@ class ToastTests(unittest.TestCase):
         again = window.toasts.post(OK, 'Photo saved', 'IMG_0002.CR2',
                                    key='photo')
         self.assertIs(again, toast)
-        self.assertFalse(toast.is_leaving())
+        self.assertFalse(toast._leaving)
         QTest.qWait(motion.SWAP_MS + 120)
         self.assertEqual(window.toasts.toasts(), [toast])
-        self.assertEqual(toast.detail.full_text(), 'IMG_0002.CR2')
+        self.assertEqual(toast.detail._full, 'IMG_0002.CR2')
 
     def test_pointing_at_a_toast_keeps_it(self):
         self._moving(False)
@@ -241,7 +241,7 @@ class ToastTests(unittest.TestCase):
         self.assertEqual(toast.width(), theme.scale(qt_toast.WIDTH))
         self.assertNotEqual(toast.detail.text(), name)
         self.assertTrue(toast.detail.text().endswith('.csv'))
-        self.assertEqual(toast.detail.full_text(), name)
+        self.assertEqual(toast.detail._full, name)
         self.assertEqual(toast.toolTip(), 'C:/Logs/' + name)
 
     # -- posting from a page ----------------------------------------------

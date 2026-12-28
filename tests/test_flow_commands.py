@@ -98,14 +98,13 @@ class TypedSetpointDuringARampTests(SessionCase):
         self.assertTrue(self.session.set_role_setpoint('nh3_rich', 0.0))
         self.finish()
         self.assertEqual(self.queued(), [('A', 2.5), ('A', 0.0)])
-        self.assertFalse(self.session.ramp_active('nh3_rich'))
+        self.assertNotIn('nh3_rich', self.session._ramps.active)
 
-    def test_a_setpoint_typed_in_pre_ignition_takes_only_its_own_line(self):
-        self.session.operating_mode = MODE_STAGED
+    def test_a_typed_setpoint_takes_only_its_own_line_from_a_group_ramp(self):
         self.session.unit_prefs = {unit: {'ramp_off': True} for unit in 'ABC'}
-        self.session.set_targets(
-            {'nh3_rich': 10.0, 'h2_rich': 20.0, 'rich_air': 40.0})
-        self.assertTrue(self.session.ready_ignition(0.5, 0.5, 2, 0.5))
+        self.assertTrue(self.session._ramps.start(
+            'group', [RampLeg('A', 0.0, 5.0), RampLeg('B', 0.0, 10.0),
+                      RampLeg('C', 0.0, 20.0)], 2, 0.5))
         self.gate.wait(self)
         self.assertTrue(self.session.set_role_setpoint('h2_rich', 0.0))
         self.finish()
@@ -115,10 +114,9 @@ class TypedSetpointDuringARampTests(SessionCase):
         self.assertEqual(sent, {'A': [2.5, 5.0, 5.0], 'B': [5.0, 0.0],
                                 'C': [10.0, 20.0, 20.0]})
 
-    def test_a_ramped_setpoint_also_takes_the_line_from_pre_ignition(self):
-        self.session.operating_mode = MODE_STAGED
-        self.session.set_targets({'nh3_rich': 10.0, 'h2_rich': 20.0})
-        self.assertTrue(self.session.ready_ignition(0.5, 0.5, 2, 0.5))
+    def test_a_ramped_setpoint_also_takes_its_line_from_a_group_ramp(self):
+        self.assertTrue(self.session._ramps.start(
+            'group', [RampLeg('A', 0.0, 5.0), RampLeg('B', 0.0, 10.0)], 2, 0.5))
         self.gate.wait(self)
         self.queued()
         self.assertTrue(
@@ -154,14 +152,14 @@ class RampRunnerReleaseTests(unittest.TestCase):
         done = []
         finished = threading.Event()
         self.runner.start(
-            'ignition', [RampLeg('A', 0.0, 4.0), RampLeg('B', 0.0, 8.0)], 2, 0.5,
+            'group', [RampLeg('A', 0.0, 4.0), RampLeg('B', 0.0, 8.0)], 2, 0.5,
             on_done=lambda completed: (done.append(completed), finished.set()))
         self.gate.wait(self)
-        self.assertEqual(self.runner.release('A'), ['ignition'])
-        self.assertTrue(self.runner.is_active('ignition'))
+        self.assertEqual(self.runner.release('A'), ['group'])
+        self.assertIn('group', self.runner.active)
         self.assertEqual(self.runner.release('A'), [])
-        self.assertEqual(self.runner.release('B'), ['ignition'])
-        self.assertFalse(self.runner.is_active('ignition'))
+        self.assertEqual(self.runner.release('B'), ['group'])
+        self.assertNotIn('group', self.runner.active)
         self.gate.open()
         self.assertTrue(finished.wait(5.0))
         self.assertEqual(done, [False])
@@ -170,8 +168,8 @@ class RampRunnerReleaseTests(unittest.TestCase):
     def test_a_ramp_takes_its_lines_from_a_ramp_of_another_name(self):
         self.runner.start('ch4_pilot', [RampLeg('A', 0.0, 4.0)], 2, 0.5)
         self.gate.wait(self)
-        self.runner.start('ignition', [RampLeg('A', 2.0, 8.0)], 2, 0.5)
-        self.assertEqual(self.runner.active, {'ignition'})
+        self.runner.start('group', [RampLeg('A', 2.0, 8.0)], 2, 0.5)
+        self.assertEqual(self.runner.active, {'group'})
 
     def test_no_step_can_follow_a_release_that_has_returned(self):
         """The step is decided on and sent as one act, not two."""

@@ -68,7 +68,7 @@ class ConnectionPreferencesTests(unittest.TestCase):
         self.scan(first)
         first._rows['A'].choose_gas('H2')
         first._rows['A'].zone_combo.setCurrentText('Zone 2')
-        first._rows['B'].set_included(False)
+        first._rows['B'].include.setChecked(False)
         second = self.tab()
         self.assertEqual(second.session.selection, {})
         self.scan(second)
